@@ -1,0 +1,6 @@
+{
+  "host": "localhost",
+  "port": 25565,
+  "botName": "AIBot",
+  "version": "26.1"
+}
