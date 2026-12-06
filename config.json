@@ -2,5 +2,6 @@
   "host": "localhost",
   "port": 25565,
   "botName": "AIBot",
-  "version": "26.1"
+  "version": "26.1",
+  "autoPlay": true
 }

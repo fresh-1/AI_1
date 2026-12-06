@@ -3,10 +3,24 @@
 A bot that joins your Minecraft Java server and plays by itself.
 
 **Plan**
-1. Get a bot into your world (join, chat, come, follow) ← *we are here*
-2. Survival basics: chop wood, mine, craft tools, eat, fight
+1. Get a bot into your world (join, chat, come, follow) ✓
+2. Give it its own brain: chop wood, mine, craft tools, eat, fight ← *we are here*
 3. Build a house
-4. Stretch goal: Nether, stronghold, Ender Dragon
+4. Add a Claude AI brain on top that plans and chats
+5. Stretch goal: Nether, stronghold, Ender Dragon
+
+## How the brain works
+
+The bot keeps asking itself "what's the most important thing to do right now?" and works down this list,
+doing the first thing that isn't done yet:
+
+1. **Stay safe**: fight a nearby monster, or run if it's a creeper or health is low
+2. **Eat** when hungry, or **hunt** cows, pigs, sheep or chickens if it has no food
+3. Gather wood → craft a **wooden pickaxe**
+4. Mine stone → craft a **stone pickaxe**, **sword** and **axe**, then a **furnace**
+5. Stock up wood and stone for a house
+
+If it can't find something nearby, it wanders off to explore. You can watch what it's thinking in the terminal window.
 
 ## What you need
 
@@ -32,7 +46,7 @@ A bot that joins your Minecraft Java server and plays by itself.
    ```
    npm start
    ```
-3. A player called **AIBot** joins and says hi.
+3. A player called **AIBot** joins, says hi, and starts playing on its own after a few seconds.
 
 To stop the bot, press `Ctrl + C` in the terminal.
 
@@ -41,15 +55,21 @@ To stop the bot, press `Ctrl + C` in the terminal.
 | Say | What it does |
 |---|---|
 | `help` | Lists commands |
-| `come` | Walks to where you are |
-| `follow` | Keeps following you |
-| `stop` | Stops moving |
+| `play` | Plays on its own (it does this by default) |
+| `stop` | Pauses the brain and stands still |
+| `status` | Says what it's working on, plus health and food |
+| `inventory` | Lists what it's carrying |
+| `come` | Pauses the brain and walks to you |
+| `follow` | Pauses the brain and follows you |
 | `where` | Says its coordinates |
 | `hi` | Says hello |
 
 ## Settings
 
 Edit `config.json` to change the bot's name, or the server address and port if your server isn't on `localhost:25565`.
+Set `"autoPlay": false` if you'd rather the bot wait until you say `play`.
+
+**Tip:** if you already ran `npm install` for step 1, run it once more after downloading this version, because the brain uses two new add-ons.
 
 ## Problems?
 
