@@ -5,6 +5,7 @@ const collectBlock = require('mineflayer-collectblock').plugin
 const pvp = require('mineflayer-pvp').plugin
 const { createSkills } = require('./skills')
 const { createBrain } = require('./brain')
+const { createHouseBuilder } = require('./house')
 const config = { ...require('../config.json') }
 // Optional overrides for testing, e.g. BOT_PORT=25566 npm start
 if (process.env.BOT_PORT) config.port = Number(process.env.BOT_PORT)
@@ -31,7 +32,8 @@ bot.once('spawn', () => {
   bot.pathfinder.setMovements(moves)
 
   const skills = createSkills(bot)
-  brain = createBrain(bot, skills)
+  const house = createHouseBuilder(bot, skills)
+  brain = createBrain(bot, skills, house)
 
   console.log(`[bot] Joined ${config.host}:${config.port} as ${bot.username}`)
   bot.chat(`Hi! I'm ${bot.username}. I'll play on my own. Say "help" for commands.`)

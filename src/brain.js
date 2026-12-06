@@ -2,12 +2,26 @@
 // It walks down the list of goals from top to bottom and works on the first one
 // that isn't done yet. Safety and hunger are at the top, so they always win.
 const { sleep } = require('./skills')
+const { GoalNear } = require('mineflayer-pathfinder').goals
 
 const PICKAXES = ['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
 const BETTER_THAN_WOOD = PICKAXES.slice(1)
 const isStone = (name) => name === 'stone' || name === 'cobblestone'
+const isSand = (name) => name === 'sand' || name === 'red_sand'
+const TORCHES_WANTED = 5
 
-function createBrain (bot, s) {
+function createBrain (bot, s, house) {
+  // How much wood we have, counting 4 planks as 1 log.
+  const woodHave = () => s.count(s.isLog) + s.count(s.isPlanks) / 4
+  // Wood still needed: what's left of the house, plus ~12 logs for the door, chest,
+  // crafting table, bed, sticks, charcoal and furnace fuel.
+  const woodNeed = () => {
+    const n = house.remainingNeeds()
+    return n.log + n.planks / 4 + 12
+  }
+  let sandSearches = 0
+  let woolHunts = 0
+
   const goalsList = [
     {
       name: 'stay safe',
@@ -93,14 +107,72 @@ function createBrain (bot, s) {
       }
     },
     {
-      name: 'stock up wood for a house',
-      needed: () => s.count(s.isLog) + s.count(s.isPlanks) / 4 < 24,
+      name: 'gather wood for the house',
+      needed: () => !house.isFurnished() && woodHave() < woodNeed(),
       run: () => gather(s.isLog, 'logs')
     },
     {
-      name: 'stock up stone for a house',
-      needed: () => s.count('cobblestone') < 64,
+      name: 'mine stone for the house',
+      needed: () => !house.isFurnished() && s.count('cobblestone') < house.remainingNeeds().cobblestone + 8,
       run: () => gather(isStone, 'stone')
+    },
+    {
+      name: 'find sand for windows',
+      needed: () => !house.isBuilt() && sandSearches < 6 &&
+        s.count('glass') + s.count(isSand) < house.remainingNeeds().glass,
+      run: async () => {
+        const got = await s.collect(isSand, 4, 64)
+        if (got === 0) {
+          sandSearches++
+          console.log(`[bot] No sand nearby (search ${sandSearches}/6)`)
+          if (sandSearches >= 6) {
+            house.openWindows()
+            s.say("I couldn't find sand, so my windows will be open holes.")
+          } else {
+            await s.explore()
+          }
+        }
+      }
+    },
+    {
+      name: 'make glass',
+      needed: () => !house.isBuilt() && s.count('glass') < house.remainingNeeds().glass && s.count(isSand) > 0,
+      run: async () => {
+        const sand = bot.inventory.items().find((i) => isSand(i.name))
+        await s.smelt(sand.name, Math.min(sand.count, house.remainingNeeds().glass - s.count('glass')))
+      }
+    },
+    {
+      name: 'make torches',
+      needed: () => !house.isFurnished() && s.count('torch') < TORCHES_WANTED,
+      run: async () => {
+        if (s.count('coal') + s.count('charcoal') === 0) {
+          const log = bot.inventory.items().find((i) => s.isLog(i.name))
+          if (!log) return gather(s.isLog, 'logs')
+          return s.smelt(log.name, 2) // logs -> charcoal
+        }
+        await s.ensureSticks(1)
+        await s.craft('torch', 1)
+      }
+    },
+    {
+      name: 'get wool for a bed',
+      needed: () => !house.isFurnished() && !s.woolColorForBed() && woolHunts < 8 &&
+        !bot.inventory.items().some((i) => i.name.endsWith('_bed')),
+      run: async () => {
+        woolHunts++
+        if (!await s.huntSheep()) await s.explore()
+      }
+    },
+    {
+      name: 'build the house',
+      needed: () => !house.isBuilt(),
+      run: () => house.buildStep()
+    },
+    {
+      name: 'furnish the house',
+      needed: () => !house.isFurnished(),
+      run: () => house.furnishStep()
     }
   ]
 
@@ -122,12 +194,13 @@ function createBrain (bot, s) {
     while (running) {
       const goal = goalsList.find((g) => g.needed())
       if (!goal) {
-        current = 'idle'
-        if (!announcedDone) {
-          s.say("I've got tools and materials. Ready to build a house (coming in step 3)!")
-          announcedDone = true
+        current = 'relaxing at home'
+        if (!announcedDone) announcedDone = true
+        const home = house.home()
+        if (home && bot.entity.position.distanceTo(home) > 12) {
+          await bot.pathfinder.goto(new GoalNear(home.x, home.y, home.z, 6)).catch(() => {})
         }
-        await sleep(2000)
+        await sleep(3000)
         continue
       }
       if (goal.name !== current) console.log(`[brain] New goal: ${goal.name}`)

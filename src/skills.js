@@ -186,8 +186,67 @@ function createSkills (bot) {
     return true
   }
 
+  // ---------- smelting ----------
+  async function getFurnace () {
+    let furnace = bot.findBlock({ matching: reg().blocksByName.furnace.id, maxDistance: 24 })
+    if (!furnace) {
+      if (count('furnace') === 0) await craft('furnace')
+      furnace = await placeBlockNearby('furnace')
+    }
+    if (bot.entity.position.distanceTo(furnace.position) > 3) await goNear(furnace.position, 2)
+    return furnace
+  }
+
+  // Smelt up to `amount` of `inputName` (e.g. sand -> glass, oak_log -> charcoal), using planks as fuel.
+  async function smelt (inputName, amount) {
+    const input = bot.inventory.items().find((i) => i.name === inputName)
+    if (!input) throw new Error(`no ${inputName} to smelt`)
+    amount = Math.min(amount, count(inputName))
+    const fuelNeeded = Math.ceil(amount / 1.5) // one plank smelts 1.5 items
+    await ensurePlanks(fuelNeeded)
+    const fuel = bot.inventory.items().find((i) => isPlanks(i.name))
+    const block = await getFurnace()
+    const furnace = await bot.openFurnace(block)
+    try {
+      await furnace.putFuel(fuel.type, null, Math.min(fuelNeeded, fuel.count))
+      await furnace.putInput(input.type, null, amount)
+      let taken = 0
+      const deadline = Date.now() + amount * 11000 + 5000
+      while (taken < amount && Date.now() < deadline) {
+        await sleep(2000)
+        const out = furnace.outputItem()
+        if (out) {
+          taken += out.count
+          await furnace.takeOutput()
+        }
+      }
+      console.log(`[bot] Smelted ${taken} ${inputName}`)
+    } finally {
+      furnace.close()
+    }
+  }
+
+  // Which wool colour do we have 3 of (for a bed)? Returns e.g. 'white' or null.
+  function woolColorForBed () {
+    const wool = bot.inventory.items().find((i) => i.name.endsWith('_wool') && count(i.name) >= 3)
+    return wool ? wool.name.replace('_wool', '') : null
+  }
+
+  async function huntSheep () {
+    const sheep = bot.nearestEntity((e) =>
+      e.name === 'sheep' && e.position.distanceTo(bot.entity.position) < 48)
+    if (!sheep) return false
+    await fight(sheep, 20000)
+    await sleep(500)
+    await pickUpNearbyItems()
+    return true
+  }
+
   return {
     count,
+    smelt,
+    woolColorForBed,
+    huntSheep,
     isLog,
     isPlanks,
     hasAny,

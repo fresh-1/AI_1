@@ -4,8 +4,8 @@ A bot that joins your Minecraft Java server and plays by itself.
 
 **Plan**
 1. Get a bot into your world (join, chat, come, follow) ✓
-2. Give it its own brain: chop wood, mine, craft tools, eat, fight ← *we are here*
-3. Build a house
+2. Give it its own brain: chop wood, mine, craft tools, eat, fight ✓
+3. Gather materials and build the best house it can ← *we are here*
 4. Add a Claude AI brain on top that plans and chats
 5. Stretch goal: Nether, stronghold, Ender Dragon
 
@@ -18,7 +18,17 @@ doing the first thing that isn't done yet:
 2. **Eat** when hungry, or **hunt** cows, pigs, sheep or chickens if it has no food
 3. Gather wood → craft a **wooden pickaxe**
 4. Mine stone → craft a **stone pickaxe**, **sword** and **axe**, then a **furnace**
-5. Stock up wood and stone for a house
+5. Gather what the house needs: about 60 logs and 76 cobblestone, sand for glass windows,
+   charcoal for torches, and wool from sheep for a bed
+6. Find a flat spot nearby and **build the house**
+7. **Furnish it**: torches, crafting table, furnace, chest (it stores spare loot there), bed, and finally the door
+
+### The house
+
+A 7×7 house with a cobblestone floor, log corners, plank walls on a stone base, 7 glass windows,
+a wooden door with a torch outside, and a 9×9 plank roof that hangs over the walls.
+The bot remembers where it's building in `house.json`, so it carries on after a restart.
+Delete `house.json` if you want it to pick a new spot and build another one.
 
 If it can't find something nearby, it wanders off to explore. You can watch what it's thinking in the terminal window.
 
