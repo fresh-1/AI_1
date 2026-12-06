@@ -3,6 +3,7 @@ const mineflayer = require('mineflayer')
 const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')
 const collectBlock = require('mineflayer-collectblock').plugin
 const pvp = require('mineflayer-pvp').plugin
+const Vec3 = require('vec3')
 const { createSkills } = require('./skills')
 const { createBrain } = require('./brain')
 const { createHouseBuilder } = require('./house')
@@ -26,10 +27,36 @@ bot.loadPlugin(pvp)
 let brain = null
 
 bot.once('spawn', () => {
+  // Keep a hair's breadth (0.01 block) between the bot and walls. With the exact player width,
+  // Paper treats the bot as touching/inside the block it walks against and keeps teleporting
+  // it back, so the bot gets stuck next to every tree and hill.
+  // If the server puts the bot closer than that to a wall (on spawn or after a correction), step it
+  // a tiny bit away first: the physics engine ignores a wall the bot already overlaps and would walk
+  // straight into it.
+  const WIDE = 0.31
+  bot.physics.playerHalfWidth = WIDE
+  bot.on('physicsTick', () => {
+    const pos = bot.entity.position
+    if (!overlapsBlock(pos, WIDE)) return
+    for (const d of [0.012, 0.02, 0.035]) {
+      for (const [dx, dz] of [[d, 0], [-d, 0], [0, d], [0, -d], [d, d], [d, -d], [-d, d], [-d, -d]]) {
+        const moved = pos.offset(dx, 0, dz)
+        if (!overlapsBlock(moved, WIDE)) {
+          bot.entity.position = moved
+          return
+        }
+      }
+    }
+  })
+
   const moves = new Movements(bot)
   moves.canDig = true
-  moves.allow1by1towers = true
+  // Jump-and-place towers fail on Paper (the server still has the bot where the block goes),
+  // so the bot got stuck under tall trees retrying them. Reach logs by walking/digging instead.
+  moves.allow1by1towers = false
+  moves.liquidCost = 50 // stay out of water: swimming makes the server keep pulling the bot back
   bot.pathfinder.setMovements(moves)
+  addTimeouts()
 
   const skills = createSkills(bot)
   const house = createHouseBuilder(bot, skills)
@@ -40,7 +67,55 @@ bot.once('spawn', () => {
   if (config.autoPlay !== false) setTimeout(() => brain.start(), 3000)
 })
 
-bot.on('death', () => console.log('[bot] I died! Respawning...'))
+// Would a bot of half-width `w` standing at `p` overlap any solid block?
+function overlapsBlock (p, w) {
+  const minX = p.x - w; const maxX = p.x + w; const minZ = p.z - w; const maxZ = p.z + w
+  const minY = p.y + 0.001; const maxY = p.y + 1.8
+  for (let x = Math.floor(minX); x <= Math.floor(maxX); x++) {
+    for (let y = Math.floor(minY); y <= Math.floor(maxY); y++) {
+      for (let z = Math.floor(minZ); z <= Math.floor(maxZ); z++) {
+        const block = bot.blockAt(new Vec3(x, y, z))
+        if (!block) continue
+        for (const s of block.shapes) {
+          if (x + s[0] < maxX && x + s[3] > minX && y + s[1] < maxY && y + s[4] > minY &&
+            z + s[2] < maxZ && z + s[5] > minZ) return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+// Never let one walk or one gathering trip hang forever (e.g. stuck in water or on a ledge).
+// When time runs out the bot gives up on that trip and the brain picks what to do next.
+const WALK_TIMEOUT_MS = 45000
+const COLLECT_TIMEOUT_MS = 90000
+function addTimeouts () {
+  const goto = bot.pathfinder.goto.bind(bot.pathfinder)
+  bot.pathfinder.goto = (goal) => withTimeout(goto(goal), WALK_TIMEOUT_MS, 'walking',
+    () => bot.pathfinder.setGoal(null))
+  const collect = bot.collectBlock.collect.bind(bot.collectBlock)
+  bot.collectBlock.collect = (target, options, cb) => withTimeout(collect(target, options, cb), COLLECT_TIMEOUT_MS,
+    'gathering', () => { bot.collectBlock.cancelTask().catch(() => {}); bot.pathfinder.setGoal(null) })
+}
+
+function withTimeout (promise, ms, what, onTimeout) {
+  let timer
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => {
+      console.log(`[bot] Gave up ${what} after ${ms / 1000}s (stuck?)`)
+      onTimeout()
+      reject(new Error(`${what} took too long`))
+    }, ms)
+  })
+  promise.catch(() => {}) // the original rejects too once cancelled; ignore that copy
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
+
+bot.on('death', () => {
+  const p = bot.entity.position
+  console.log(`[bot] I died at ${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)}! Respawning and carrying on...`)
+})
 
 function findPlayer (name) {
   const player = bot.players[name]

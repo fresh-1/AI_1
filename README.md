@@ -30,12 +30,17 @@ a wooden door with a torch outside, and a 9×9 plank roof that hangs over the wa
 The bot remembers where it's building in `house.json`, so it carries on after a restart.
 Delete `house.json` if you want it to pick a new spot and build another one.
 
-If it can't find something nearby, it wanders off to explore. You can watch what it's thinking in the terminal window.
+It also watches for monsters 16 blocks away and drops what it's doing if one gets within 10. It fights only when healthy, runs from creepers, eats to heal, and digs a shelter at night until its house is built.
+
+If it can't find something nearby, it wanders off to explore, and turns around when a river or cliff blocks the way. You can watch what it's thinking in the terminal window.
 
 ## What you need
 
-- Your Minecraft Java server, version **26.1**, running on your PC
-- `online-mode=false` in the server's `server.properties`
+- A Minecraft Java server, version **26.1** (Paper works well), running on your PC. Ours is on port **25566**.
+- In that server's `server.properties`:
+  - `online-mode=false` so the bot can join without an account
+  - `spawn-protection=0`, otherwise the server secretly puts back blocks the bot breaks near spawn and the bot gets stuck
+- A world with trees near spawn (a desert or ocean spawn is a very hard start)
 - **Node.js 22 or newer**: download the "LTS" installer from <https://nodejs.org> and click through it
 
 ## First-time setup
@@ -51,7 +56,7 @@ If it can't find something nearby, it wanders off to explore. You can watch what
 
 ## Run the bot
 
-1. Start your Minecraft server and join it yourself.
+1. Start your Minecraft server. To watch, join it yourself at `localhost:25566` (Multiplayer → Direct Connection).
 2. In the terminal, type:
    ```
    npm start
@@ -76,12 +81,14 @@ To stop the bot, press `Ctrl + C` in the terminal.
 
 ## Settings
 
-Edit `config.json` to change the bot's name, or the server address and port if your server isn't on `localhost:25565`.
+Edit `config.json` to change the bot's name, or the server address and port (default `localhost:25566`).
 Set `"autoPlay": false` if you'd rather the bot wait until you say `play`.
 
 **Tip:** if you already ran `npm install` for step 1, run it once more after downloading this version, because the brain uses two new add-ons.
 
 ## Problems?
+
+- **Shutting down:** type `stop` in the server window instead of closing it, so the world saves.
 
 - **"ECONNREFUSED"**: the server isn't running, or the port in `config.json` is wrong.
 - **Kicked for "not whitelisted"**: run `/whitelist add AIBot` in the server console.

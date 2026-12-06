@@ -32,16 +32,47 @@ function createSkills (bot) {
     await bot.pathfinder.goto(new goals.GoalNear(pos.x, pos.y, pos.z, range))
   }
 
+  // Keep roughly the same heading between explore trips so the bot actually travels
+  // somewhere new instead of wandering in circles around a treeless spawn.
+  // If a trip gets nowhere (a river, the ocean, a cliff), turn 90-180 degrees and try elsewhere.
+  let heading = Math.random() * Math.PI * 2
+  const turnAround = () => { heading += (Math.random() < 0.5 ? -1 : 1) * (Math.PI / 2 + Math.random() * Math.PI / 2) }
+
+  // Fraction of the straight line from `from` towards `angle` whose surface is water.
+  function waterAlong (from, angle, dist) {
+    let water = 0
+    let known = 0
+    for (let d = 4; d <= dist; d += 4) {
+      const x = from.x + Math.cos(angle) * d
+      const z = from.z + Math.sin(angle) * d
+      for (let y = Math.floor(from.y) + 6; y >= Math.floor(from.y) - 8; y--) {
+        const block = bot.blockAt(new Vec3(x, y, z))
+        if (!block) break // chunk not loaded
+        if (block.name === 'air' || block.name === 'cave_air') continue
+        known++
+        if (block.name === 'water') water++
+        break
+      }
+    }
+    return known === 0 ? 0 : water / known
+  }
+
   async function explore () {
-    const angle = Math.random() * Math.PI * 2
-    const dist = 24 + Math.random() * 24
-    const p = bot.entity.position
-    const target = p.offset(Math.cos(angle) * dist, 0, Math.sin(angle) * dist)
-    console.log('[bot] Exploring to find resources...')
+    heading += (Math.random() - 0.5) * (Math.PI / 3)
+    const dist = 32 + Math.random() * 32
+    const p = bot.entity.position.clone()
+    for (let tries = 0; tries < 4 && waterAlong(p, heading, dist) > 0.5; tries++) turnAround()
+    const target = p.offset(Math.cos(heading) * dist, 0, Math.sin(heading) * dist)
+    console.log(`[bot] Exploring to find resources... (at ${p.floored()}, heading for ${target.floored()})`)
     try {
       await bot.pathfinder.goto(new goals.GoalNearXZ(target.x, target.z, 3))
     } catch (err) {
-      // Couldn't reach that spot; the brain will try somewhere else next time.
+      // Couldn't reach that spot (checked below).
+    }
+    const moved = bot.entity.position.distanceTo(p)
+    if (moved < 4) {
+      console.log(`[bot] Only got ${moved.toFixed(1)} blocks that way, turning around`)
+      turnAround()
     }
   }
 
@@ -92,7 +123,10 @@ function createSkills (bot) {
   async function getCraftingTable () {
     let table = bot.findBlock({ matching: reg().blocksByName.crafting_table.id, maxDistance: 24 })
     if (!table) {
-      if (count('crafting_table') === 0) await craft('crafting_table')
+      if (count('crafting_table') === 0) {
+        await ensurePlanks(4) // a crafting table takes 4 planks
+        await craft('crafting_table')
+      }
       table = await placeBlockNearby('crafting_table')
     }
     if (bot.entity.position.distanceTo(table.position) > 3) await goNear(table.position, 2)
@@ -105,7 +139,10 @@ function createSkills (bot) {
     if (!item) throw new Error(`unknown item ${name}`)
     let table = null
     let recipe = bot.recipesFor(item.id, null, 1, null)[0]
-    if (!recipe) {
+    // Planks, sticks and the crafting table itself fit the 2x2 inventory grid: never fetch a table
+    // for them (that used to loop forever when the bot was short of planks for the table).
+    const handOnly = name === 'crafting_table' || name === 'stick' || isPlanks(name)
+    if (!recipe && !handOnly) {
       table = await getCraftingTable()
       recipe = bot.recipesFor(item.id, null, 1, table)[0]
     }
@@ -146,9 +183,11 @@ function createSkills (bot) {
     return true
   }
 
+  // Endermen and zombified piglins leave you alone unless provoked: never pick a fight with them.
+  const NEUTRAL = ['enderman', 'zombified_piglin', 'piglin']
   function nearestHostile (range = 8) {
     return bot.nearestEntity((e) =>
-      e.type === 'hostile' && e.position.distanceTo(bot.entity.position) < range)
+      e.type === 'hostile' && !NEUTRAL.includes(e.name) && e.position.distanceTo(bot.entity.position) < range)
   }
 
   async function equipBestWeapon () {
@@ -168,12 +207,67 @@ function createSkills (bot) {
     bot.pvp.stop()
   }
 
-  async function flee (from) {
-    const away = bot.entity.position.minus(from.position).normalize().scaled(16)
-    const target = bot.entity.position.plus(away)
+  async function flee (from, distance = 24) {
+    const away = bot.entity.position.minus(from.position)
+    away.y = 0
+    const target = bot.entity.position.plus(away.normalize().scaled(distance))
     try {
-      await bot.pathfinder.goto(new goals.GoalNearXZ(target.x, target.z, 2))
+      await bot.pathfinder.goto(new goals.GoalNearXZ(target.x, target.z, 3)) // the path-finder sprints
     } catch (err) { /* keep going, brain will re-check */ }
+  }
+
+  // ---------- night shelter ----------
+  // Minecraft time: night (when monsters spawn) is roughly 13000-23000.
+  const isNight = () => bot.time.timeOfDay >= 13000 && bot.time.timeOfDay < 23000
+  let sheltered = false
+  const SHELTER_BLOCKS = ['dirt', 'cobblestone', 'cobbled_deepslate', 'stone', 'andesite', 'diorite', 'granite', 'oak_planks']
+  // The 3 blocks to dig must be diggable, and the 4th (the floor) solid; no caves, water or lava.
+  const unsafeBelow = (b) => !b || b.boundingBox !== 'block' || b.name.includes('water') ||
+    b.name.includes('lava') || !b.diggable
+
+  // No house yet at nightfall: dig 3 blocks down, close the hole above, wait for morning, climb out.
+  async function nightShelter () {
+    const roofItem = bot.inventory.items().find((i) => SHELTER_BLOCKS.includes(i.name))
+    if (!roofItem) throw new Error('no dirt or cobblestone to make a shelter roof')
+    bot.pathfinder.setGoal(null)
+    for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(100) // don't measure mid-jump
+    const start = bot.entity.position.floored()
+    for (let i = 1; i <= 4; i++) {
+      const b = bot.blockAt(start.offset(0, -i, 0))
+      if (unsafeBelow(b)) throw new Error(`ground here is not safe to dig into (${b && b.name} ${i} below)`)
+    }
+    say("It's getting dark, I'm digging a shelter for the night.")
+    await bot.pathfinder.goto(new goals.GoalBlock(start.x, start.y, start.z)) // stand in the middle of the block
+    for (let i = 1; i <= 3; i++) {
+      await bot.dig(bot.blockAt(start.offset(0, -i, 0)), true)
+      await sleep(700) // fall into the hole
+    }
+    // Close the hole one block above the bot's head, using a wall of the hole as support.
+    const roof = start.offset(0, -1, 0)
+    let placed = false
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const wall = bot.blockAt(roof.offset(dx, 0, dz))
+      if (!wall || wall.boundingBox !== 'block') continue
+      try {
+        await bot.equip(bot.inventory.items().find((i) => SHELTER_BLOCKS.includes(i.name)), 'hand')
+        await bot.placeBlock(wall, new Vec3(-dx, 0, -dz))
+        placed = true
+        break
+      } catch (err) { /* try another wall */ }
+    }
+    if (!placed) console.log('[bot] Could not close the shelter roof; waiting in the hole anyway')
+    sheltered = true
+    console.log('[bot] Sheltered, waiting for morning')
+    try {
+      while (isNight() && bot.food >= 6 && bot.health > 6) await sleep(2000)
+    } finally {
+      sheltered = false
+    }
+    say('Good morning! Back to work.')
+    const lid = bot.blockAt(roof)
+    if (lid && lid.boundingBox === 'block') await bot.dig(lid, true)
+    // Walk out; the path-finder digs steps as needed.
+    await bot.pathfinder.goto(new goals.GoalNear(start.x + 3, start.y, start.z, 1))
   }
 
   async function huntForFood () {
@@ -263,6 +357,10 @@ function createSkills (bot) {
     nearestHostile,
     fight,
     flee,
+    equipBestWeapon,
+    isNight,
+    isSheltered: () => sheltered,
+    nightShelter,
     huntForFood
   }
 }

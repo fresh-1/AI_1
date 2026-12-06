@@ -19,29 +19,56 @@ function createBrain (bot, s, house) {
     const n = house.remainingNeeds()
     return n.log + n.planks / 4 + 12
   }
+  const DANGER_RANGE = 16
+  let fightsWon = 0
+  let fled = 0
   let sandSearches = 0
   let woolHunts = 0
 
   const goalsList = [
     {
       name: 'stay safe',
-      needed: () => !!s.nearestHostile(8),
+      // Spot monsters early (16 blocks). Inside a night shelter the bot is walled in, so it ignores them.
+      needed: () => !s.isSheltered() && !!s.nearestHostile(DANGER_RANGE),
       run: async () => {
-        const enemy = s.nearestHostile(8)
+        const enemy = s.nearestHostile(DANGER_RANGE)
         if (!enemy) return
-        if (bot.health > 10 && enemy.name !== 'creeper') {
-          console.log(`[bot] Fighting ${enemy.name}`)
+        await s.equipBestWeapon()
+        const dist = enemy.position.distanceTo(bot.entity.position)
+        const ranged = enemy.name === 'skeleton' || enemy.name === 'stray' || enemy.name === 'bogged'
+        const canFight = bot.health >= 12 && enemy.name !== 'creeper' && !(ranged && dist > 6)
+        if (canFight) {
+          console.log(`[bot] Fighting ${enemy.name} (${Math.round(dist)} blocks away, health ${Math.round(bot.health)})`)
           await s.fight(enemy)
+          if (!enemy.isValid) { fightsWon++; console.log(`[bot] Beat the ${enemy.name} (${fightsWon} won so far)`) }
         } else {
-          console.log(`[bot] Running from ${enemy.name}`)
-          await s.flee(enemy)
+          fled++
+          console.log(`[bot] Running from ${enemy.name} (health ${Math.round(bot.health)}, fled ${fled} times)`)
+          await s.flee(enemy, 24)
         }
       }
     },
     {
       name: 'eat',
-      needed: () => bot.food < 14 && s.hasFood(),
+      // Eat when hungry, and also to heal up after a fight (health only regenerates with a full stomach).
+      needed: () => s.hasFood() && (bot.food < 14 || (bot.health < 16 && bot.food < 20)),
       run: () => s.eat()
+    },
+    {
+      name: 'shelter for the night',
+      needed: () => s.isNight() && !house.isBuilt() && bot.food >= 6,
+      run: () => s.nightShelter()
+    },
+    {
+      name: 'go home for the night',
+      needed: () => {
+        const home = house.home()
+        return s.isNight() && house.isBuilt() && !!home && bot.entity.position.distanceTo(home) > 3
+      },
+      run: async () => {
+        const home = house.home()
+        await bot.pathfinder.goto(new GoalNear(home.x, home.y, home.z, 1))
+      }
     },
     {
       name: 'find food',
@@ -189,6 +216,21 @@ function createBrain (bot, s, house) {
   let current = 'idle'
   let announcedDone = false
   let failures = 0
+  let interrupted = false
+
+  // A monster within 10 blocks interrupts whatever the bot is busy with (walking, chopping...),
+  // so the brain can deal with it right away instead of finishing the task first.
+  setInterval(() => {
+    if (!running || !bot.entity || interrupted || s.isSheltered()) return
+    if (current === 'stay safe' || current === 'eat') return
+    const enemy = s.nearestHostile(10)
+    if (!enemy) return
+    console.log(`[brain] ${enemy.name} nearby! Dropping "${current}"`)
+    interrupted = true
+    bot.pathfinder.setGoal(null)
+    if (bot.collectBlock.cancelTask) bot.collectBlock.cancelTask().catch(() => {})
+    bot.stopDigging()
+  }, 500)
 
   async function loop () {
     while (running) {
@@ -205,10 +247,15 @@ function createBrain (bot, s, house) {
       }
       if (goal.name !== current) console.log(`[brain] New goal: ${goal.name}`)
       current = goal.name
+      interrupted = false
       try {
         await goal.run()
         failures = 0
       } catch (err) {
+        if (interrupted) { // a monster showed up mid-task; not a real failure
+          interrupted = false
+          continue
+        }
         failures++
         console.log(`[brain] "${goal.name}" failed: ${err.message}`)
         // After a few failures in a row, wander somewhere new and try again.
