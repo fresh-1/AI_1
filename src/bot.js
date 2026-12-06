@@ -49,6 +49,22 @@ bot.once('spawn', () => {
     }
   })
 
+  // Keep its head above water: whenever its head is under water, hold "jump" (= swim up), also while
+  // it's digging or the path-finder is busy. Otherwise it sank while mining and drowned.
+  // (Runs after the path-finder's own tick, so the path-finder can't switch it off.)
+  let floating = false
+  bot.on('physicsTick', () => {
+    const head = bot.blockAt(bot.entity.position.offset(0, 1.62, 0))
+    const headUnder = !!head && (head.name === 'water' || head.name === 'bubble_column')
+    if (bot.entity.isInWater && headUnder) {
+      bot.setControlState('jump', true)
+      floating = true
+    } else if (floating) {
+      bot.setControlState('jump', false)
+      floating = false
+    }
+  })
+
   const moves = new Movements(bot)
   moves.canDig = true
   // Jump-and-place towers fail on Paper (the server still has the bot where the block goes),
@@ -65,6 +81,7 @@ bot.once('spawn', () => {
   // (the server refuses a block placed where the bot still stands: "block is still air") and
   // walked into deep water. Make it use ours.
   bot.collectBlock.movements = moves
+  bot.pvp.movements = moves // mineflayer-pvp does the same thing whenever the bot fights or hunts
   addTimeouts()
 
   const skills = createSkills(bot)

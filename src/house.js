@@ -1,10 +1,11 @@
-// House builder: picks a flat spot, then builds a furnished 7x7 house.
+// House builder: picks a flat spot, then builds a furnished 7x7 house (v2).
 //
 //   Floor:    cobblestone
-//   Corners:  logs (4 high)
-//   Walls:    one row of cobblestone, then planks, with glass windows
-//   Door:     wooden door on the front, with a torch outside
-//   Roof:     planks, 9x9 so it hangs over the walls
+//   Corners:  logs (4 high), all of one kind of wood
+//   Walls:    one row of cobblestone, then planks of the same wood, with glass pane windows
+//             (2 high at the front and sides)
+//   Door:     wooden door on the front, a cobblestone path and a torch on each side
+//   Roof:     stepped: 9x9 planks hanging over the walls, then 7x7 (cobblestone corners), 5x5 and 3x3
 //   Inside:   torches, crafting table, furnace, chest, bed (if it has wool)
 const fs = require('fs')
 const path = require('path')
@@ -15,16 +16,19 @@ const { sleep } = require('./skills')
 const SIZE = 7 // outside width of the walls
 const WALL_HEIGHT = 4
 const SAVE_FILE = path.join(__dirname, '..', 'house.json')
+const VERSION = 2 // houses saved by an older version get renovated to this design
 
-// Material types in the blueprint. "log" and "planks" accept any kind of wood.
-const MATERIAL = { LOG: 'log', PLANKS: 'planks', STONE: 'cobblestone', GLASS: 'glass' }
+// Material types in the blueprint. "log" and "planks" mean the house's own kind of wood.
+const MATERIAL = { LOG: 'log', PLANKS: 'planks', STONE: 'cobblestone', GLASS: 'glass_pane' }
 
 const WINDOWS = [
-  [1, 2, 0], [5, 2, 0], // front, either side of the door
+  [1, 2, 0], [5, 2, 0], [1, 3, 0], [5, 3, 0], // front, either side of the door, 2 high
   [2, 2, 6], [3, 2, 6], [4, 2, 6], // back
-  [0, 2, 3], [6, 2, 3] // sides
+  [0, 2, 3], [6, 2, 3], [0, 3, 3], [6, 3, 3] // sides, 2 high
 ]
+const PANES_PER_CRAFT = 16 // 6 glass -> 16 glass panes
 const DOOR = [3, 1, 0] // bottom half; the top half is [3, 2, 0]
+const PATH = [[3, -1, -1], [3, -1, -2], [3, -1, -3]] // cobblestone path from the door, in the ground
 
 // Blocks that go inside after the shell is built: [x, y, z, item, wallDirection for torches]
 const FURNITURE = [
@@ -39,7 +43,7 @@ const TORCHES = [
   [5, 3, 3, 1, 0],
   [3, 3, 1, 0, -1]
 ]
-const OUTSIDE_TORCH = [2, 3, -1, 0, 1]
+const OUTSIDE_TORCHES = [[2, 2, -1, 0, 1], [4, 2, -1, 0, 1]] // either side of the door
 const BED = [1, 1, 2] // bed foot; head goes toward +z (the bot stands at z=1 facing +z)
 
 function blueprint () {
@@ -64,7 +68,21 @@ function blueprint () {
     }
   }
 
-  for (let x = -1; x <= SIZE; x++) for (let z = -1; z <= SIZE; z++) add(x, WALL_HEIGHT + 1, z, MATERIAL.PLANKS)
+  // Stepped roof. Each layer is solid so the one above has something to be placed against.
+  const roof = (y, from, to, cornerMaterial) => {
+    for (let x = from; x <= to; x++) {
+      for (let z = from; z <= to; z++) {
+        const corner = (x === from || x === to) && (z === from || z === to)
+        add(x, y, z, corner && cornerMaterial ? cornerMaterial : MATERIAL.PLANKS)
+      }
+    }
+  }
+  roof(WALL_HEIGHT + 1, -1, SIZE) // 9x9, hangs over the walls
+  roof(WALL_HEIGHT + 2, 0, last, MATERIAL.STONE) // 7x7 with cobblestone corners
+  roof(WALL_HEIGHT + 3, 1, last - 1) // 5x5
+  roof(WALL_HEIGHT + 4, 2, last - 2) // 3x3
+
+  for (const [x, y, z] of PATH) add(x, y, z, MATERIAL.STONE)
   return blocks
 }
 
@@ -82,21 +100,66 @@ function createHouseBuilder (bot, s) {
   function loadSite () {
     try {
       const data = JSON.parse(fs.readFileSync(SAVE_FILE, 'utf8'))
-      return { origin: new Vec3(data.x, data.y, data.z), finished: !!data.finished, furnished: !!data.furnished }
+      const loaded = { origin: new Vec3(data.x, data.y, data.z), finished: !!data.finished, furnished: !!data.furnished, wood: data.wood }
+      if ((data.version || 1) < VERSION) {
+        // Built with an older design: renovate it (wrong blocks get dug out and replaced).
+        console.log(`[house] Renovating the house at ${loaded.origin} to design v${VERSION}`)
+        loaded.finished = false
+        loaded.furnished = false
+      }
+      return loaded
     } catch (err) {
       return null
     }
   }
 
   function saveSite () {
-    const data = { x: site.origin.x, y: site.origin.y, z: site.origin.z, finished: site.finished, furnished: site.furnished }
+    const data = {
+      version: VERSION,
+      x: site.origin.x,
+      y: site.origin.y,
+      z: site.origin.z,
+      wood: site.wood,
+      finished: site.finished,
+      furnished: site.furnished
+    }
     fs.writeFileSync(SAVE_FILE, JSON.stringify(data, null, 2))
   }
 
+  // ---------- one kind of wood ----------
+  const woodOf = (name) => name.replace(/_(log|planks)$/, '')
+  // The wood the bot has most of (logs count 4x planks), or oak.
+  function mostWood () {
+    const totals = {}
+    for (const i of bot.inventory.items()) {
+      if (isLog(i.name)) totals[woodOf(i.name)] = (totals[woodOf(i.name)] || 0) + i.count * 4
+      else if (isPlanks(i.name)) totals[woodOf(i.name)] = (totals[woodOf(i.name)] || 0) + i.count
+    }
+    const best = Object.entries(totals).sort((a, b) => b[1] - a[1])[0]
+    return best ? best[0] : 'oak'
+  }
+  // For a house saved before v2: keep the wood most of its walls are already made of.
+  function woodAlreadyUsed () {
+    const totals = {}
+    for (const b of BLUEPRINT) {
+      if (b.material !== MATERIAL.PLANKS && b.material !== MATERIAL.LOG) continue
+      const block = bot.blockAt(site.origin.plus(b.offset))
+      if (block && (isLog(block.name) || isPlanks(block.name))) totals[woodOf(block.name)] = (totals[woodOf(block.name)] || 0) + 1
+    }
+    const best = Object.entries(totals).sort((a, b) => b[1] - a[1])[0]
+    return best ? best[0] : null
+  }
+  function chooseWood () {
+    if (site.wood) return
+    site.wood = woodAlreadyUsed() || mostWood()
+    console.log(`[house] Building with ${site.wood} wood`)
+    saveSite()
+  }
+  const woodName = (material) => `${site.wood}_${material === MATERIAL.LOG ? 'log' : 'planks'}`
+
   function matches (block, material) {
     if (!block) return false
-    if (material === MATERIAL.LOG) return isLog(block.name)
-    if (material === MATERIAL.PLANKS) return isPlanks(block.name)
+    if (material === MATERIAL.LOG || material === MATERIAL.PLANKS) return block.name === woodName(material)
     return block.name === material
   }
 
@@ -121,11 +184,30 @@ function createHouseBuilder (bot, s) {
 
   // How many of each material we still need to place.
   function remainingNeeds () {
-    const needs = { log: 0, planks: 0, cobblestone: 0, glass: 0 }
+    const needs = { log: 0, planks: 0, cobblestone: 0, glass_pane: 0, glass: 0 }
     for (const t of missing()) needs[t.material]++
-    if (windowsOpen) needs.glass = 0
+    if (windowsOpen) needs.glass_pane = 0
+    // Panes come 16 at a time from 6 glass.
+    const panesToCraft = Math.max(0, needs.glass_pane - s.count('glass_pane'))
+    needs.glass = Math.ceil(panesToCraft / PANES_PER_CRAFT) * 6
     return needs
   }
+
+  // Logs the house wants: its own wood if any grows nearby, otherwise any log (to swap for planks later).
+  function logTest () {
+    if (!site || !site.wood) return isLog
+    const own = `${site.wood}_log`
+    const nearby = bot.findBlock({ matching: (b) => b && b.name === own, maxDistance: 48 })
+    return nearby ? (name) => name === own : isLog
+  }
+
+  // Keep the house area clear of crafting tables, furnaces and scaffolding.
+  function isReserved (pos) {
+    if (!site) return false
+    const o = pos.minus(site.origin)
+    return o.x >= -2 && o.x <= SIZE + 1 && o.z >= -4 && o.z <= SIZE + 1 && o.y >= -1 && o.y <= WALL_HEIGHT + 5
+  }
+  if (s.setReserved) s.setReserved(isReserved)
 
   // ---------- choosing a building spot ----------
   function groundHeight (x, z, startY) {
@@ -181,18 +263,32 @@ function createHouseBuilder (bot, s) {
   // ---------- placing ----------
   function itemFor (material) {
     const items = bot.inventory.items()
-    if (material === MATERIAL.LOG) return items.find((i) => isLog(i.name))
-    if (material === MATERIAL.PLANKS) return items.find((i) => isPlanks(i.name))
+    if (material === MATERIAL.LOG || material === MATERIAL.PLANKS) return items.find((i) => i.name === woodName(material))
     return items.find((i) => i.name === material)
   }
 
   async function ensureItem (material) {
     let item = itemFor(material)
-    if (!item && material === MATERIAL.PLANKS) {
-      await s.ensurePlanks(4)
+    if (!item && material === MATERIAL.PLANKS && s.count(woodName(MATERIAL.LOG)) > 0) {
+      await s.craft(woodName(MATERIAL.PLANKS))
       item = itemFor(material)
     }
-    if (!item) throw new Error(`I need more ${material} to keep building`)
+    if (!item && material === MATERIAL.GLASS && s.count('glass') >= 6) {
+      await s.craft('glass_pane')
+      item = itemFor(material)
+    }
+    if (!item && (material === MATERIAL.LOG || material === MATERIAL.PLANKS)) {
+      // None of the house's wood left and none growing nearby, but plenty of another kind: switch to that.
+      const other = mostWood()
+      const ownNearby = bot.findBlock({ matching: (b) => b && b.name === `${site.wood}_log`, maxDistance: 48 })
+      if (other !== site.wood && !ownNearby && s.count((n) => n === `${other}_log`) >= 8) {
+        console.log(`[house] No ${site.wood} wood around, switching the house to ${other}`)
+        site.wood = other
+        saveSite()
+        return ensureItem(material)
+      }
+    }
+    if (!item) throw new Error(`I need more ${material === MATERIAL.LOG || material === MATERIAL.PLANKS ? woodName(material) : material} to keep building`)
     return item
   }
 
@@ -208,7 +304,8 @@ function createHouseBuilder (bot, s) {
 
   async function placeAt (pos, itemOrMaterial, refOverride) {
     const target = bot.blockAt(pos)
-    if (target && !isOpen(target)) {
+    // Clear anything in the spot, also flowers and grass: some (like wildflowers) can't be built over.
+    if (target && !target.name.endsWith('air') && target.name !== 'water') {
       await goNear(pos)
       await bot.dig(target)
     }
@@ -241,6 +338,37 @@ function createHouseBuilder (bot, s) {
     return false
   }
 
+  // The doorway must stay open (a crafting table once ended up there).
+  async function clearDoorway () {
+    for (const dy of [0, 1]) {
+      const block = bot.blockAt(site.origin.offset(DOOR[0], DOOR[1] + dy, DOOR[2]))
+      if (block && !isOpen(block) && !block.name.endsWith('_door')) {
+        console.log(`[house] Clearing the ${block.name} out of the doorway`)
+        await goNear(block.position)
+        await bot.dig(block)
+        return true
+      }
+    }
+    return false
+  }
+
+  // The upper roof layers are too high to reach from the ground: build a pillar next to the house,
+  // climb it and step onto the overhanging roof. (The path-finder digs the pillar away on the way down.)
+  const ROOF_TOP = WALL_HEIGHT + 2 // standing height on top of the first roof layer, relative to the floor
+  const onRoof = () => bot.entity.position.y >= site.origin.y + ROOF_TOP - 0.1
+  async function climbToRoof () {
+    const x = site.origin.x - 2
+    const z = site.origin.z + 3
+    const g = groundHeight(x, z, site.origin.y)
+    if (!g) throw new Error('no ground next to the house to climb from')
+    const feetY = g.y + 1
+    await bot.pathfinder.goto(new goals.GoalBlock(x, feetY, z))
+    const levels = site.origin.y + ROOF_TOP - feetY
+    console.log(`[house] Climbing onto the roof (${levels} blocks up)`)
+    await s.pillarUp(levels)
+    await bot.pathfinder.goto(new goals.GoalBlock(x + 1, site.origin.y + ROOF_TOP, z))
+  }
+
   function isFurniture (block) {
     return ['crafting_table', 'furnace', 'chest', 'torch', 'wall_torch'].includes(block.name) || block.name.endsWith('_bed')
   }
@@ -253,7 +381,7 @@ function createHouseBuilder (bot, s) {
     moves.exclusionAreasBreak.push((block) => {
       if (!site) return 0
       const o = block.position.minus(site.origin)
-      const inBox = o.x >= -1 && o.x <= SIZE && o.z >= -1 && o.z <= SIZE && o.y >= 0 && o.y <= WALL_HEIGHT + 1
+      const inBox = o.x >= -1 && o.x <= SIZE && o.z >= -1 && o.z <= SIZE && o.y >= 0 && o.y <= WALL_HEIGHT + 4
       if (!inBox) return 0
       if (block.name.endsWith('_door')) return 0 // it may walk through the door
       return 100 // never break house blocks
@@ -277,13 +405,15 @@ function createHouseBuilder (bot, s) {
         await s.explore()
         return
       }
-      site = { origin: found.origin, finished: false, furnished: false }
+      site = { origin: found.origin, finished: false, furnished: false, wood: mostWood() }
       saveSite()
       s.say(`Found a good spot for my house at ${site.origin.x}, ${site.origin.y}, ${site.origin.z}!`)
     }
+    chooseWood()
     protectHouse()
 
     if (await clearInside()) return
+    if (await clearDoorway()) return
 
     const todo = missing().filter((t) => (failedSpots.get(key(t.pos)) || 0) < 3)
     if (todo.length === 0) {
@@ -299,6 +429,8 @@ function createHouseBuilder (bot, s) {
       .filter((t) => reference(t.pos))
       .sort((a, b) => (a.pos.y - b.pos.y) || (a.pos.distanceTo(me) - b.pos.distanceTo(me)))[0]
     if (!next) throw new Error('no block I can reach to place next')
+
+    if (next.pos.y - site.origin.y >= ROOF_TOP && !onRoof()) await climbToRoof()
 
     try {
       await placeAt(next.pos, next.material)
@@ -322,6 +454,9 @@ function createHouseBuilder (bot, s) {
   async function furnishStep () {
     const o = site.origin
     const free = (pos) => isOpen(bot.blockAt(pos))
+
+    // Come down off the roof first (the path-finder digs down the pillar).
+    if (onRoof()) await bot.pathfinder.goto(new goals.GoalNear(o.x - 3, o.y, o.z + 3, 1))
 
     for (const [x, y, z, name] of FURNITURE) {
       const pos = o.offset(x, y, z)
@@ -382,11 +517,12 @@ function createHouseBuilder (bot, s) {
       return
     }
 
-    const [x, y, z, dx, dz] = OUTSIDE_TORCH
-    const torchPos = o.offset(x, y, z)
-    const torch = bot.inventory.items().find((i) => i.name === 'torch')
-    if (free(torchPos) && torch && tries('outside torch')) {
-      return placeAt(torchPos, torch, { ref: bot.blockAt(torchPos.offset(dx, 0, dz)), face: new Vec3(-dx, 0, -dz) })
+    for (const [x, y, z, dx, dz] of OUTSIDE_TORCHES) {
+      const torchPos = o.offset(x, y, z)
+      const torch = bot.inventory.items().find((i) => i.name === 'torch')
+      if (free(torchPos) && torch && tries(`outside torch ${x}`)) {
+        return placeAt(torchPos, torch, { ref: bot.blockAt(torchPos.offset(dx, 0, dz)), face: new Vec3(-dx, 0, -dz) })
+      }
     }
 
     site.furnished = true
@@ -417,10 +553,22 @@ function createHouseBuilder (bot, s) {
     isFurnished: () => !!(site && site.furnished),
     remainingNeeds,
     openWindows: () => { windowsOpen = true },
+    logTest,
+    woodType: () => site && site.wood,
+    // Good enough to spend the night in: walls and the first roof layer have no holes
+    // (wrong wood or missing glass don't matter for that).
+    canShelter: () => {
+      if (!site) return false
+      return BLUEPRINT.every((b) => {
+        if (b.offset.y < 1 || b.offset.y > WALL_HEIGHT + 1 || b.material === MATERIAL.GLASS) return true
+        const block = bot.blockAt(site.origin.plus(b.offset))
+        return !!block && !isOpen(block) // too far away to see it: doesn't count
+      })
+    },
     buildStep,
     furnishStep,
     home: () => site && site.origin.offset(3, 1, 3)
   }
 }
 
-module.exports = { createHouseBuilder, WINDOW_COUNT: WINDOWS.length, TORCH_COUNT: TORCHES.length + 1 }
+module.exports = { createHouseBuilder, WINDOW_COUNT: WINDOWS.length, TORCH_COUNT: TORCHES.length + OUTSIDE_TORCHES.length }

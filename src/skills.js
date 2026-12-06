@@ -11,6 +11,11 @@ const FOOD_ANIMALS = ['cow', 'pig', 'sheep', 'chicken', 'rabbit']
 function createSkills (bot) {
   const reg = () => bot.registry
 
+  // The house builder marks its area: nothing is gathered or dug there, and crafting tables and
+  // furnaces are never put down there.
+  let reserved = () => false
+  const setReserved = (fn) => { reserved = fn }
+
   // ---------- inventory helpers ----------
   function count (match) {
     const test = typeof match === 'function' ? match : (name) => name === match
@@ -78,16 +83,88 @@ function createSkills (bot) {
 
   // ---------- gathering ----------
   // Collect up to `amount` blocks whose name passes `test`. Returns how many it found.
+  // Wood: it picks the nearest tree and chops the whole tree. Stone and the rest: the nearest
+  // blocks it can actually see (with an open side), close to its own height first.
   async function collect (test, amount = 1, maxDistance = 48) {
-    const positions = bot.findBlocks({
+    const me = bot.entity.position
+    const candidates = bot.findBlocks({
       matching: (block) => block && test(block.name),
       maxDistance,
-      count: amount
+      count: Math.max(amount * 20, 64)
     })
-    if (positions.length === 0) return 0
-    const blocks = positions.map((p) => bot.blockAt(p)).filter(Boolean)
+      .map((p) => bot.blockAt(p))
+      // Never gather from the house itself (its log corners and cobblestone used to look like the nearest wood and stone).
+      // (Sand mostly lies by water, so for sand only water on top counts.)
+      .filter((b) => b && !reserved(b.position) && !(b.name.includes('sand') ? waterAbove(b.position) : nextToWater(b.position)))
+      .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me)) // findBlocks isn't strictly nearest-first
+
+    let blocks
+    if (candidates.length > 0 && isLog(candidates[0].name)) {
+      const first = candidates.find((b) => logReachable(b.position))
+      if (!first) return 0
+      const tree = treeLogs(first)
+      blocks = tree.filter((b) => logReachable(b.position))
+      if (blocks.length < tree.length) console.log(`[bot] Chopping a ${first.name.replace('_log', '')} tree: ${blocks.length} logs, ${tree.length - blocks.length} too high to reach`)
+    } else {
+      const exposed = candidates.filter((b) => hasOpenSide(b.position))
+      const level = exposed.filter((b) => Math.abs(b.position.y - me.y) <= 6)
+      const pool = level.length > 0 ? level : exposed.length > 0 ? exposed : candidates
+      if (pool.length === 0) return 0
+      // The nearest one, then its neighbours (same patch), so it doesn't zig-zag around.
+      const first = pool[0]
+      blocks = pool.sort((a, b) => a.position.distanceTo(first.position) - b.position.distanceTo(first.position)).slice(0, amount)
+    }
+    if (blocks.length === 0) return 0
     await bot.collectBlock.collect(blocks, { ignoreNoPath: true })
     return blocks.length
+  }
+
+  // All logs of one tree: logs of the same kind connected to `start` (also diagonally), bottom-up.
+  function treeLogs (start) {
+    const seen = new Set()
+    const out = []
+    const queue = [start.position]
+    while (queue.length > 0 && out.length < 40) {
+      const p = queue.shift()
+      const k = `${p.x},${p.y},${p.z}`
+      if (seen.has(k)) continue
+      seen.add(k)
+      const b = bot.blockAt(p)
+      if (!b || b.name !== start.name || p.distanceTo(start.position) > 8 || reserved(p)) continue
+      out.push(b)
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+        if (dx || dy || dz) queue.push(p.offset(dx, dy, dz))
+      }
+    }
+    return out.sort((a, b) => a.position.y - b.position.y)
+  }
+
+  // Blocks in or beside water (river banks, lake beds): mining those leaves the bot swimming.
+  const nextToWater = (pos) => [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1]]
+    .some(([dx, dy, dz]) => (bot.blockAt(pos.offset(dx, dy, dz))?.name || '').includes('water'))
+
+  const waterAbove = (pos) => (bot.blockAt(pos.offset(0, 1, 0))?.name || '').includes('water')
+
+  const hasOpenSide = (pos) => [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+    .some(([dx, dy, dz]) => {
+      const n = bot.blockAt(pos.offset(dx, dy, dz))
+      return n && n.boundingBox === 'empty' && !n.name.includes('lava')
+    })
+
+  // Without scaffolding the bot can only chop logs it can reach from the ground: skip logs more than
+  // 4 blocks above a spot it can stand on (next to the trunk, or in the trunk once the lower logs are gone).
+  // Its reach is 4.5 blocks from its eyes, so that covers most trees.
+  const passable = (b) => b && (b.boundingBox === 'empty' || isLog(b.name)) && !b.name.includes('water') && !b.name.includes('lava')
+  function logReachable (pos) {
+    for (let up = 0; up <= 4; up++) {
+      for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        const feet = pos.offset(dx, -up, dz)
+        const below = bot.blockAt(feet.offset(0, -1, 0))
+        if (below && below.boundingBox === 'block' && !isLog(below.name) && !below.name.includes('leaves') &&
+          passable(bot.blockAt(feet)) && passable(bot.blockAt(feet.offset(0, 1, 0)))) return true
+      }
+    }
+    return false
   }
 
   async function pickUpNearbyItems () {
@@ -105,32 +182,76 @@ function createSkills (bot) {
     const item = bot.inventory.items().find((i) => i.name === itemName)
     if (!item) throw new Error(`no ${itemName} to place`)
     const base = bot.entity.position.floored()
-    for (const [dx, dz] of [[2, 0], [-2, 0], [0, 2], [0, -2], [2, 2], [-2, -2], [2, -2], [-2, 2]]) {
-      for (const dy of [0, -1, 1]) {
-        const ground = bot.blockAt(base.offset(dx, dy - 1, dz))
-        const spot = bot.blockAt(base.offset(dx, dy, dz))
-        if (ground && ground.boundingBox === 'block' && spot && spot.name === 'air') {
-          await bot.equip(item, 'hand')
-          await bot.lookAt(ground.position.offset(0.5, 1, 0.5))
-          await bot.placeBlock(ground, new Vec3(0, 1, 0))
-          return bot.blockAt(spot.position)
+    const eye = bot.entity.position.offset(0, 1.62, 0)
+    const me = bot.entity.position
+    const w = bot.physics.playerHalfWidth || 0.3
+    // Every spot 1-4 blocks away and up to 2 blocks up or down, nearest first.
+    const spots = []
+    for (let dx = -4; dx <= 4; dx++) {
+      for (let dz = -4; dz <= 4; dz++) {
+        for (let dy = -2; dy <= 2; dy++) {
+          if (dx === 0 && dz === 0) continue
+          spots.push(base.offset(dx, dy, dz))
         }
       }
     }
-    throw new Error(`no free spot to place ${itemName}`)
+    spots.sort((a, b) => a.offset(0.5, 0.5, 0.5).distanceTo(eye) - b.offset(0.5, 0.5, 0.5).distanceTo(eye))
+    let lastErr = null
+    for (const pos of spots) {
+      if (pos.offset(0.5, 0.5, 0.5).distanceTo(eye) > 4.2) break // out of reach from here
+      if (reserved(pos)) continue // never inside the house, its doorway or its path
+      const ground = bot.blockAt(pos.offset(0, -1, 0))
+      const spot = bot.blockAt(pos)
+      if (!ground || ground.boundingBox !== 'block' || !spot || spot.name !== 'air') continue
+      // The server refuses a block that would overlap the bot itself.
+      const overlapsMe = pos.x < me.x + w && pos.x + 1 > me.x - w && pos.z < me.z + w && pos.z + 1 > me.z - w &&
+        pos.y < me.y + 1.8 && pos.y + 1 > me.y
+      if (overlapsMe) continue
+      try {
+        await bot.equip(item, 'hand')
+        await bot.lookAt(ground.position.offset(0.5, 1, 0.5))
+        await bot.placeBlock(ground, new Vec3(0, 1, 0))
+        return bot.blockAt(pos)
+      } catch (err) {
+        lastErr = err
+        if (bot.blockAt(pos)?.name === itemName) return bot.blockAt(pos)
+        if (!bot.inventory.items().some((i) => i.name === itemName)) break
+      }
+    }
+    throw new Error(`no free spot to place ${itemName}${lastErr ? ` (${lastErr.message})` : ''}`)
   }
 
+  // Use any crafting table within 32 blocks. Otherwise put one down, and pick it up again
+  // after crafting (see craft), so it doesn't leave tables all over the world.
+  let tempTable = null
   async function getCraftingTable () {
-    let table = bot.findBlock({ matching: reg().blocksByName.crafting_table.id, maxDistance: 24 })
+    let table = bot.findBlock({ matching: reg().blocksByName.crafting_table.id, maxDistance: 32 })
     if (!table) {
       if (count('crafting_table') === 0) {
         await ensurePlanks(4) // a crafting table takes 4 planks
         await craft('crafting_table')
       }
       table = await placeBlockNearby('crafting_table')
+      tempTable = table.position
     }
     if (bot.entity.position.distanceTo(table.position) > 3) await goNear(table.position, 2)
     return table
+  }
+
+  // Pick up a crafting table or furnace the bot put down just to use once (never the house's own).
+  async function pickUpTemporary (name) {
+    const pos = name === 'furnace' ? tempFurnace : tempTable
+    if (!pos) return
+    if (name === 'furnace') tempFurnace = null
+    else tempTable = null
+    const block = bot.blockAt(pos)
+    if (!block || block.name !== name || reserved(pos)) return
+    try {
+      if (bot.tool) await bot.tool.equipForBlock(block, {}) // a furnace needs a pickaxe to drop
+      await bot.dig(block, true)
+      await sleep(300)
+      await pickUpNearbyItems()
+    } catch (err) { /* leave it there */ }
   }
 
   // Craft `times` batches of `name` (one batch = one use of the recipe).
@@ -147,7 +268,11 @@ function createSkills (bot) {
       recipe = bot.recipesFor(item.id, null, 1, table)[0]
     }
     if (!recipe) throw new Error(`missing materials for ${name}`)
-    await bot.craft(recipe, times, table)
+    try {
+      await bot.craft(recipe, times, table)
+    } finally {
+      if (table) await pickUpTemporary('crafting_table')
+    }
     console.log(`[bot] Crafted ${name} x${times}`)
   }
 
@@ -155,8 +280,36 @@ function createSkills (bot) {
     while (count(isPlanks) < needed) {
       const log = bot.inventory.items().find((i) => isLog(i.name))
       if (!log) throw new Error('no logs to make planks')
+      const before = count(isPlanks)
       await craft(log.name.replace('_log', '_planks'))
+      await sleep(250)
+      // With a full inventory the planks have nowhere to go: stop instead of crafting forever.
+      if (count(isPlanks) <= before) {
+        await tidyInventory(true)
+        throw new Error('crafted planks did not show up (inventory full?)')
+      }
     }
+  }
+
+  // Junk the bot picks up while digging. When the inventory is nearly full, throw some away
+  // (keeping a little dirt and cobblestone for shelters and building).
+  const JUNK = { dirt: 16, gravel: 0, sand: 64, granite: 0, diorite: 0, andesite: 0, tuff: 0, flint: 0, wheat_seeds: 0, rotten_flesh: 0, cobbled_deepslate: 16, deepslate: 0, calcite: 0, pointed_dripstone: 0 }
+  async function tidyInventory (force = false) {
+    if (!force && bot.inventory.emptySlotCount() > 3) return false
+    let tossed = false
+    for (const [name, keep] of Object.entries(JUNK)) {
+      if (name === 'sand') continue // needed for glass
+      let extra = count(name) - keep
+      for (const item of bot.inventory.items().filter((i) => i.name === name)) {
+        if (extra <= 0) break
+        const n = Math.min(item.count, extra)
+        await bot.toss(item.type, null, n)
+        extra -= n
+        tossed = true
+      }
+    }
+    if (tossed) console.log(`[bot] Threw away junk to free inventory space (${bot.inventory.emptySlotCount()} free slots)`)
+    return tossed
   }
 
   async function ensureSticks (needed) {
@@ -174,19 +327,43 @@ function createSkills (bot) {
   }
 
   // ---------- survival ----------
-  function hasFood () {
-    return bot.inventory.items().some((i) => reg().foodsByName[i.name])
+  // Raw food and what it cooks into. Raw meat only gets eaten when really hungry; some food is
+  // bad for you (hunger or poison) and only gets eaten when starving.
+  const COOKS_INTO = {
+    beef: 'cooked_beef', porkchop: 'cooked_porkchop', mutton: 'cooked_mutton', chicken: 'cooked_chicken',
+    rabbit: 'cooked_rabbit', cod: 'cooked_cod', salmon: 'cooked_salmon', potato: 'baked_potato'
   }
+  const BAD_FOOD = ['rotten_flesh', 'chicken', 'spider_eye', 'poisonous_potato', 'pufferfish']
+  function edibleFoods () {
+    const foods = reg().foodsByName
+    const all = bot.inventory.items().filter((i) => foods[i.name])
+    const good = all.filter((i) => !COOKS_INTO[i.name] && !BAD_FOOD.includes(i.name))
+    if (good.length > 0) return good
+    const raw = all.filter((i) => COOKS_INTO[i.name] && !BAD_FOOD.includes(i.name))
+    if (raw.length > 0 && (bot.food < 6 || bot.health <= 10)) return raw // hurt: health only comes back when fed
+    if (bot.food < 3) return all
+    return []
+  }
+  const hasFood = () => edibleFoods().length > 0
+  const rawFood = () => bot.inventory.items().find((i) => COOKS_INTO[i.name])
 
   async function eat () {
     const foods = reg().foodsByName
-    const food = bot.inventory.items()
-      .filter((i) => foods[i.name])
-      .sort((a, b) => foods[b.name].foodPoints - foods[a.name].foodPoints)[0]
+    const food = edibleFoods()
+      .sort((a, b) => (foods[b.name].saturation - foods[a.name].saturation) || (foods[b.name].foodPoints - foods[a.name].foodPoints))[0]
     if (!food) return false
     await bot.equip(food, 'hand')
     await bot.consume()
     console.log(`[bot] Ate ${food.name}`)
+    return true
+  }
+
+  // Cook all the raw food it carries in a furnace.
+  async function cookFood () {
+    const raw = rawFood()
+    if (!raw) return false
+    console.log(`[bot] Cooking ${count(raw.name)} ${raw.name}`)
+    await smelt(raw.name, count(raw.name))
     return true
   }
 
@@ -217,9 +394,39 @@ function createSkills (bot) {
       e.position.distanceTo(bot.entity.position) < range)
   }
 
+  // ---------- climbing ----------
+  // Jump and put a block under its feet, `levels` times. It waits until its feet are clearly above
+  // the new block before placing (the server refuses a block where the bot still is).
+  async function pillarUp (levels) {
+    for (let i = 0; i < levels; i++) {
+      const block = bot.inventory.items().find((it) => SHELTER_BLOCKS.includes(it.name))
+      if (!block) throw new Error('no dirt or cobblestone to climb with')
+      await bot.equip(block, 'hand')
+      await bot.look(bot.entity.yaw, -Math.PI / 2, true)
+      const feet = bot.entity.position.floored()
+      const ground = bot.blockAt(feet.offset(0, -1, 0))
+      let placed = false
+      for (let attempt = 0; attempt < 3 && !placed; attempt++) {
+        for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(50)
+        bot.setControlState('jump', true)
+        const start = Date.now()
+        while (bot.entity.position.y < feet.y + 1.15 && Date.now() - start < 1000) await sleep(10)
+        bot.setControlState('jump', false)
+        try {
+          await bot.placeBlock(ground, new Vec3(0, 1, 0))
+          placed = true
+        } catch (err) {
+          if (bot.blockAt(feet)?.boundingBox === 'block') placed = true // it went in after all
+        }
+      }
+      if (!placed) throw new Error(`couldn't climb up (got ${i} of ${levels} blocks high)`)
+      for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(50)
+    }
+  }
+
   // ---------- water ----------
   // Low on air (oxygen goes 20 -> 0 under water): stop everything, swim up, then get to dry land.
-  const needsAir = () => !!bot.entity.isInWater && bot.oxygenLevel !== undefined && bot.oxygenLevel < 12
+  const needsAir = () => !!bot.entity.isInWater && bot.oxygenLevel !== undefined && bot.oxygenLevel < 15
   async function getAir () {
     console.log(`[bot] Running out of air (${bot.oxygenLevel}/20), swimming up!`)
     bot.pathfinder.setGoal(null)
@@ -227,9 +434,21 @@ function createSkills (bot) {
     bot.setControlState('jump', true)
     const start = Date.now()
     // Swim straight up until the head is out of the water (air refills) or we stop being in water.
+    let lastY = bot.entity.position.y
+    let lastRise = Date.now()
     while (Date.now() - start < 8000) {
       const head = bot.blockAt(bot.entity.position.offset(0, 1.62, 0))
       if (!bot.entity.isInWater || (head && head.name !== 'water' && bot.oxygenLevel >= 18)) break
+      if (bot.entity.position.y > lastY + 0.3) { lastY = bot.entity.position.y; lastRise = Date.now() }
+      if (Date.now() - lastRise > 1200) {
+        // Not getting any higher: something solid above. Dig it out of the way.
+        const above = bot.blockAt(bot.entity.position.offset(0, 2, 0).floored())
+        if (above && above.boundingBox === 'block' && above.diggable) {
+          console.log(`[bot] ${above.name} above me, digging up`)
+          await bot.dig(above, true).catch(() => {})
+        }
+        lastRise = Date.now()
+      }
       await sleep(100)
     }
     // Head for the nearest dry spot: solid ground with two air blocks above it.
@@ -252,20 +471,60 @@ function createSkills (bot) {
     bot.setControlState('jump', false)
   }
 
-  async function equipBestWeapon () {
-    const order = ['netherite_sword', 'diamond_sword', 'iron_sword', 'stone_sword', 'wooden_sword',
-      'diamond_axe', 'iron_axe', 'stone_axe', 'wooden_axe']
-    for (const name of order) {
+  // Best weapon first: swords, then axes. With neither, fight with an empty hand (never with a block).
+  const WEAPONS = ['netherite_sword', 'diamond_sword', 'iron_sword', 'stone_sword', 'wooden_sword',
+    'netherite_axe', 'diamond_axe', 'iron_axe', 'stone_axe', 'wooden_axe']
+  const bestWeapon = () => {
+    for (const name of WEAPONS) {
       const weapon = bot.inventory.items().find((i) => i.name === name)
-      if (weapon) return bot.equip(weapon, 'hand')
+      if (weapon) return weapon
+    }
+    return null
+  }
+  async function equipBestWeapon () {
+    const weapon = bestWeapon()
+    const held = bot.heldItem
+    if (weapon) {
+      if (!held || held.name !== weapon.name) await bot.equip(weapon, 'hand')
+    } else if (held) {
+      await bot.unequip('hand').catch(() => {}) // a fist beats hitting with a block of dirt
+    }
+  }
+
+  // No sword or axe at all (e.g. lost them when it died)? Make a sword: stone if it has cobblestone, else wood.
+  async function ensureWeapon () {
+    if (bestWeapon()) return true
+    try {
+      if (count('cobblestone') >= 1) {
+        await ensureSticks(1)
+        await craft('stone_sword')
+      } else {
+        await ensureSticks(1)
+        await ensurePlanks(2)
+        await craft('wooden_sword')
+      }
+      say('Made myself a sword.')
+      return true
+    } catch (err) {
+      console.log(`[bot] Couldn't make a sword (${err.message}), I'll fight with my fists`)
+      return false
     }
   }
 
   async function fight (target, maxMs = 15000) {
     await equipBestWeapon()
+    console.log(`[bot] Attacking ${target.name} with ${bot.heldItem ? bot.heldItem.name : 'my fists'}`)
     bot.pvp.attack(target)
     const start = Date.now()
-    while (target.isValid && Date.now() - start < maxMs && bot.health > 6) await sleep(250)
+    let lastCheck = 0
+    while (target.isValid && Date.now() - start < maxMs && bot.health > 6) {
+      // Something else (digging, building, auto-tool) can swap what the bot holds: put the weapon back.
+      if (Date.now() - lastCheck > 500) {
+        lastCheck = Date.now()
+        await equipBestWeapon().catch(() => {})
+      }
+      await sleep(100)
+    }
     bot.pvp.stop()
   }
 
@@ -289,14 +548,27 @@ function createSkills (bot) {
 
   // No house yet at nightfall: dig 3 blocks down, close the hole above, wait for morning, climb out.
   async function nightShelter () {
-    const roofItem = bot.inventory.items().find((i) => SHELTER_BLOCKS.includes(i.name))
-    if (!roofItem) throw new Error('no dirt or cobblestone to make a shelter roof')
+    if (!bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name))) {
+      // e.g. just respawned with empty pockets: grab a couple of dirt blocks for the roof first.
+      await collect((n) => n === 'dirt' || n === 'grass_block' || n === 'coarse_dirt', 2, 16)
+      if (!bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name))) throw new Error('no dirt or cobblestone to make a shelter roof')
+    }
     bot.pathfinder.setGoal(null)
     for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(100) // don't measure mid-jump
     const start = bot.entity.position.floored()
+    if (reserved(start)) throw new Error('too close to the house to dig a shelter here')
     for (let i = 1; i <= 4; i++) {
       const b = bot.blockAt(start.offset(0, -i, 0))
       if (unsafeBelow(b)) throw new Error(`ground here is not safe to dig into (${b && b.name} ${i} below)`)
+    }
+    // No water or lava next to the hole (or 1 block further out): it would flow in and drown the bot.
+    for (let i = 0; i <= 3; i++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          const b = bot.blockAt(start.offset(dx, -i, dz))
+          if (b && (b.name.includes('water') || b.name.includes('lava'))) throw new Error(`${b.name} too close to dig a shelter here`)
+        }
+      }
     }
     say("It's getting dark, I'm digging a shelter for the night.")
     await bot.pathfinder.goto(new goals.GoalBlock(start.x, start.y, start.z)) // stand in the middle of the block
@@ -332,7 +604,7 @@ function createSkills (bot) {
     sheltered = true
     console.log('[bot] Sheltered, waiting for morning')
     try {
-      while (isNight() && bot.food >= 6 && bot.health > 6) await sleep(2000)
+      while (isNight() && bot.food >= 6 && bot.health > 6 && !needsAir()) await sleep(1000)
     } finally {
       sheltered = false
     }
@@ -347,6 +619,7 @@ function createSkills (bot) {
     const animal = bot.nearestEntity((e) =>
       FOOD_ANIMALS.includes(e.name) && e.position.distanceTo(bot.entity.position) < 32)
     if (!animal) return false
+    await ensureWeapon()
     await fight(animal, 20000)
     await sleep(500)
     await pickUpNearbyItems()
@@ -354,11 +627,13 @@ function createSkills (bot) {
   }
 
   // ---------- smelting ----------
+  let tempFurnace = null
   async function getFurnace () {
-    let furnace = bot.findBlock({ matching: reg().blocksByName.furnace.id, maxDistance: 24 })
+    let furnace = bot.findBlock({ matching: reg().blocksByName.furnace.id, maxDistance: 32 })
     if (!furnace) {
       if (count('furnace') === 0) await craft('furnace')
       furnace = await placeBlockNearby('furnace')
+      tempFurnace = furnace.position
     }
     if (bot.entity.position.distanceTo(furnace.position) > 3) await goNear(furnace.position, 2)
     return furnace
@@ -390,6 +665,7 @@ function createSkills (bot) {
       console.log(`[bot] Smelted ${taken} ${inputName}`)
     } finally {
       furnace.close()
+      await pickUpTemporary('furnace')
     }
   }
 
@@ -403,6 +679,7 @@ function createSkills (bot) {
     const sheep = bot.nearestEntity((e) =>
       e.name === 'sheep' && e.position.distanceTo(bot.entity.position) < 48)
     if (!sheep) return false
+    await ensureWeapon()
     await fight(sheep, 20000)
     await sleep(500)
     await pickUpNearbyItems()
@@ -426,15 +703,21 @@ function createSkills (bot) {
     ensureSticks,
     getCraftingTable,
     hasFood,
+    rawFood,
+    cookFood,
     eat,
     nearestHostile,
     fight,
     flee,
     equipBestWeapon,
+    hasWeapon: () => !!bestWeapon(),
     isNight,
     isSheltered: () => sheltered,
     needsAir,
     getAir,
+    setReserved,
+    pillarUp,
+    tidyInventory,
     nightShelter,
     huntForFood
   }

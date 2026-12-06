@@ -15,22 +15,27 @@ The bot keeps asking itself "what's the most important thing to do right now?" a
 doing the first thing that isn't done yet:
 
 1. **Stay safe**: fight a nearby monster, or run if it's a creeper or health is low
-2. **Eat** when hungry, or **hunt** cows, pigs, sheep or chickens if it has no food
+2. **Eat** when hungry (cooked food first), **cook** raw meat in a furnace, or **hunt** cows, pigs, sheep or chickens if it has no food
 3. Gather wood → craft a **wooden pickaxe**
 4. Mine stone → craft a **stone pickaxe**, **sword** and **axe**, then a **furnace**
-5. Gather what the house needs: about 60 logs and 76 cobblestone, sand for glass windows,
+5. Gather what the house needs: about 70 logs of one kind of wood and 80 cobblestone, sand for glass panes,
    charcoal for torches, and wool from sheep for a bed
 6. Find a flat spot nearby and **build the house**
 7. **Furnish it**: torches, crafting table, furnace, chest (it stores spare loot there), bed, and finally the door
 
 ### The house
 
-A 7×7 house with a cobblestone floor, log corners, plank walls on a stone base, 7 glass windows,
-a wooden door with a torch outside, and a 9×9 plank roof that hangs over the walls.
+A 7×7 house (design v2) built from **one kind of wood** (the one it has most of when it starts):
+a cobblestone floor, log corners, plank walls on a stone base, 11 glass-pane windows (2 high at the
+front and sides), a wooden door with a torch on each side and a 3-block cobblestone path, and a
+**stepped roof**: 9×9 planks hanging over the walls, then 7×7 (cobblestone corners), 5×5 and 3×3.
+To reach the upper roof it builds a dirt pillar next to the house and climbs onto the roof.
+Nothing inside the house area is ever gathered or dug, and crafting tables and furnaces are never put down there.
+A house saved by an older version gets renovated to the new design.
 The bot remembers where it's building in `house.json`, so it carries on after a restart.
 Delete `house.json` if you want it to pick a new spot and build another one.
 
-It also watches for monsters 16 blocks away and drops what it's doing if one gets within 10. It fights only when healthy, runs from creepers, eats to heal, and digs a shelter at night until its house is built.
+It also watches for monsters 16 blocks away and drops what it's doing if one gets within 10. It fights only when healthy, runs from creepers, eats to heal, swims up when it runs low on air, and at night goes home (once the walls and roof have no holes) or digs a shelter.
 
 If it can't find something nearby, it wanders off to explore, and turns around when a river or cliff blocks the way. You can watch what it's thinking in the terminal window.
 

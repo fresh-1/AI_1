@@ -2,17 +2,22 @@
 // It walks down the list of goals from top to bottom and works on the first one
 // that isn't done yet. Safety and hunger are at the top, so they always win.
 const { sleep } = require('./skills')
-const { GoalNear } = require('mineflayer-pathfinder').goals
+const { GoalNear, GoalNearXZ } = require('mineflayer-pathfinder').goals
 
 const PICKAXES = ['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
 const BETTER_THAN_WOOD = PICKAXES.slice(1)
 const isStone = (name) => name === 'stone' || name === 'cobblestone'
 const isSand = (name) => name === 'sand' || name === 'red_sand'
-const TORCHES_WANTED = 5
+const TORCHES_WANTED = 6 // 4 inside, 2 by the door
 
 function createBrain (bot, s, house) {
   // How much wood we have, counting 4 planks as 1 log.
-  const woodHave = () => s.count(s.isLog) + s.count(s.isPlanks) / 4
+  // (Once the house has its own kind of wood, only that wood counts.)
+  const woodHave = () => {
+    const w = house.woodType()
+    if (!w) return s.count(s.isLog) + s.count(s.isPlanks) / 4
+    return s.count(`${w}_log`) + s.count(`${w}_planks`) / 4
+  }
   // Wood still needed: what's left of the house, plus ~12 logs for the door, chest,
   // crafting table, bed, sticks, charcoal and furnace fuel.
   const woodNeed = () => {
@@ -24,6 +29,7 @@ function createBrain (bot, s, house) {
   let fled = 0
   let sandSearches = 0
   let woolHunts = 0
+  let cookPausedUntil = 0
 
   const goalsList = [
     {
@@ -41,7 +47,8 @@ function createBrain (bot, s, house) {
         await s.equipBestWeapon()
         const dist = enemy.position.distanceTo(bot.entity.position)
         const ranged = enemy.name === 'skeleton' || enemy.name === 'stray' || enemy.name === 'bogged'
-        const canFight = bot.health >= 12 && enemy.name !== 'creeper' && !(ranged && dist > 6)
+        // Without a sword or axe it only fights when it's at full health.
+        const canFight = bot.health >= (s.hasWeapon() ? 12 : 20) && enemy.name !== 'creeper' && !(ranged && dist > 6)
         if (canFight) {
           console.log(`[bot] Fighting ${enemy.name} (${Math.round(dist)} blocks away, health ${Math.round(bot.health)})`)
           await s.fight(enemy)
@@ -60,15 +67,39 @@ function createBrain (bot, s, house) {
       run: () => s.eat()
     },
     {
+      name: 'cook food',
+      // In daylight (or at home), with raw meat and a furnace around (or one to put down).
+      needed: () => Date.now() > cookPausedUntil && !!s.rawFood() && (!s.isNight() || (!!house.home() && bot.entity.position.distanceTo(house.home()) < 6)) &&
+        (s.count('furnace') > 0 || !!bot.findBlock({ matching: bot.registry.blocksByName.furnace.id, maxDistance: 32 })),
+      run: async () => {
+        try {
+          await s.cookFood()
+        } catch (err) {
+          cookPausedUntil = Date.now() + 120000 // e.g. no fuel: try again in 2 minutes
+          throw err
+        }
+      }
+    },
+    {
       name: 'shelter for the night',
-      needed: () => s.isNight() && !house.isBuilt() && bot.food >= 6,
+      // Near an unfinished house it keeps building instead (and never digs into the house).
+      needed: () => {
+        if (!s.isNight() || bot.food < 6) return false
+        const home = house.home()
+        if (!home) return true
+        const dist = bot.entity.position.distanceTo(home)
+        if (dist > 64) return true // too far to walk home in the dark
+        return dist > 24 && !house.canShelter()
+      },
       run: () => s.nightShelter()
     },
     {
       name: 'go home for the night',
       needed: () => {
         const home = house.home()
-        return s.isNight() && house.isBuilt() && !!home && bot.entity.position.distanceTo(home) > 3
+        if (!s.isNight() || !home) return false
+        const dist = bot.entity.position.distanceTo(home)
+        return dist > 3 && dist <= 64 && house.canShelter()
       },
       run: async () => {
         const home = house.home()
@@ -77,7 +108,7 @@ function createBrain (bot, s, house) {
     },
     {
       name: 'find food',
-      needed: () => bot.food < 10 && !s.hasFood(),
+      needed: () => bot.food < 10 && !s.hasFood() && !s.rawFood(),
       run: async () => { if (!await s.huntForFood()) await s.explore() }
     },
     {
@@ -131,7 +162,9 @@ function createBrain (bot, s, house) {
     },
     {
       name: 'make a furnace',
-      needed: () => s.count('furnace') === 0,
+      // A furnace placed nearby counts too (otherwise it crafts a new one every time it smelts something).
+      needed: () => s.count('furnace') === 0 &&
+        !bot.findBlock({ matching: bot.registry.blocksByName.furnace.id, maxDistance: 32 }),
       run: async () => {
         if (s.count('cobblestone') < 8) return gather(isStone, 'stone')
         await s.craft('furnace')
@@ -139,9 +172,24 @@ function createBrain (bot, s, house) {
       }
     },
     {
+      // After dying it respawns at world spawn, maybe hundreds of blocks away: walk back in legs.
+      name: 'go back to the house',
+      needed: () => !!house.home() && !house.isFurnished() && bot.entity.position.distanceTo(house.home()) > 64,
+      run: async () => {
+        const home = house.home()
+        const me = bot.entity.position
+        const toHome = home.minus(me)
+        toHome.y = 0
+        const leg = Math.min(48, toHome.norm())
+        const target = me.plus(toHome.normalize().scaled(leg))
+        console.log(`[bot] Heading back to my house (${Math.round(me.distanceTo(home))} blocks away)`)
+        await bot.pathfinder.goto(new GoalNearXZ(target.x, target.z, 4))
+      }
+    },
+    {
       name: 'gather wood for the house',
       needed: () => !house.isFurnished() && woodHave() < woodNeed(),
-      run: () => gather(s.isLog, 'logs')
+      run: () => gather(house.logTest(), 'logs')
     },
     {
       name: 'mine stone for the house',
@@ -243,6 +291,7 @@ function createBrain (bot, s, house) {
 
   async function loop () {
     while (running) {
+      await s.tidyInventory().catch(() => {}) // only does something when the inventory is nearly full
       const goal = goalsList.find((g) => g.needed())
       if (!goal) {
         current = 'relaxing at home'
