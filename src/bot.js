@@ -55,7 +55,16 @@ bot.once('spawn', () => {
   // so the bot got stuck under tall trees retrying them. Reach logs by walking/digging instead.
   moves.allow1by1towers = false
   moves.liquidCost = 50 // stay out of water: swimming makes the server keep pulling the bot back
+  // No scaffolding: the path-finder sometimes plans a block where the bot is already standing,
+  // the server refuses it ("block is still air") and the bot retried it hundreds of times.
+  // Without blocks to place, it walks around or digs through instead.
+  moves.scafoldingBlocks = []
   bot.pathfinder.setMovements(moves)
+  // collectblock swaps in its own default movements (1x1 towers on, no water penalty) on every
+  // gathering trip, which undid the settings above. That is why the bot kept trying to pillar up
+  // (the server refuses a block placed where the bot still stands: "block is still air") and
+  // walked into deep water. Make it use ours.
+  bot.collectBlock.movements = moves
   addTimeouts()
 
   const skills = createSkills(bot)

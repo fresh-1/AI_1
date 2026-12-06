@@ -27,6 +27,11 @@ function createBrain (bot, s, house) {
 
   const goalsList = [
     {
+      name: 'get air', // drowning beats everything else
+      needed: () => s.needsAir(),
+      run: () => s.getAir()
+    },
+    {
       name: 'stay safe',
       // Spot monsters early (16 blocks). Inside a night shelter the bot is walled in, so it ignores them.
       needed: () => !s.isSheltered() && !!s.nearestHostile(DANGER_RANGE),
@@ -221,11 +226,15 @@ function createBrain (bot, s, house) {
   // A monster within 10 blocks interrupts whatever the bot is busy with (walking, chopping...),
   // so the brain can deal with it right away instead of finishing the task first.
   setInterval(() => {
-    if (!running || !bot.entity || interrupted || s.isSheltered()) return
-    if (current === 'stay safe' || current === 'eat') return
-    const enemy = s.nearestHostile(10)
-    if (!enemy) return
-    console.log(`[brain] ${enemy.name} nearby! Dropping "${current}"`)
+    if (!running || !bot.entity || interrupted || current === 'get air') return
+    if (s.needsAir()) {
+      console.log(`[brain] Low on air! Dropping "${current}"`)
+    } else {
+      if (s.isSheltered() || current === 'stay safe' || current === 'eat') return
+      const enemy = s.nearestHostile(10)
+      if (!enemy) return
+      console.log(`[brain] ${enemy.name} nearby! Dropping "${current}"`)
+    }
     interrupted = true
     bot.pathfinder.setGoal(null)
     if (bot.collectBlock.cancelTask) bot.collectBlock.cancelTask().catch(() => {})
@@ -258,6 +267,11 @@ function createBrain (bot, s, house) {
         }
         failures++
         console.log(`[brain] "${goal.name}" failed: ${err.message}`)
+        // Out of wood for planks/sticks (e.g. after dying): go chop some instead of retrying.
+        if (/no logs|materials for stick|materials for .*planks/.test(err.message)) {
+          await gather(s.isLog, 'logs').catch(() => {})
+          continue
+        }
         // After a few failures in a row, wander somewhere new and try again.
         if (failures >= 3) {
           failures = 0

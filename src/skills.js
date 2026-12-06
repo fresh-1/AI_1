@@ -162,6 +162,13 @@ function createSkills (bot) {
   async function ensureSticks (needed) {
     while (count('stick') < needed) {
       await ensurePlanks(2)
+      // Sticks need 2 planks of the same wood: with e.g. 1 oak + 1 spruce plank there is no recipe.
+      if (!bot.recipesFor(reg().itemsByName.stick.id, null, 1, null)[0]) {
+        const log = bot.inventory.items().find((i) => isLog(i.name))
+        if (!log) throw new Error('no logs to make planks')
+        await craft(log.name.replace('_log', '_planks'))
+        continue
+      }
       await craft('stick')
     }
   }
@@ -184,10 +191,65 @@ function createSkills (bot) {
   }
 
   // Endermen and zombified piglins leave you alone unless provoked: never pick a fight with them.
+  // But if one does attack the bot, it counts as hostile for a while, so the bot fights back or runs.
   const NEUTRAL = ['enderman', 'zombified_piglin', 'piglin']
+  const PROVOKED_MS = 30000
+  const provoked = new Map() // entity id -> time it last hurt the bot
+  bot.on('entityHurt', (entity, source) => {
+    if (entity !== bot.entity) return
+    let attacker = source && source.position && NEUTRAL.includes(source.name) ? source : null
+    if (!attacker) {
+      attacker = bot.nearestEntity((e) => NEUTRAL.includes(e.name) && e.position.distanceTo(bot.entity.position) < 5)
+    }
+    if (!attacker) return
+    if (!provoked.has(attacker.id)) console.log(`[bot] The ${attacker.name} attacked me! Defending myself.`)
+    provoked.set(attacker.id, Date.now())
+  })
+  const isProvoked = (e) => {
+    const t = provoked.get(e.id)
+    if (t && Date.now() - t < PROVOKED_MS && e.isValid) return true
+    if (t) provoked.delete(e.id)
+    return false
+  }
   function nearestHostile (range = 8) {
     return bot.nearestEntity((e) =>
-      e.type === 'hostile' && !NEUTRAL.includes(e.name) && e.position.distanceTo(bot.entity.position) < range)
+      ((e.type === 'hostile' && !NEUTRAL.includes(e.name)) || isProvoked(e)) &&
+      e.position.distanceTo(bot.entity.position) < range)
+  }
+
+  // ---------- water ----------
+  // Low on air (oxygen goes 20 -> 0 under water): stop everything, swim up, then get to dry land.
+  const needsAir = () => !!bot.entity.isInWater && bot.oxygenLevel !== undefined && bot.oxygenLevel < 12
+  async function getAir () {
+    console.log(`[bot] Running out of air (${bot.oxygenLevel}/20), swimming up!`)
+    bot.pathfinder.setGoal(null)
+    bot.clearControlStates()
+    bot.setControlState('jump', true)
+    const start = Date.now()
+    // Swim straight up until the head is out of the water (air refills) or we stop being in water.
+    while (Date.now() - start < 8000) {
+      const head = bot.blockAt(bot.entity.position.offset(0, 1.62, 0))
+      if (!bot.entity.isInWater || (head && head.name !== 'water' && bot.oxygenLevel >= 18)) break
+      await sleep(100)
+    }
+    // Head for the nearest dry spot: solid ground with two air blocks above it.
+    const land = bot.findBlock({
+      maxDistance: 24,
+      count: 1,
+      matching: (b) => b.boundingBox === 'block' && !b.name.includes('water') && !b.name.includes('lava') && !b.name.includes('leaves'),
+      useExtraInfo: (b) => {
+        const a1 = bot.blockAt(b.position.offset(0, 1, 0))
+        const a2 = bot.blockAt(b.position.offset(0, 2, 0))
+        return a1 && a2 && a1.name === 'air' && a2.name === 'air'
+      }
+    })
+    if (land) {
+      console.log(`[bot] Swimming to land at ${land.position.offset(0, 1, 0)}`)
+      try {
+        await bot.pathfinder.goto(new goals.GoalBlock(land.position.x, land.position.y + 1, land.position.z))
+      } catch (err) { /* the brain checks again */ }
+    }
+    bot.setControlState('jump', false)
   }
 
   async function equipBestWeapon () {
@@ -244,18 +306,29 @@ function createSkills (bot) {
     }
     // Close the hole one block above the bot's head, using a wall of the hole as support.
     const roof = start.offset(0, -1, 0)
+    for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(100) // wait until it has landed
     let placed = false
-    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const wall = bot.blockAt(roof.offset(dx, 0, dz))
-      if (!wall || wall.boundingBox !== 'block') continue
-      try {
-        await bot.equip(bot.inventory.items().find((i) => SHELTER_BLOCKS.includes(i.name)), 'hand')
-        await bot.placeBlock(wall, new Vec3(-dx, 0, -dz))
-        placed = true
-        break
-      } catch (err) { /* try another wall */ }
+    let why = 'no solid wall around the hole'
+    for (let attempt = 0; attempt < 2 && !placed; attempt++) {
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const wall = bot.blockAt(roof.offset(dx, 0, dz))
+        if (!wall || wall.boundingBox !== 'block') continue
+        const block = bot.inventory.items().find((i) => SHELTER_BLOCKS.includes(i.name))
+        if (!block) { why = 'ran out of blocks'; break }
+        try {
+          await bot.equip(block, 'hand')
+          await bot.lookAt(roof.offset(0.5, 0.5, 0.5), true)
+          await bot.placeBlock(wall, new Vec3(-dx, 0, -dz))
+          placed = true
+          break
+        } catch (err) {
+          why = err.message // try another wall
+          if (bot.blockAt(roof)?.boundingBox === 'block') { placed = true; break } // it went in after all
+        }
+      }
+      if (!placed) await sleep(500)
     }
-    if (!placed) console.log('[bot] Could not close the shelter roof; waiting in the hole anyway')
+    if (!placed) console.log(`[bot] Could not close the shelter roof (${why}); waiting in the hole anyway`)
     sheltered = true
     console.log('[bot] Sheltered, waiting for morning')
     try {
@@ -360,6 +433,8 @@ function createSkills (bot) {
     equipBestWeapon,
     isNight,
     isSheltered: () => sheltered,
+    needsAir,
+    getAir,
     nightShelter,
     huntForFood
   }
