@@ -501,7 +501,8 @@ function createBrain (bot, s, house, village = null) {
     {
       name: 'smelt iron for tools',
       // Smelt in batches of up to 16, once it has all the raw iron it needs (or 8 of it).
-      needed: () => gearMissing(IRON_TOOLS).length > 0 && s.count('raw_iron') > 0 &&
+      // (With enough ingots already, ironNeeded is 0: it then "smelted 0 raw_iron" over and over.)
+      needed: () => ironNeeded(IRON_TOOLS) > 0 && s.count('raw_iron') > 0 &&
         s.count('raw_iron') >= Math.min(8, ironNeeded(IRON_TOOLS)),
       run: () => s.smelt('raw_iron', Math.min(16, s.count('raw_iron'), ironNeeded(IRON_TOOLS)))
     },
@@ -649,7 +650,7 @@ function createBrain (bot, s, house, village = null) {
     {
       name: 'smelt iron for armour',
       // Smelt in batches of up to 16, once it has all the raw iron it needs (or 8 of it).
-      needed: () => gearMissing(IRON_ARMOUR).length > 0 && s.count('raw_iron') > 0 &&
+      needed: () => ironNeeded(IRON_ARMOUR) > 0 && s.count('raw_iron') > 0 &&
         s.count('raw_iron') >= Math.min(8, ironNeeded(IRON_ARMOUR)),
       run: () => s.smelt('raw_iron', Math.min(16, s.count('raw_iron'), ironNeeded(IRON_ARMOUR)))
     },

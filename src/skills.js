@@ -818,8 +818,45 @@ function createSkills (bot) {
 
   // Use any crafting table within 32 blocks; otherwise put one down and leave it there for next time
   // (it used to pick it up again after every craft and put it back down for the next one).
+  // Crafting tables it couldn't walk up to (one stood on a 2-block dirt ledge: the path-finder planned a
+  // way up but the bot just pushed against the wall, 10 times in a row). Skipped for 10 minutes.
+  const badTables = new Map() // "x,y,z" -> when it gave up on it
+  function usableTable () {
+    const id = reg().blocksByName.crafting_table?.id
+    if (id === undefined) return null
+    const now = Date.now()
+    for (const p of bot.findBlocks({ matching: id, maxDistance: 32, count: 8 })) {
+      const t = badTables.get(`${p.x},${p.y},${p.z}`)
+      if (t === undefined || now - t > 10 * 60000) return bot.blockAt(p)
+    }
+    return null
+  }
+  // Walk near a spot, but give up after `ms` (pathfinder.goto alone can push against a wall forever).
+  async function goNearFor (pos, range, ms) {
+    let timer
+    const timeout = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('took too long to get there')), ms) })
+    try {
+      await Promise.race([goNear(pos, range), timeout])
+    } catch (err) {
+      bot.pathfinder.setGoal(null)
+      throw err
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   async function getCraftingTable () {
-    let table = findNear('crafting_table', 32, 2000)
+    let table = usableTable()
+    if (table && bot.entity.position.distanceTo(table.position) > 3) {
+      try {
+        await goNearFor(table.position, 2, 15000)
+      } catch (err) {}
+      if (bot.entity.position.distanceTo(table.position.offset(0.5, 0.5, 0.5)) > 4.5) {
+        const p = table.position
+        badTables.set(`${p.x},${p.y},${p.z}`, Date.now())
+        console.log(`[bot] Can't get to the crafting table at ${p}, I'll put down my own`)
+        table = null
+      }
+    }
     if (!table) {
       if (count('crafting_table') === 0) {
         await ensurePlanks(4) // a crafting table takes 4 planks
@@ -850,11 +887,10 @@ function createSkills (bot) {
     await bot.craft(recipe, times, table)
     // The inventory update can arrive a moment after crafting: wait for it, or the brain thinks the
     // item is still missing and crafts another (it once made 3 stone pickaxes in a row).
-    // (On 26.1 it still said "Crafted stone_pickaxe" six times in a row with one in the bag: wait longer,
-    // and say so when it didn't arrive instead of claiming it did.)
+    // (On 26.1 the update sometimes comes several seconds late: wait up to 4 s, and say so when it hasn't
+    // arrived yet. Failing the goal over it made things worse: it threw away crafts that did work.)
     for (let t = 0; t < 40 && count(name) <= before; t++) await sleep(100)
-    if (count(name) <= before) throw new Error(`crafted ${name} but it didn't show up in my inventory`)
-    console.log(`[bot] Crafted ${name} x${times}`)
+    console.log(`[bot] Crafted ${name} x${times}${count(name) <= before ? ' (not in my bag yet)' : ''}`)
   }
 
   async function ensurePlanks (needed) {
@@ -2121,6 +2157,8 @@ function createSkills (bot) {
     const input = bot.inventory.items().find((i) => i.name === inputName)
     if (!input) throw new Error(`no ${inputName} to smelt`)
     amount = Math.min(amount, count(inputName))
+    // (Asked to smelt 0 it opened the furnace, "Smelted 0 raw_iron", and did it again 1196 times.)
+    if (!(amount > 0)) throw new Error(`nothing to smelt (asked for ${amount} ${inputName})`)
     let fuel = null
     let fuelNeeded = Math.ceil(amount / 8)
     const coal = bot.inventory.items().find((i) => (i.name === 'coal' || i.name === 'charcoal') && i.count >= fuelNeeded + 2)
