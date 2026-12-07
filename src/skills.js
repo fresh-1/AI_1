@@ -1320,16 +1320,23 @@ function createSkills (bot) {
     // Swim straight up until the head is out of the water (air refills) or we stop being in water.
     let lastY = bot.entity.position.y
     let lastRise = Date.now()
-    while (Date.now() - start < 8000) {
+    // Swims to air elsewhere at most twice; after that, or once air is down to 6, it digs straight up instead
+    // (Faze's list #2: it swam at the same air pocket 3 blocks away again and again and drowned).
+    let swims = 0
+    while (Date.now() - start < 20000) {
       const head = bot.blockAt(bot.entity.position.offset(0, 1.62, 0))
       if (!bot.entity.isInWater || (head && head.name !== 'water' && airLevel() >= 18)) break
       if (bot.entity.position.y > lastY + 0.3) { lastY = bot.entity.position.y; lastRise = Date.now() }
       if (Date.now() - lastRise > 1200) {
         // Not getting any higher: something solid above. Dig it out of the way.
         const above = bot.blockAt(bot.entity.position.offset(0, 2, 0).floored())
-        const back = waterSurfaceY() === null ? breathableTrailPoint() : null
-        const pocket = back ? null : nearestAirPocket()
-        if (back) {
+        const desperate = airLevel() <= 6 || swims >= 2
+        const back = !desperate && waterSurfaceY() === null ? breathableTrailPoint() : null
+        const pocket = back || desperate ? null : nearestAirPocket()
+        if (back || pocket) swims++
+        if (desperate) {
+          if (!await digUpForAir()) console.log(`[bot] Nothing I can dig above me (air ${airLevel()}/20)`)
+        } else if (back) {
           // Flooded cave with rock above: swim back the way it came (it was breathing there).
           console.log(`[bot] Rock above me, swimming back the way I came to ${back} for air`)
           bot.setControlState('jump', false)
@@ -1350,7 +1357,30 @@ function createSkills (bot) {
       await sleep(100)
     }
     bot.setControlState('jump', false)
-    await swimToLand()
+    // Only swim off to land with its head out of the water. It used to set off for the shore with no air
+    // left once the 8 s were up, and drowned on the way ("Could not swim straight there").
+    const headNow = bot.blockAt(bot.entity.position.offset(0, 1.62, 0))
+    if (!inWater() || (headNow && breathable(headNow.name))) await swimToLand()
+  }
+
+  // Dig out the blocks straight above its head (up to 3), to reach air. Water above them is fine: it's
+  // under water anyway. Returns whether it dug anything.
+  async function digUpForAir () {
+    const eye = bot.entity.position.offset(0, 1.62, 0).floored()
+    let dug = false
+    for (let dy = 0; dy <= 3; dy++) {
+      const b = bot.blockAt(eye.offset(0, dy, 0))
+      if (!b) break
+      if (breathable(b.name)) break // air: done
+      if (b.boundingBox !== 'block') continue // water: swim on up through it
+      if (!b.diggable || b.name.includes('lava')) break
+      console.log(`[bot] Out of air: digging the ${b.name} above my head`)
+      bot.setControlState('jump', false)
+      await bot.dig(b, true).catch(() => {})
+      bot.setControlState('jump', true)
+      dug = true
+    }
+    return dug
   }
 
   // Dry ground nearby: a solid block with two air blocks above it. With `awayFromWater`, also no water
@@ -1914,8 +1944,12 @@ function createSkills (bot) {
         const charged = tick - lastHit >= cooldownTicks()
         const almost = tick - lastHit >= cooldownTicks() - 3
         // Keep its distance: close in beyond 3 blocks, back off within 1.8 (slimes split, chase those).
-        bot.setControlState('forward', d > 2.9)
-        bot.setControlState('back', d < 1.8 && target.name !== 'slime' && !animal)
+        // A creeper: hit it (a sprinting hit knocks it back, which stops its fuse) and back straight off again
+        // until the weapon has charged (Faze's list #4: it ran from every creeper, 25 times in one night).
+        const creeper = target.name === 'creeper'
+        const backingOff = creeper && tick - lastHit < cooldownTicks() - 2
+        bot.setControlState('forward', !backingOff && d > 2.9)
+        bot.setControlState('back', backingOff || (d < 1.8 && target.name !== 'slime' && !animal))
         // Side-step while the weapon recharges.
         if (!animal && !almost && tick >= strafeUntil) {
           strafe = [null, 'left', 'right'][Math.floor(Math.random() * 3)]
@@ -1931,7 +1965,7 @@ function createSkills (bot) {
         // slow ones (axes, 25 ticks) wait. It used to jump only once charged, which wasted time with slow
         // weapons and let the fall end before the hit with fast ones.
         const head = bot.blockAt(me.offset(0, 2.2, 0))
-        const canJump = !animal && !bot.entity.isInWater && !bot.entity.isInLava && head && head.boundingBox === 'empty'
+        const canJump = !animal && !creeper && !bot.entity.isInWater && !bot.entity.isInLava && head && head.boundingBox === 'empty'
         const sinceHit = tick - lastHit
         if (canJump && jumpedAt < 0 && bot.entity.onGround && sinceHit >= cooldownTicks() - 6) {
           bot.setControlState('sprint', false)
@@ -2227,14 +2261,20 @@ function createSkills (bot) {
 
   // Stay in the shelter until morning (or until hungry, hurt or short of air). With a pickaxe it keeps
   // working meanwhile: it mines a tunnel from the shelter (see nightTunnel).
-  const shelterOk = () => isNight() && bot.food >= 6 && bot.health > 6 && !needsAir() && !(airLevel() <= 2)
+  // Hurt is a reason to stay in, not to leave (Faze's list #1: it climbed out at night with 4 health 63 times
+  // and died). It only leaves for air, or when it's hungry with nothing to eat (to go and find food).
+  const shelterOk = () => isNight() && (bot.food >= 6 || hasFood()) && !needsAir() && !(airLevel() <= 2)
+  // Eat inside the shelter: when hungry, and when hurt (health only comes back with food at 18 or more).
+  async function eatInShelter () {
+    if (hasFood() && (bot.food < 14 || (bot.health < 18 && bot.food < 20))) await eat().catch(() => {})
+  }
   async function waitInShelter () {
     sheltered = true
     try {
       // Air can run low in the hole without the bot counting as "in water" (seen: 20 -> 6 one night): get out
       // before it drowns. (Only when nearly out: the reading jumps around, it once said 302.)
       if (shelterOk()) await nightTunnel().catch((err) => console.log(`[bot] Stopped night mining: ${err.message}`))
-      while (shelterOk()) await sleep(1000)
+      while (shelterOk()) { await eatInShelter(); await sleep(1000) }
       if (isNight()) console.log(`[bot] Leaving my shelter at night: food ${bot.food}, health ${Math.round(bot.health)}, air ${airLevel()}${needsAir() ? ' (needs air)' : ''}`)
       if (airLevel() <= 2) console.log(`[bot] Running out of air in my shelter (${airLevel()}/20), climbing out`)
     } finally {
@@ -2301,7 +2341,9 @@ function createSkills (bot) {
     let blocked = 0
     let digErrors = 0
     console.log('[bot] Mining a tunnel from my shelter while it is night')
-    while (shelterOk() && steps < maxSteps && blocked < 4 && bot.inventory.emptySlotCount() >= 2) {
+    // Not while hurt: it rests in the shelter instead (a tunnel can open into a cave full of monsters).
+    while (shelterOk() && bot.health > 10 && steps < maxSteps && blocked < 4 && bot.inventory.emptySlotCount() >= 2) {
+      await eatInShelter()
       if (pickaxeUsesLeft() <= TUNNEL_SPARE_USES) { console.log('[bot] My pickaxe is nearly worn out, stopping the tunnel'); break }
       const enemy = nearestHostile(4)
       if (enemy) { await fight(enemy, 15000).catch(() => {}); continue }
@@ -2724,6 +2766,7 @@ function createSkills (bot) {
     ironArmorWorn,
     sleepInOwnBed,
     stopFighting,
+    canTakeCreeper: () => !!bestWeapon() && bot.health >= 16 && hostilesAround(10) <= 1,
     isFighting: () => !!fighting,
     hostilesAround,
     fightStats: () => ({ ...fightStats }),

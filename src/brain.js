@@ -75,6 +75,12 @@ function createBrain (bot, s, house, village = null, base = null) {
   const DANGER_RANGE = 16
   let fightsWon = 0
   let fled = 0
+  // Failed tries to reach the underground base, counted per night.
+  const baseTry = { day: -1, fails: 0, said: -100 }
+  const baseTries = () => {
+    if (bot.time.day !== baseTry.day) { baseTry.day = bot.time.day; baseTry.fails = 0 }
+    return baseTry.fails
+  }
   let sandSearches = 0
   let woolHunts = 0
   let cookPausedUntil = 0
@@ -224,7 +230,10 @@ function createBrain (bot, s, house, village = null, base = null) {
         // Pillagers come in groups with crossbows: only with iron armour on.
         // Three or more monsters at once: only with (nearly) full iron armour on.
         const crowd = s.hostilesAround(10)
-        const canFight = bot.health >= minHealth && enemy.name !== 'creeper' && (advice !== 'avoid' || dist < 2.5) &&
+        // Creepers: only fought when it's (nearly) unhurt, has a weapon and there's no other monster about;
+        // otherwise it runs, as before.
+        const creeperOk = enemy.name !== 'creeper' || s.canTakeCreeper()
+        const canFight = bot.health >= minHealth && creeperOk && (advice !== 'avoid' || dist < 2.5) &&
           !(enemy.name === 'pillager' && s.ironArmorWorn() < 2) && !(crowd >= 3 && s.ironArmorWorn() < 3)
         if (crowd >= 3 && !canFight) console.log(`[bot] ${crowd} monsters around me, too many to fight`)
         if (!canFight && s.isNight() && enemy.name !== 'creeper' && dist > 3 && !bot.entity.isInWater) {
@@ -236,7 +245,7 @@ function createBrain (bot, s, house, village = null, base = null) {
           console.log(`[bot] Fighting ${enemy.name} (${Math.round(dist)} blocks away, health ${Math.round(bot.health)})`)
           fightingNow = true
           const startHealth = bot.health
-          try { await s.fight(enemy) } finally { fightingNow = false }
+          try { await s.fight(enemy, 15000, enemy.name === 'creeper' ? 12 : 6) } finally { fightingNow = false }
           // Score: won without getting badly hurt 1, won but hurt 0.5 (less for each heart lost), lost 0.
           learn.reward('fight courage', courage, !enemy.isValid ? (bot.health > 8 ? 1 : 0.5) - Math.max(0, startHealth - bot.health) / 40 : 0)
           if (!enemy.isValid) { fightsWon++; console.log(`[bot] Beat the ${enemy.name} (${fightsWon} won so far)`); learn.recordFight(enemy.name, 'won') } else if (bot.health > 0 && bot.health <= 6) learn.recordFight(enemy.name, 'lost')
@@ -315,11 +324,21 @@ function createBrain (bot, s, house, village = null, base = null) {
     },
     {
       name: 'go to my base for the night',
-      needed: () => s.isNight() && bot.food >= 6 && baseForTonight() && !base.inside(),
+      // 3 failed tries in one night and it gives up on the base until tomorrow and shelters where it is
+      // (Faze's list #3: it tried 1,614 times from 39 blocks away, "No path to the goal").
+      needed: () => s.isNight() && bot.food >= 6 && baseForTonight() && !base.inside() && baseTries() < 3,
       run: async () => {
         const home = base.home()
-        console.log(`[bot] Going to my underground base for the night (${Math.round(bot.entity.position.distanceTo(home))} blocks)`)
-        await bot.pathfinder.goto(new GoalNear(home.x, home.y, home.z, 1))
+        const dist = Math.round(bot.entity.position.distanceTo(home))
+        if (Math.abs(dist - baseTry.said) > 4) { console.log(`[bot] Going to my underground base for the night (${dist} blocks)`); baseTry.said = dist }
+        try {
+          await bot.pathfinder.goto(new GoalNear(home.x, home.y, home.z, 1))
+          baseTry.fails = 0
+        } catch (err) {
+          baseTry.fails++
+          if (baseTry.fails >= 3) console.log(`[bot] Can't get to my base tonight (${err.message}), sheltering here instead`)
+          throw err
+        }
       }
     },
     {
@@ -777,7 +796,7 @@ function createBrain (bot, s, house, village = null, base = null) {
       const enemy = s.nearestHostile(10)
       if (!enemy) return
       console.log(`[brain] ${enemy.name} nearby! Dropping "${current}"`)
-      if (enemy.name === 'creeper' && enemy.position.distanceTo(bot.entity.position) < 8) {
+      if (enemy.name === 'creeper' && enemy.position.distanceTo(bot.entity.position) < 8 && !s.canTakeCreeper()) {
         // A creeper blows up 1.5 s after it gets within 3 blocks: start running right now, before the brain
         // has even picked its next goal (it used to stand still that long and got blown up).
         interrupted = true
