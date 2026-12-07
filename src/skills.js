@@ -1537,6 +1537,63 @@ function createSkills (bot) {
     if (filled) console.log(`[bot] Filled in the little pool I was stuck in (${filled} blocks)`)
   }
 
+  // Flowing water pushing it along (Faze: "make AI block water that is pushing him"): in a stream or a
+  // waterfall it got pushed off its path again and again. When it has stood in flowing water for 1.5 s,
+  // block off where the water comes from: the source blocks (or the fullest flowing water) next to it,
+  // with a dirt or stone block. Only in small streams: never in a lake or the sea (it can't block those).
+  const waterLevel = (b) => (b && b.name === 'water') ? (b.getProperties?.().level ?? 0) : -1
+  let flowSince = 0
+  let blocking = false
+  const plugged = [] // times of recent blocks placed, to keep it to a few a minute
+  setInterval(async () => {
+    if (blocking || !bot.entity || sheltered) { flowSince = 0; return }
+    const feet = bot.entity.position.floored()
+    const lv = Math.max(waterLevel(bot.blockAt(feet)), waterLevel(bot.blockAt(feet.offset(0, 1, 0))))
+    if (lv <= 0) { flowSince = 0; return } // dry, or still water (level 0 = a source block)
+    if (!flowSince) { flowSince = Date.now(); return }
+    if (Date.now() - flowSince < 1500) return
+    const now = Date.now()
+    while (plugged.length && now - plugged[0] > 60000) plugged.shift()
+    if (plugged.length >= 8) return
+    const nearby = bot.findBlocks({ matching: (b) => b.name === 'water', maxDistance: 5, count: 60 })
+    if (nearby.length >= 50) return // a lake or the sea, not a stream
+    // Where the water comes from: sources first, then the fullest flowing water (lowest level), at or above
+    // its feet, within reach, never the spots it stands in.
+    const occupied = (q) => q.x === feet.x && q.z === feet.z && (q.y === feet.y || q.y === feet.y + 1)
+    const eye = bot.entity.position.offset(0, 1.62, 0)
+    const targets = nearby.map((q) => bot.blockAt(q))
+      .filter((w) => w && w.position.y >= feet.y && !occupied(w.position) && !reserved(w.position) &&
+        w.position.offset(0.5, 0.5, 0.5).distanceTo(eye) <= 4.2)
+      .map((w) => ({ w, lv: waterLevel(w) >= 8 ? 0.5 : waterLevel(w) })) // falling water: nearly a source
+      .filter((t) => t.lv < lv)
+      .sort((a, b) => a.lv - b.lv || a.w.position.distanceTo(feet) - b.w.position.distanceTo(feet))
+      .slice(0, 3)
+    if (targets.length === 0) return
+    blocking = true
+    let placed = 0
+    try {
+      for (const { w } of targets) {
+        const item = bot.inventory.items().find((i) => SHELTER_BLOCKS.includes(i.name))
+        if (!item) break
+        for (const [x, y, z] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
+          const ref = bot.blockAt(w.position.offset(x, y, z))
+          if (!ref || ref.boundingBox !== 'block') continue
+          try {
+            await bot.equip(item, 'hand')
+            await bot.placeBlock(ref, new Vec3(-x, -y, -z))
+            placed++
+            plugged.push(Date.now())
+            break
+          } catch (err) { /* try another side */ }
+        }
+      }
+      if (placed) console.log(`[bot] Water was pushing me: blocked it off with ${placed} block${placed > 1 ? 's' : ''}`)
+    } finally {
+      blocking = false
+      flowSince = 0
+    }
+  }, 500)
+
   // Out of the water for good, not just bobbing up over the edge for a moment (it said "I'm free" and
   // slid straight back into the pool).
   async function stillOut () {
@@ -1720,31 +1777,22 @@ function createSkills (bot) {
   //   left and right between hits, which makes skeletons miss;
   // - it chases with the path-finder when the target runs off, and gives up below `minHealth`.
   // Spacing adapted from Mindcraft's defendSelf (MIT licence); timing as in mineflayer-pvp (MIT licence).
-  // Attack speed (hits per second at full strength) of what it holds. Anything that isn't a weapon or
-  // tool, and an empty hand, recharges at 4 a second.
+  // Attacks per second of each weapon (Java Edition). Axes and hoes differ by material; the hand and
+  // anything that isn't a weapon or tool (blocks, food, sticks...) is 4. (Faze: the crit timing was off
+  // for the hand, axes and other items: the old table had every axe at 0.9 and every hoe at 1.0.)
   function attackSpeed (name) {
-    if (!name) return 4
     if (name.endsWith('_sword')) return 1.6
-    if (name.endsWith('_axe')) {
-      if (name.startsWith('wooden') || name.startsWith('stone')) return 0.8
-      if (name.startsWith('iron')) return 0.9
-      return 1.0 // golden, diamond, netherite
-    }
     if (name.endsWith('_pickaxe')) return 1.2
     if (name.endsWith('_shovel')) return 1.0
-    if (name.endsWith('_hoe')) {
-      if (name.startsWith('wooden') || name.startsWith('golden')) return 1.0
-      if (name.startsWith('stone')) return 2.0
-      if (name.startsWith('iron')) return 3.0
-      return 4.0
-    }
+    if (name.endsWith('_axe')) return ({ wooden: 0.8, stone: 0.8, iron: 0.9, copper: 0.8 })[name.split('_')[0]] || 1.0
+    if (name.endsWith('_hoe')) return ({ wooden: 1.0, golden: 1.0, stone: 2.0, copper: 2.0, iron: 3.0 })[name.split('_')[0]] || 4.0
     if (name === 'trident') return 1.1
     if (name === 'mace') return 0.6
     return 4
   }
+  // Game ticks for a full-strength hit; + 1 tick so it's surely charged on the server too.
   function cooldownTicks () {
-    const name = bot.heldItem ? bot.heldItem.name : ''
-    return Math.ceil(20 / attackSpeed(name)) + 1 // + 1 tick so it's surely charged
+    return Math.ceil(20 / attackSpeed(bot.heldItem ? bot.heldItem.name : '')) + 1
   }
   const hasShield = () => wornIn(45)?.name === 'shield'
   let shieldRaised = false
@@ -1801,11 +1849,15 @@ function createSkills (bot) {
     let strafeUntil = 0
     let hits = 0
     let crits = 0
-    let hurtAt = -100 // the tick it was last hit
-    let heldName = bot.heldItem ? bot.heldItem.name : null
+    // Several monsters at once (Faze: "it focuses on one and lets another one keep attacking him"): if
+    // something else hits it while its target is out of reach, or one is right on top of it while the target
+    // is further off, it turns to that one instead.
+    let hurtAt = -100
+    let heldName = bot.heldItem ? bot.heldItem.name : ''
+    const onHurt = (e) => { if (e === bot.entity) hurtAt = tick }
+    bot.on('entityHurt', onHurt)
     await new Promise((resolve) => {
       let finished = false
-      const onHurt = (entity) => { if (entity === bot.entity) hurtAt = tick }
       const done = () => {
         if (finished) return
         finished = true
@@ -1821,27 +1873,26 @@ function createSkills (bot) {
       const onTick = () => {
         tick++
         if (fighting !== target || !target.isValid || Date.now() - start > maxMs || bot.health <= minHealth) return done()
-        // Something else (digging, building, auto-tool) can swap what it holds: put the weapon back.
-        if (tick % 10 === 0) equipBestWeapon().catch(() => {})
-        // A different item in its hand starts charging from zero again.
-        const nowHeld = bot.heldItem ? bot.heldItem.name : null
-        if (nowHeld !== heldName) { heldName = nowHeld; lastHit = tick; jumpedAt = -1 }
-        // Several monsters: turn to the one that is hitting it, instead of letting it hit freely.
         if (!animal && tick % 5 === 0) {
           const here = bot.entity.position
-          const justHit = tick - hurtAt < 10
-          const near = Object.values(bot.entities).filter((e) => e !== target && e !== bot.entity && e.type === 'hostile' &&
-            !NEUTRAL.includes(e.name) && e.isValid !== false && e.position.distanceTo(here) < 3.5)
-            .sort((a, b) => a.position.distanceTo(here) - b.position.distanceTo(here))
-          const closest = near[0]
-          const far = target.position.distanceTo(here)
-          if (closest && ((justHit && far > 3.5) || (closest.position.distanceTo(here) < 2.2 && far > 4))) {
-            console.log(`[bot] Switching to the ${closest.name} that is attacking me`)
+          const dTarget = target.position.distanceTo(here)
+          const closest = Object.values(bot.entities)
+            .filter((e) => e !== bot.entity && e !== target && e.isValid && e.name !== 'creeper' &&
+              ((e.type === 'hostile' && !NEUTRAL.includes(e.name)) || isProvoked(e)) && e.position.distanceTo(here) < 3.5)
+            .sort((a, b) => a.position.distanceTo(here) - b.position.distanceTo(here))[0]
+          const justHit = tick - hurtAt < 20
+          if (closest && ((justHit && dTarget > 3.5) || (closest.position.distanceTo(here) < 2.2 && dTarget > 4))) {
+            console.log(`[bot] The ${closest.name} next to me is attacking me, turning to it (leaving the ${target.name})`)
             target = closest
-            fighting = target
-            jumpedAt = -1
+            fighting = closest
+            if (chasing) { bot.pathfinder.setGoal(null); chasing = false }
           }
         }
+        // Something else (digging, building, auto-tool) can swap what it holds: put the weapon back.
+        if (tick % 10 === 0) equipBestWeapon().catch(() => {})
+        // Switching what it holds starts the charge-up again (in the game too).
+        const nowHeld = bot.heldItem ? bot.heldItem.name : ''
+        if (nowHeld !== heldName) { heldName = nowHeld; lastHit = tick }
         const me = bot.entity.position
         const d = Math.hypot(target.position.x - me.x, target.position.z - me.z)
         const dy = target.position.y - me.y
@@ -1874,8 +1925,11 @@ function createSkills (bot) {
         bot.setControlState('right', !almost && strafe === 'right')
         // Shield up while waiting, down just before striking.
         shield(!animal && !almost)
-        // A critical hit needs it to be falling when the weapon is charged: it jumps ~6 ticks before the
-        // charge is full, so it is coming down just as it can strike (sprinting stops a crit, so no sprint).
+        // A critical hit needs it to be falling, and not sprinting (sprinting turns it into a knock-back hit).
+        // A jump takes about 6 ticks to start falling, so it jumps that long before the weapon is charged and
+        // strikes on the way down the moment it is: fast weapons (the hand, 5 ticks) jump right after a hit,
+        // slow ones (axes, 25 ticks) wait. It used to jump only once charged, which wasted time with slow
+        // weapons and let the fall end before the hit with fast ones.
         const head = bot.blockAt(me.offset(0, 2.2, 0))
         const canJump = !animal && !bot.entity.isInWater && !bot.entity.isInLava && head && head.boundingBox === 'empty'
         const sinceHit = tick - lastHit
@@ -1887,10 +1941,10 @@ function createSkills (bot) {
         }
         if (jumpedAt >= 0) bot.setControlState('jump', false)
         if (!charged) return
-        // Landed again before it could strike: start over with the next jump.
-        if (jumpedAt >= 0 && bot.entity.onGround && tick - jumpedAt > 2) jumpedAt = -1
         if (jumpedAt >= 0) {
           const falling = !bot.entity.onGround && bot.entity.velocity.y < -0.08
+          // Landed before it was charged (or never left the ground): jump again next tick.
+          if (bot.entity.onGround && tick - jumpedAt > 2) { jumpedAt = -1; return }
           if (!falling && tick - jumpedAt < 12) return
         } else {
           bot.setControlState('sprint', true) // no crit: a sprinting hit knocks it back further
@@ -1904,7 +1958,6 @@ function createSkills (bot) {
         bot.setControlState('sprint', false)
       }
       bot.on('physicsTick', onTick)
-      bot.on('entityHurt', onHurt)
       bot.once('death', done)
       const guard = setTimeout(done, maxMs + 2000) // in case the game ticks stop (e.g. disconnected)
     })
@@ -1945,6 +1998,52 @@ function createSkills (bot) {
     try { await bot.pathfinder.goto(new goals.GoalBlock(feet.x + dx, feet.y, feet.z + dz), 5000) } catch (err) { }
     return bot.entity.position.distanceTo(p) >= 1
   }
+
+  // ---------- a block in the way ----------
+  // Walking somewhere but pressed against a block and not moving for 3 s (Faze: "stuck because a block is
+  // blocking the path"; the path-finder kept planning through it and the bot pushed against it until the
+  // 20 s stuck check, again and again). Break what is in front of its feet and head, then let it walk on.
+  // How long to wait before breaking it is an experiment: it learns by itself which wait gets it moving
+  // again (scored by whether it got 2 blocks further in the 5 s after breaking).
+  let blockedSince = 0
+  let clearing = false
+  let blockWait = 3
+  setInterval(async () => {
+    if (clearing || climbingTree || !bot.entity || !bot.pathfinder.goal || bot.targetDigBlock || inWater() || sheltered) { blockedSince = 0; return }
+    const v = bot.entity.velocity
+    const pushing = bot.entity.isCollidedHorizontally && Math.hypot(v.x, v.z) < 0.03
+    if (!pushing) { blockedSince = 0; return }
+    if (!blockedSince) { blockedSince = Date.now(); blockWait = tuner ? tuner.choose('seconds to wait before breaking a block in my way', [1.5, 3, 5]) : 3; return }
+    if (Date.now() - blockedSince < blockWait * 1000) return
+    blockedSince = 0
+    clearing = true
+    try {
+      const yaw = bot.entity.yaw
+      const dx = -Math.sin(yaw)
+      const dz = -Math.cos(yaw)
+      const p = bot.entity.position
+      // The block it's facing (one step ahead, on the main direction it's walking).
+      const ahead = Math.abs(dx) > Math.abs(dz)
+        ? p.floored().offset(Math.sign(dx), 0, 0)
+        : p.floored().offset(0, 0, Math.sign(dz))
+      const inWay = [ahead.offset(0, 1, 0), ahead, p.floored().offset(0, 2, 0)]
+        .map((q) => bot.blockAt(q))
+        .filter((b) => b && b.boundingBox === 'block' && b.diggable && !reserved(b.position) && !isVillageBuilt(b) &&
+          safeToMine(b) && !touchesLava(b.position) && !touchesWater(b.position))
+      // (The one above its head only matters when the block ahead is a step up it can't jump onto.)
+      const blocks = inWay.filter((b, i) => i < 2 || inWay.some((o) => o.position.equals(ahead)))
+      if (blocks.length === 0) return
+      console.log(`[bot] ${blocks.map((b) => b.name).join(' and ')} in my way, breaking ${blocks.length > 1 ? 'them' : 'it'}`)
+      for (const b of blocks) await bot.dig(b, true).catch(() => {})
+      const from = bot.entity.position.clone()
+      const wait = blockWait
+      setTimeout(() => {
+        if (tuner && bot.entity) tuner.reward('seconds to wait before breaking a block in my way', wait, bot.entity.position.distanceTo(from) >= 2 ? 1 : 0)
+      }, 5000)
+    } finally {
+      clearing = false
+    }
+  }, 500)
 
   // ---------- placing blocks ----------
   // Before placing a block at `pos`: step back if the bot is (nearly) standing in that spot (the server refuses
@@ -2125,101 +2224,6 @@ function createSkills (bot) {
   // The 3 blocks to dig must be diggable, and the 4th (the floor) solid; no caves, water or lava.
   const unsafeBelow = (b) => !b || b.boundingBox !== 'block' || b.name.includes('water') ||
     b.name.includes('lava') || !b.diggable
-
-  // Flowing water pushing it along (Faze: "make AI block water that is pushing him"): in a stream or a
-  // waterfall it got pushed off its path again and again. When it has stood in flowing water for 1.5 s,
-  // block off where the water comes from: the source blocks (or the fullest flowing water) next to it,
-  // with a dirt or stone block. Only in small streams: never in a lake or the sea (it can't block those).
-  const waterLevel = (b) => (b && b.name === 'water') ? (b.getProperties?.().level ?? 0) : -1
-  let flowSince = 0
-  let blocking = false
-  const plugged = [] // times of recent blocks placed, to keep it to a few a minute
-  setInterval(async () => {
-    if (blocking || !bot.entity || sheltered) { flowSince = 0; return }
-    const feet = bot.entity.position.floored()
-    const lv = Math.max(waterLevel(bot.blockAt(feet)), waterLevel(bot.blockAt(feet.offset(0, 1, 0))))
-    if (lv <= 0) { flowSince = 0; return } // dry, or still water (level 0 = a source block)
-    if (!flowSince) { flowSince = Date.now(); return }
-    if (Date.now() - flowSince < 1500) return
-    const now = Date.now()
-    while (plugged.length && now - plugged[0] > 60000) plugged.shift()
-    if (plugged.length >= 8) return
-    const nearby = bot.findBlocks({ matching: (b) => b.name === 'water', maxDistance: 5, count: 60 })
-    if (nearby.length >= 50) return // a lake or the sea, not a stream
-    // Where the water comes from: sources first, then the fullest flowing water (lowest level), at or above
-    // its feet, within reach, never the spots it stands in.
-    const occupied = (q) => q.x === feet.x && q.z === feet.z && (q.y === feet.y || q.y === feet.y + 1)
-    const eye = bot.entity.position.offset(0, 1.62, 0)
-    const targets = nearby.map((q) => bot.blockAt(q))
-      .filter((w) => w && w.position.y >= feet.y && !occupied(w.position) && !reserved(w.position) &&
-        w.position.offset(0.5, 0.5, 0.5).distanceTo(eye) <= 4.2)
-      .map((w) => ({ w, lv: waterLevel(w) >= 8 ? 0.5 : waterLevel(w) })) // falling water: nearly a source
-      .filter((t) => t.lv < lv)
-      .sort((a, b) => a.lv - b.lv || a.w.position.distanceTo(feet) - b.w.position.distanceTo(feet))
-      .slice(0, 3)
-    if (targets.length === 0) return
-    blocking = true
-    let placed = 0
-    try {
-      for (const { w } of targets) {
-        const item = bot.inventory.items().find((i) => SHELTER_BLOCKS.includes(i.name))
-        if (!item) break
-        for (const [x, y, z] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
-          const ref = bot.blockAt(w.position.offset(x, y, z))
-          if (!ref || ref.boundingBox !== 'block') continue
-          try {
-            await bot.equip(item, 'hand')
-            await bot.placeBlock(ref, new Vec3(-x, -y, -z))
-            placed++
-            plugged.push(Date.now())
-            break
-          } catch (err) { /* try another side */ }
-        }
-      }
-      if (placed) console.log(`[bot] Water was pushing me: blocked it off with ${placed} block${placed > 1 ? 's' : ''}`)
-    } finally {
-      blocking = false
-      flowSince = 0
-    }
-  }, 500)
-
-  // ---------- a block in the way ----------
-  // Walking somewhere but pressed against a block and not moving for 3 s (Faze: "stuck because a block is
-  // blocking the path"; the path-finder kept planning through it and the bot pushed against it until the
-  // 20 s stuck check, again and again). Break what is in front of its feet and head, then let it walk on.
-  let blockedSince = 0
-  let clearing = false
-  setInterval(async () => {
-    if (clearing || !bot.entity || !bot.pathfinder.goal || bot.targetDigBlock || inWater() || sheltered) { blockedSince = 0; return }
-    const v = bot.entity.velocity
-    const pushing = bot.entity.isCollidedHorizontally && Math.hypot(v.x, v.z) < 0.03
-    if (!pushing) { blockedSince = 0; return }
-    if (!blockedSince) { blockedSince = Date.now(); return }
-    if (Date.now() - blockedSince < 3000) return
-    blockedSince = 0
-    clearing = true
-    try {
-      const yaw = bot.entity.yaw
-      const dx = -Math.sin(yaw)
-      const dz = -Math.cos(yaw)
-      const p = bot.entity.position
-      // The block it's facing (one step ahead, on the main direction it's walking).
-      const ahead = Math.abs(dx) > Math.abs(dz)
-        ? p.floored().offset(Math.sign(dx), 0, 0)
-        : p.floored().offset(0, 0, Math.sign(dz))
-      const inWay = [ahead.offset(0, 1, 0), ahead, p.floored().offset(0, 2, 0)]
-        .map((q) => bot.blockAt(q))
-        .filter((b) => b && b.boundingBox === 'block' && b.diggable && !reserved(b.position) && !isVillageBuilt(b) &&
-          safeToMine(b) && !touchesLava(b.position) && !touchesWater(b.position))
-      // (The one above its head only matters when the block ahead is a step up it can't jump onto.)
-      const blocks = inWay.filter((b, i) => i < 2 || inWay.some((o) => o.position.equals(ahead)))
-      if (blocks.length === 0) return
-      console.log(`[bot] ${blocks.map((b) => b.name).join(' and ')} in my way, breaking ${blocks.length > 1 ? 'them' : 'it'}`)
-      for (const b of blocks) await bot.dig(b, true).catch(() => {})
-    } finally {
-      clearing = false
-    }
-  }, 500)
 
   // Stay in the shelter until morning (or until hungry, hurt or short of air). With a pickaxe it keeps
   // working meanwhile: it mines a tunnel from the shelter (see nightTunnel).
@@ -2532,16 +2536,18 @@ function createSkills (bot) {
   }
 
   // ---------- smelting ----------
-  // Use any furnace within 32 blocks; otherwise put one down and leave it there for the next batch
-  // (it used to break it after every batch and put it down again for the next one).
-  const placedFurnaces = new Set() // furnaces it put down itself (it takes those with it again)
+  // Use any furnace within 32 blocks; otherwise put down the one it carries (or a new one).
+  // A furnace it put down itself it picks up again once the smelting is done (Faze: "when all smelting is
+  // done he should break the furnace, not make a new one": it left them behind and crafted a new one at
+  // the next place). Furnaces it didn't place (the house's, the village's) stay where they are.
+  const placedFurnaces = new Set() // "x,y,z"
   async function getFurnace () {
     let furnace = findNear('furnace', 32, 2000)
     if (!furnace) {
       if (count('furnace') === 0) await craft('furnace')
       furnace = await placeBlockNearby('furnace')
+      placedFurnaces.add(key(furnace.position))
       nearCache.clear()
-      if (furnace) placedFurnaces.add(furnace.position.toString())
     }
     if (bot.entity.position.distanceTo(furnace.position) > 3) await goNear(furnace.position, 2)
     return furnace
@@ -2584,26 +2590,20 @@ function createSkills (bot) {
     } finally {
       furnace.close()
     }
-    await pickUpFurnace(block).catch(() => {})
+    await pickUpFurnace(block).catch((err) => console.log(`[bot] Couldn't pick up my furnace: ${err.message}`))
   }
-
-  // A furnace it put down itself goes back in its bag (the one at its house or base stays).
   async function pickUpFurnace (block) {
-    const key = block.position.toString()
-    if (!placedFurnaces.has(key)) return false
-    const here = bot.blockAt(block.position)
-    if (!here || here.name !== 'furnace') { placedFurnaces.delete(key); return false }
-    if (bot.entity.position.distanceTo(here.position) > 4) await goNear(here.position, 2)
-    const tool = bot.pathfinder.bestHarvestTool(here)
-    if (!tool) return false // no pickaxe: it would break without dropping, so leave it
-    await bot.equip(tool, 'hand')
-    await bot.dig(here, true)
-    placedFurnaces.delete(key)
-    nearCache.clear()
-    await sleep(2300)
-    await pickUpNearbyItems()
-    console.log('[bot] Picked my furnace back up to take it with me')
-    return true
+    if (!placedFurnaces.has(key(block.position)) || reserved(block.position)) return
+    const b = bot.blockAt(block.position)
+    placedFurnaces.delete(key(block.position))
+    if (!b || b.name !== 'furnace') return
+    if (!canHarvestNow(b)) return // without a pickaxe it would drop nothing: leave it
+    const before = count('furnace')
+    await sleep(300) // (let the furnace window close properly first)
+    await bot.dig(b, true)
+    await sleep(2300) // (a dropped item counts once it has lain 2 s)
+    await pickUpNearbyItems().catch(() => {})
+    if (count('furnace') > before) console.log('[bot] Picked my furnace back up to take it with me')
   }
 
   // ---------- its own bed ----------
@@ -2698,6 +2698,8 @@ function createSkills (bot) {
     inWater,
     inLava,
     setTuner: (t) => { tuner = t },
+    cleanUpScaffold,
+    clearAboveHead,
     goToDryGround,
     setReserved,
     setVillage,
@@ -2735,9 +2737,7 @@ function createSkills (bot) {
     nightShelter,
     huntForFood,
     foodStock,
-    animalNear,
-    cleanUpScaffold,
-    clearAboveHead
+    animalNear
   }
 }
 
