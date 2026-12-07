@@ -2,7 +2,8 @@
 // It walks down the list of goals from top to bottom and works on the first one
 // that isn't done yet. Safety and hunger are at the top, so they always win.
 const { sleep } = require('./skills')
-const { GoalNear, GoalNearXZ } = require('mineflayer-pathfinder').goals
+const { GoalNear, GoalNearXZ, GoalY } = require('mineflayer-pathfinder').goals
+const { createLearning } = require('./learn')
 
 const PICKAXES = ['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
 const BETTER_THAN_WOOD = PICKAXES.slice(1)
@@ -15,9 +16,29 @@ const TORCHES_WANTED = 6 // 4 inside, 2 by the door
 const IRON_TOOLS = [['iron_pickaxe', 3], ['shield', 1], ['iron_axe', 3]]
 const IRON_ARMOUR = [['iron_chestplate', 8], ['iron_leggings', 7], ['iron_helmet', 5], ['iron_boots', 4]]
 const STONE_OR_BETTER = ['stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
+const IRON_OR_BETTER = ['iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
+const DIAMOND_ORES = ['diamond_ore', 'deepslate_diamond_ore']
+// Jobs that keep it alive: never put aside, however often they fail.
+const NEVER_PAUSE = ['get air', 'get unstuck', 'stay safe', 'eat', 'shelter for the night', 'go home for the night', 'find food']
 
 function createBrain (bot, s, house, village = null) {
   let villageSearches = 0
+  const learn = createLearning()
+  s.setAvoidCheck((pos) => learn.deathZone(pos)) // explore keeps away from where it died twice
+  let memory = null // set by bot.js once it exists (diamonds it saw before)
+  let diamondPausedUntil = 0
+  // Diamond ore within 16 blocks (either kind), or null.
+  const diamondNear = () => s.findNear('diamond_ore', 16, 3000) || s.findNear('deepslate_diamond_ore', 16, 3000)
+  // Something to go for: diamonds right here, or a spot it remembers (not mined out yet) within 160 blocks.
+  function diamondTarget () {
+    const near = diamondNear()
+    if (near) return near.position
+    if (!memory) return null
+    const me = bot.entity.position
+    return memory.places()
+      .filter((p) => p.type === 'diamonds' && !p.done && Math.hypot(p.x - me.x, p.z - me.z) < 160)
+      .sort((a, b) => Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z))[0] || null
+  }
   // How much wood we have, counting 4 planks as 1 log.
   // (Once the house has its own kind of wood, only that wood counts.)
   const woodHave = () => {
@@ -54,21 +75,32 @@ function createBrain (bot, s, house, village = null) {
     if (bot.entity.isInLava || at(0).includes('lava') || at(-1).includes('lava')) why = 'lava'
     else if (p.y < (bot.game.minY ?? -64) + 2) why = 'the void'
     else if (s.dangerNear(p) || Object.values(bot.entities).filter((e) => e.name === 'pillager' && e.position.distanceTo(p) < 32).length >= 2) why = 'pillager land'
+    // What killed it, as far as it can tell (for learning).
+    const killer = Object.values(bot.entities)
+      .filter((e) => e !== bot.entity && e.type === 'hostile' && e.position.distanceTo(p) < 8)
+      .sort((a, b) => a.position.distanceTo(p) - b.position.distanceTo(p))[0]
+    const cause = why === 'lava' ? 'lava' : why === 'the void' ? 'the void' : bot.entity.isInWater && s.airLevel() <= 2 ? 'drowning'
+      : killer ? killer.name : lastBigHitFall ? 'a fall' : 'something'
+    learn.recordDeath(p, cause, current)
+    if (current === 'stay safe' && fightingNow && killer) learn.recordFight(killer.name, 'lost')
     if (why) {
       lastDeath = null
       console.log(`[brain] Died in ${why}, my things are gone`)
     } else {
-      lastDeath = { pos: p, time: Date.now() }
+      lastDeath = { pos: p, time: Date.now(), trail: s.takeTrail(p) }
       recoveryTries = 0
     }
   })
 
   // Big hits get logged with what was around, so deaths can be understood afterwards.
   let lastHealth = null // (the first update after joining just says how healthy it is)
+  let lastBigHitFall = false
+  let fightingNow = false
   bot.on('health', () => {
     const lost = lastHealth === null ? 0 : lastHealth - bot.health
     lastHealth = bot.health
     if (lost < 3) return
+    lastBigHitFall = !Object.values(bot.entities).some((e) => e !== bot.entity && e.type === 'hostile' && e.position.distanceTo(bot.entity.position) < 6)
     const me = bot.entity.position
     const near = Object.values(bot.entities)
       .filter((e) => e !== bot.entity && (e.type === 'hostile' || e.type === 'mob') && e.position.distanceTo(me) < 8)
@@ -150,11 +182,13 @@ function createBrain (bot, s, house, village = null) {
         // Without a sword or axe it only fights when it's at full health; in iron armour it keeps fighting
         // down to 8 health. Creepers: always run. Archers (skeletons): running just gets it shot in the
         // back (85 of last night's 226 escapes), so it charges them when it can reach them.
-        const minHealth = !s.hasWeapon() ? 20 : s.ironArmorWorn() >= 2 ? 8 : 12
+        // What it learned from earlier fights with this kind of monster (see learn.js).
+        const advice = learn.fightAdvice(enemy.name)
+        const minHealth = (!s.hasWeapon() ? 20 : s.ironArmorWorn() >= 2 ? 8 : 12) - (advice === 'confident' ? 4 : 0)
         // Pillagers come in groups with crossbows: only with iron armour on.
         // Three or more monsters at once: only with (nearly) full iron armour on.
         const crowd = s.hostilesAround(10)
-        const canFight = bot.health >= minHealth && enemy.name !== 'creeper' &&
+        const canFight = bot.health >= minHealth && enemy.name !== 'creeper' && (advice !== 'avoid' || dist < 2.5) &&
           !(enemy.name === 'pillager' && s.ironArmorWorn() < 2) && !(crowd >= 3 && s.ironArmorWorn() < 3)
         if (crowd >= 3 && !canFight) console.log(`[bot] ${crowd} monsters around me, too many to fight`)
         if (!canFight && s.isNight() && enemy.name !== 'creeper' && dist > 3 && !bot.entity.isInWater) {
@@ -164,10 +198,12 @@ function createBrain (bot, s, house, village = null) {
         }
         if (canFight) {
           console.log(`[bot] Fighting ${enemy.name} (${Math.round(dist)} blocks away, health ${Math.round(bot.health)})`)
-          await s.fight(enemy)
-          if (!enemy.isValid) { fightsWon++; console.log(`[bot] Beat the ${enemy.name} (${fightsWon} won so far)`) }
+          fightingNow = true
+          try { await s.fight(enemy) } finally { fightingNow = false }
+          if (!enemy.isValid) { fightsWon++; console.log(`[bot] Beat the ${enemy.name} (${fightsWon} won so far)`); learn.recordFight(enemy.name, 'won') } else if (bot.health > 0 && bot.health <= 6) learn.recordFight(enemy.name, 'lost')
         } else {
           fled++
+          learn.recordFight(enemy.name, 'fled')
           console.log(`[bot] Running from ${enemy.name} (health ${Math.round(bot.health)}, fled ${fled} times)`)
           await s.flee(enemy, 24)
         }
@@ -194,7 +230,11 @@ function createBrain (bot, s, house, village = null) {
         const dist = me.distanceTo(target)
         console.log(`[bot] Going back for my things where I died (${Math.round(dist)} blocks away)`)
         if (dist > 3) {
-          if (Math.hypot(target.x - me.x, target.z - me.z) > 24) {
+          // Back the way it came (a cave, round a lake), along its own trail.
+          if (lastDeath.trail.length > 2 && dist > 6) {
+            const there = await s.followTrail(lastDeath.trail)
+            if (!there) return
+          } else if (Math.hypot(target.x - me.x, target.z - me.z) > 24) {
             await s.walkToward(target, 32) // long way: short legs (these don't count as tries)
             return
           }
@@ -298,6 +338,34 @@ function createBrain (bot, s, house, village = null) {
       // Hungry, or hurt with nothing to eat (it can't heal without food): go hunting.
       needed: () => (bot.food < 10 || (bot.health <= 14 && bot.food < 18)) && !s.hasFood() && !s.rawFood(),
       run: async () => { if (!await s.huntForFood(64)) await s.explore() }
+    },
+    {
+      // Diamonds come first once it has an iron pickaxe: ones it sees close by, or ones it noticed before
+      // (memory.json) within 160 blocks. It used to see them and walk on.
+      name: 'mine diamonds',
+      needed: () => s.hasAny(IRON_OR_BETTER) && Date.now() > diamondPausedUntil && (!s.isNight() || s.isDark()) && !!diamondTarget(),
+      run: async () => {
+        const near = diamondNear()
+        if (near) {
+          const before = s.count('diamond')
+          await s.collect((n) => DIAMOND_ORES.includes(n), 8, 16).catch((err) => { diamondPausedUntil = Date.now() + 120000; throw err })
+          const got = s.count('diamond') - before
+          if (got > 0) s.say(`I mined ${got} diamond${got > 1 ? 's' : ''}!`)
+          if (!diamondNear() && memory) memory.markDone('diamonds', near.position)
+          return
+        }
+        const place = diamondTarget()
+        const me = bot.entity.position
+        console.log(`[bot] Going back for the diamonds I saw at ${place.x}, ${place.y}, ${place.z}`)
+        if (Math.hypot(place.x - me.x, place.z - me.z) > 16) { await s.walkToward(place, 32); return }
+        try {
+          await bot.pathfinder.goto(new GoalNear(place.x, place.y, place.z, 3), 40000)
+        } catch (err) {
+          diamondPausedUntil = Date.now() + 300000 // can't get there now: try again in 5 minutes
+          throw err
+        }
+        if (!diamondNear() && memory) memory.markDone('diamonds', place) // mined already (or not there)
+      }
     },
     {
       // A bed to carry around as soon as it has 3 wool of one colour.
@@ -406,6 +474,13 @@ function createBrain (bot, s, house, village = null) {
       name: 'look for a village',
       needed: () => !!village && !village.center() && villageSearches < 40 && s.hasAny(STONE_OR_BETTER),
       run: async () => {
+        // Villages are on the surface: in a cave it went sideways deeper and deeper (and died at y -35).
+        if (s.isDark() && bot.entity.position.y < 60) {
+          const y = Math.floor(bot.entity.position.y)
+          console.log(`[bot] I'm underground (y ${y}), going up before looking for a village`)
+          await bot.pathfinder.goto(new GoalY(y + 12), 30000)
+          return
+        }
         console.log(`[bot] Looking for a village (trip ${villageSearches + 1}/40)`)
         if (bot.entity.isInWater) await s.swimToLand()
         const from = bot.entity.position.clone()
@@ -628,7 +703,7 @@ function createBrain (bot, s, house, village = null) {
     while (running) {
       await s.tidyInventory().catch(() => {}) // only does something when the inventory is nearly full
       moveHouseToVillage()
-      const goal = goalsList.find((g) => g.needed())
+      const goal = goalsList.find((g) => (NEVER_PAUSE.includes(g.name) || !learn.isPaused(g.name)) && g.needed())
       if (!goal) {
         current = 'relaxing at home'
         if (!announcedDone) announcedDone = true
@@ -645,7 +720,11 @@ function createBrain (bot, s, house, village = null) {
       interrupted = false
       try {
         await goal.run()
+        learn.recordGoal(goal.name, true)
         if (!s.isNight() || goal.name !== 'stay safe') await s.lightUp().catch(() => {})
+        // Between jobs, hold the weapon (not a block, food or a crafting table): it looks right and is ready.
+        const held = bot.heldItem
+        if (!held || !/_(axe|sword|pickaxe|shovel|hoe)$|^shield$/.test(held.name)) await s.equipBestWeapon().catch(() => {})
         failures = 0
       } catch (err) {
         if (interrupted) { // a monster showed up mid-task; not a real failure
@@ -654,6 +733,7 @@ function createBrain (bot, s, house, village = null) {
         }
         failures++
         console.log(`[brain] "${goal.name}" failed: ${err.message}`)
+        learn.recordGoal(goal.name, false)
         // Out of wood for planks/sticks (e.g. after dying): go chop some instead of retrying.
         if (/no logs|materials for stick|materials for .*planks/.test(err.message)) {
           await gather(s.isLog, 'logs').catch(() => {})
@@ -693,6 +773,8 @@ function createBrain (bot, s, house, village = null) {
       return { name: g.name, todo, current: g.name === current }
     }),
     stats: () => ({ fightsWon, fled, ...s.fightStats() }),
+    learned: () => learn.summary(),
+    setMemory: (m) => { memory = m },
     status: () => current
   }
 }

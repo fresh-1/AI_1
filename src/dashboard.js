@@ -6,7 +6,7 @@ const Vec3 = require('vec3')
 const LOG_LINES = 300
 const MAP_RADIUS = 32
 
-function startDashboard (bot, { port = 3000, brain, house, village = null, memory = null, runCommand, viewerPort = null }) {
+function startDashboard (bot, { port = 3000, brain, house, village = null, memory = null, skills = null, runCommand, viewerPort = null }) {
   // ---------- live log: keep the bot's own console lines ----------
   const log = []
   const origLog = console.log
@@ -110,7 +110,7 @@ function startDashboard (bot, { port = 3000, brain, house, village = null, memor
       health: bot.health,
       food: bot.food,
       saturation: bot.foodSaturation,
-      air: bot.oxygenLevel ?? 20,
+      air: skills && skills.airLevel ? skills.airLevel() : (bot.oxygenLevel ?? 20),
       goal: brain ? brain.status() : '?',
       running: brain ? brain.isRunning() : false,
       pos: { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) },
@@ -126,6 +126,7 @@ function startDashboard (bot, { port = 3000, brain, house, village = null, memor
       plan,
       village: village && village.center(),
       places: memory ? memory.places() : [],
+      learned: brain.learned ? brain.learned() : null,
       viewerPort
     }
   }
@@ -256,6 +257,10 @@ const PAGE = `<!DOCTYPE html>
       <div id="places" class="kv"></div>
     </section>
     <section>
+      <h2>What it learned</h2>
+      <div id="learned"></div>
+    </section>
+    <section>
       <h2>Plan <span class="muted" style="text-transform:none">(top to bottom: the first one still to do wins)</span></h2>
       <div id="plan"></div>
     </section>
@@ -336,8 +341,14 @@ function render (s) {
   }
   const pl = [['village', s.village], ['house', s.house && s.house.origin]].filter((x) => x[1])
     .map((x) => '<span>' + x[0] + '</span><span>' + x[1].x + ', ' + x[1].y + ', ' + x[1].z + '</span>')
-  for (const p of s.places) if (p.type !== 'village') pl.push('<span>' + esc(p.type) + '</span><span>' + p.x + ', ' + p.y + ', ' + p.z + '</span>')
+  for (const p of s.places) if (p.type !== 'village') pl.push('<span>' + esc(p.type) + (p.done ? ' (done)' : '') + '</span><span>' + p.x + ', ' + p.y + ', ' + p.z + '</span>')
   $('places').innerHTML = pl.length ? pl.join('') : '<span class="muted">nothing yet</span><span></span>'
+  const L = s.learned
+  if (L) {
+    const fights = Object.entries(L.fights || {}).map(([m, r]) => esc(m) + ' ' + r.won + '/' + r.lost + '/' + r.fled).join(', ')
+    $('learned').innerHTML = (L.lessons.length ? L.lessons.map((t) => '<div>' + esc(t) + '</div>').join('') : '<div class="muted">nothing yet</div>') +
+      '<div class="muted">Fights (won/lost/ran): ' + (fights || 'none yet') + ' · deaths recorded: ' + L.deaths + '</div>'
+  }
   if (s.plan.length) {
     $('plan').innerHTML = s.plan.map((g) => '<div class="goal ' + (g.current ? 'cur' : g.todo ? '' : 'done') + '">' +
       (g.current ? '▶ ' : g.todo ? '○ ' : '✓ ') + esc(g.name) + '</div>').join('')

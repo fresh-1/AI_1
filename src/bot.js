@@ -113,6 +113,7 @@ bot.once('spawn', () => {
   const house = createHouseBuilder(bot, skills, village)
   brain = createBrain(bot, skills, house, village)
   memory = createMemory(bot, skills, village)
+  brain.setMemory(memory)
   if (config.dashboard !== false) {
     const viewerPort = startViewer()
     startDashboard(bot, {
@@ -121,6 +122,7 @@ bot.once('spawn', () => {
       house,
       village,
       memory,
+      skills,
       viewerPort,
       runCommand: (cmd, who) => commands[cmd](who)
     })
@@ -321,15 +323,18 @@ function bestToolFor (block) {
   const handTime = time(null)
   let best = null // null = bare hand (or anything that isn't a tool)
   let bestTime = canHarvest(null) ? handTime : Infinity
+  let worn = null // a tool that's about to break: only if nothing else can harvest the block
   for (const item of bot.inventory.items()) {
     if (!wears(item) || !canHarvest(item)) continue
     if (item.name.endsWith('_sword') && block.name !== 'cobweb') continue // swords lose 2 durability per block: keep them for fighting
     const left = (item.maxDurability || bot.registry.itemsByName[item.name].maxDurability) - (item.durabilityUsed || 0)
-    if (left <= 2) continue // about to break: keep it for crafting a new one rather than lose it here
+    if (left <= 2) { worn = worn || item; continue } // about to break: keep it for crafting a new one if it can
     const t = time(item)
     const tier = (i) => TOOL_TIER.indexOf(i.name.split('_')[0])
     if (t < bestTime || (t === bestTime && best && tier(item) < tier(best))) { best = item; bestTime = t }
   }
+  // e.g. iron ore with only a nearly broken stone pickaxe: punching it would drop nothing, so use the pickaxe.
+  if (!best && bestTime === Infinity && worn) return worn
   return best
 }
 // Hold `best` (or, for a bare hand, something that doesn't wear out).
@@ -339,10 +344,15 @@ async function holdForDigging (best) {
     if (!held || held.type !== best.type) await bot.equip(best, 'hand')
     return
   }
+  if (!held) return
+  // An empty hand: switch to an empty hotbar slot if there is one (it used to hold whatever wasn't a tool,
+  // e.g. food or a crafting table, which looked wrong), else put the tool away, else hold a plain block.
+  const emptyHotbar = [0, 1, 2, 3, 4, 5, 6, 7, 8].find((i) => !bot.inventory.slots[36 + i])
+  if (emptyHotbar !== undefined) { bot.setQuickBarSlot(emptyHotbar); return }
+  if (bot.inventory.emptySlotCount() > 0) { await bot.unequip('hand'); return }
   if (!wears(held)) return
   const plain = bot.inventory.items().find((i) => !wears(i) && i.slot >= 36) || bot.inventory.items().find((i) => !wears(i))
   if (plain) await bot.equip(plain, 'hand')
-  else if (bot.inventory.emptySlotCount() > 0) await bot.unequip('hand')
 }
 function useRightTool () {
   const dig = bot.dig.bind(bot)
@@ -403,7 +413,11 @@ function pauseBrain () {
 }
 
 const commands = {
-  help: () => bot.chat('Commands: play, stop, status, plan, places, inventory, come, follow, where, village (stand in the village I should live in)'),
+  help: () => bot.chat('Commands: play, stop, status, plan, places, learned, inventory, come, follow, where, village (stand in the village I should live in)'),
+  learned: () => {
+    const l = brain.learned().lessons
+    bot.chat(l.length ? ('What I learned: ' + l.slice(-4).join(' | ')).slice(0, 250) : "I haven't learned anything yet.")
+  },
   play: () => {
     brain.start()
     bot.chat('Playing on my own!')

@@ -36,6 +36,10 @@ function createSkills (bot) {
   // Places to stay away from (see memory.js), e.g. a pillager outpost.
   let dangerNear = () => null
   const setDangerCheck = (fn) => { dangerNear = fn }
+  // Places it learned to keep away from (where it died twice, see learn.js); only for choosing where to explore.
+  let avoidZone = () => null
+  const setAvoidCheck = (fn) => { avoidZone = fn }
+  const keepAway = (pos) => dangerNear(pos) || avoidZone(pos)
 
   // The village (see village.js): the bot stays around it and never takes its buildings apart.
   let village = null
@@ -118,7 +122,7 @@ function createSkills (bot) {
       }
       for (let tries = 0; tries < 4 && waterAlong(p, heading, 32) > 0.5; tries++) turnAround()
       let target = p.offset(Math.cos(heading) * 32, 0, Math.sin(heading) * 32)
-      for (let tries = 0; tries < 6 && dangerNear(target); tries++) {
+      for (let tries = 0; tries < 6 && keepAway(target); tries++) {
         heading += Math.PI / 3
         target = p.offset(Math.cos(heading) * 32, 0, Math.sin(heading) * 32)
       }
@@ -141,7 +145,7 @@ function createSkills (bot) {
     if (c && Math.hypot(p.x - c.x, p.z - c.z) > 64) heading = Math.atan2(c.z - p.z, c.x - p.x) + (Math.random() - 0.5) * (Math.PI / 3)
     for (let tries = 0; tries < 4 && waterAlong(p, heading, dist) > 0.5; tries++) turnAround()
     let target = p.offset(Math.cos(heading) * dist, 0, Math.sin(heading) * dist)
-    for (let tries = 0; tries < 6 && dangerNear(target); tries++) {
+    for (let tries = 0; tries < 6 && keepAway(target); tries++) {
       heading += Math.PI / 3
       target = p.offset(Math.cos(heading) * dist, 0, Math.sin(heading) * dist)
     }
@@ -165,7 +169,19 @@ function createSkills (bot) {
 
   // Long walks go in short legs: each one plans quickly, so the bot doesn't stand still thinking.
   // When a leg takes too long to plan (water, cliffs), the next ones are shorter and a bit to the side.
+  // On the surface each leg ends on dry land where it can: it looks straight ahead, then a bit left and
+  // right, for a leg end that isn't water (it used to head straight across lakes and swim for ages).
   let legFails = 0
+  function wetAt (x, z) {
+    const y0 = Math.floor(bot.entity.position.y)
+    for (let y = y0 + 16; y >= y0 - 16; y--) {
+      const b = bot.blockAt(new Vec3(Math.floor(x), y, Math.floor(z)))
+      if (!b) return null // not loaded: don't know
+      if (b.name.includes('water')) return true
+      if (b.boundingBox === 'block' && !b.name.includes('leaves')) return false
+    }
+    return null
+  }
   async function walkToward (target, maxLeg = 32) {
     const me = bot.entity.position
     const dx = target.x - me.x
@@ -173,11 +189,15 @@ function createSkills (bot) {
     const dist = Math.hypot(dx, dz)
     if (dist < 3) return
     const leg = Math.min(maxLeg / 2 ** Math.min(legFails, 2), dist)
-    const turn = legFails === 0 ? 0 : (Math.random() - 0.5) * (Math.PI / 2)
     const ux = dx / dist
     const uz = dz / dist
-    const x = me.x + (ux * Math.cos(turn) - uz * Math.sin(turn)) * leg
-    const z = me.z + (ux * Math.sin(turn) + uz * Math.cos(turn)) * leg
+    const end = (turn) => ({ x: me.x + (ux * Math.cos(turn) - uz * Math.sin(turn)) * leg, z: me.z + (ux * Math.sin(turn) + uz * Math.cos(turn)) * leg })
+    let turn = legFails === 0 ? 0 : (Math.random() - 0.5) * (Math.PI / 2)
+    if (!isDark() && !bot.entity.isInWater) {
+      const dry = [turn, turn + 0.5, turn - 0.5, turn + 1, turn - 1].find((t) => { const e = end(t); return wetAt(e.x, e.z) === false })
+      if (dry !== undefined) turn = dry
+    }
+    const { x, z } = end(turn)
     try {
       await bot.pathfinder.goto(new goals.GoalNearXZ(x, z, leg >= dist ? 2 : 4))
       legFails = 0
@@ -185,6 +205,56 @@ function createSkills (bot) {
       legFails++
       throw err
     }
+  }
+
+  // Breadcrumbs: where it has walked lately (a point every 3+ blocks, the last ~600). After dying it goes
+  // back along this trail, the way it came, instead of straight at the spot (which may be deep in a cave,
+  // behind a lake or under a mountain).
+  let trail = []
+  setInterval(() => {
+    if (!bot.entity || bot.health <= 0) return
+    const p = bot.entity.position.floored()
+    if (trail.length && trail[trail.length - 1].distanceTo(p) < 3) return
+    trail.push(p)
+    if (trail.length > 600) trail.shift()
+  }, 2000)
+  // Called on death: hand over the trail that led here and start a new one.
+  function takeTrail (deathPos) {
+    const t = trail
+    trail = []
+    t.push(deathPos.floored())
+    t.at = -1 // how far along it the bot has got
+    return t
+  }
+
+  // One step along a trail towards its end: first to the trail (where joining it plus the rest of the way
+  // is shortest), then ~12 blocks further along it each call. Returns true at the end.
+  async function followTrail (t) {
+    const me = bot.entity.position
+    const n = t.length
+    const rest = new Array(n).fill(0) // trail length from each point to the end
+    for (let i = n - 2; i >= 0; i--) rest[i] = rest[i + 1] + t[i].distanceTo(t[i + 1])
+    let i = Math.max(t.at, 0)
+    let best = Infinity
+    for (let j = Math.max(t.at, 0); j < n; j++) {
+      const cost = me.distanceTo(t[j]) + rest[j]
+      if (cost < best) { best = cost; i = j }
+    }
+    if (me.distanceTo(t[i]) > 24) { // get to the trail first
+      await walkToward(t[i], 32)
+      return false
+    }
+    let k = i
+    let run = 0
+    while (k < n - 1 && run < 12) { run += t[k].distanceTo(t[k + 1]); k++ }
+    try {
+      await bot.pathfinder.goto(new goals.GoalNear(t[k].x, t[k].y, t[k].z, 1), 20000)
+      t.at = k
+    } catch (err) {
+      t.at = Math.min(n - 1, k + 2) // can't get to that point: aim a bit further along next time
+      throw err
+    }
+    return k === n - 1
   }
 
   // ---------- mining ore ----------
@@ -287,6 +357,15 @@ function createSkills (bot) {
   // Collect up to `amount` blocks whose name passes `test`. Returns how many it found.
   // Wood: it picks the nearest tree and chops the whole tree. Stone and the rest: the nearest
   // blocks it can actually see (with an open side), close to its own height first.
+  // Water on any side of a block (or the block in water): mining it means swimming, running low on air and
+  // letting the water in, and the bot kept getting stuck there. Leave those for blocks on dry ground.
+  function touchesWater (pos) {
+    for (const [x, y, z] of [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
+      const n = bot.blockAt(pos.offset(x, y, z))?.name || ''
+      if (n === 'water' || n.includes('seagrass') || n.includes('kelp') || n === 'bubble_column') return true
+    }
+    return false
+  }
   async function collect (test, amount = 1, maxDistance = 48) {
     const me = bot.entity.position
     const candidates = bot.findBlocks({
@@ -296,7 +375,7 @@ function createSkills (bot) {
     })
       .map((p) => bot.blockAt(p))
       // Never gather from the house itself (its log corners and cobblestone used to look like the nearest wood and stone).
-      .filter((b) => b && !reserved(b.position) && !isVillageBuilt(b) && !cantReachBlock(b.position) && safeToMine(b))
+      .filter((b) => b && !reserved(b.position) && !isVillageBuilt(b) && !cantReachBlock(b.position) && safeToMine(b) && !touchesWater(b.position))
       .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me)) // findBlocks isn't strictly nearest-first
 
     let blocks
@@ -431,7 +510,12 @@ function createSkills (bot) {
       const prev = bot.pathfinder.movements
       bot.pathfinder.setMovements(noDigMoves())
       try {
-        await bot.pathfinder.goto(new goals.GoalNear(drop.position.x, drop.position.y, drop.position.z, 0.8), 8000)
+        const wet = (pos) => isWaterName(bot.blockAt(pos.floored())?.name || '')
+        if (wet(drop.position) || bot.entity.isInWater) {
+          await swimTo(drop.position, { maxMs: 8000, dive: true, range: 0.8 }) // swim/dive to it
+        } else {
+          await bot.pathfinder.goto(new goals.GoalNear(drop.position.x, drop.position.y, drop.position.z, 0.8), 8000)
+        }
         await sleep(250)
       } catch (err) {
         // couldn't get there (or it was picked up / despawned on the way)
@@ -742,9 +826,22 @@ function createSkills (bot) {
 
   // ---------- water ----------
   // Low on air (oxygen goes 20 -> 0 under water): stop everything, swim up, then get to dry land.
-  const needsAir = () => !!bot.entity.isInWater && bot.oxygenLevel !== undefined && bot.oxygenLevel < 15
+  // Air (0-20, like the bubbles on screen). The server's air reading is unreliable on this version (it jumps
+  // between 6, 20 and 300 out of water, and said 268 while the bot was drowning), so the bot keeps its own
+  // count like the game does: 1 tick of air lost per tick with its head under water (300 = full), 4 back
+  // per tick with its head out.
+  let airTicks = 300
+  bot.on('physicsTick', () => {
+    if (!bot.entity) return
+    const head = bot.blockAt(bot.entity.position.offset(0, 1.62, 0))
+    const under = !!head && (isWaterName(head.name) || head.getProperties?.().waterlogged === true)
+    airTicks = under ? Math.max(-20, airTicks - 1) : Math.min(300, airTicks + 4)
+  })
+  bot.on('respawn', () => { airTicks = 300 })
+  const airLevel = () => Math.max(0, Math.round(airTicks / 15))
+  const needsAir = () => !!bot.entity.isInWater && airLevel() < 15
   async function getAir () {
-    console.log(`[bot] Running out of air (${bot.oxygenLevel}/20), swimming up!`)
+    console.log(`[bot] Running out of air (${airLevel()}/20), swimming up!`)
     bot.pathfinder.setGoal(null)
     bot.clearControlStates()
     bot.setControlState('jump', true)
@@ -754,12 +851,19 @@ function createSkills (bot) {
     let lastRise = Date.now()
     while (Date.now() - start < 8000) {
       const head = bot.blockAt(bot.entity.position.offset(0, 1.62, 0))
-      if (!bot.entity.isInWater || (head && head.name !== 'water' && bot.oxygenLevel >= 18)) break
+      if (!bot.entity.isInWater || (head && head.name !== 'water' && airLevel() >= 18)) break
       if (bot.entity.position.y > lastY + 0.3) { lastY = bot.entity.position.y; lastRise = Date.now() }
       if (Date.now() - lastRise > 1200) {
         // Not getting any higher: something solid above. Dig it out of the way.
         const above = bot.blockAt(bot.entity.position.offset(0, 2, 0).floored())
-        if (above && above.boundingBox === 'block' && above.diggable) {
+        const pocket = nearestAirPocket()
+        if (pocket && waterSurfaceY() === null) {
+          // Flooded cave: swim to the nearest spot with air over it instead of digging into rock.
+          console.log(`[bot] Rock above me, swimming to air at ${pocket.position}`)
+          bot.setControlState('jump', false)
+          await swimTo(pocket.position.offset(0.5, 1, 0.5), { maxMs: 6000, range: 0.8 })
+          bot.setControlState('jump', true)
+        } else if (above && above.boundingBox === 'block' && above.diggable) {
           console.log(`[bot] ${above.name} above me, digging up`)
           await bot.dig(above, true).catch(() => {})
         }
@@ -774,11 +878,13 @@ function createSkills (bot) {
   // Dry ground nearby: a solid block with two air blocks above it. With `awayFromWater`, also no water
   // within 2 blocks around it (somewhere to dig a shelter).
   // With `soft`, also ground it can dig 3 blocks down into quickly with what it has (for a shelter).
-  function findLand (maxDistance = 24, awayFromWater = false, soft = false) {
+  // With `maxY`, only land no higher than that (a low shore it can climb out onto from the water).
+  function findLand (maxDistance = 24, awayFromWater = false, soft = false, maxY = Infinity) {
     return bot.findBlock({
       maxDistance,
       matching: (b) => b.boundingBox === 'block' && !b.name.includes('water') && !b.name.includes('lava') && !b.name.includes('leaves'),
       useExtraInfo: (b) => {
+        if (b.position.y > maxY) return false
         const a1 = bot.blockAt(b.position.offset(0, 1, 0))
         const a2 = bot.blockAt(b.position.offset(0, 2, 0))
         if (!a1 || !a2 || a1.name !== 'air' || a2.name !== 'air') return false
@@ -806,31 +912,103 @@ function createSkills (bot) {
   // Get out of the water onto dry land. The path-finder often can't plan a way from a bot floating in a
   // river (it stood still in one all night, "Only got 0.0 blocks"), so if that doesn't work it swims there
   // itself: face the land, swim forward and keep jumping.
-  async function swimToLand () {
-    const land = findLand(32)
-    if (!land) return false
-    const spot = land.position.offset(0, 1, 0)
-    console.log(`[bot] Swimming to land at ${spot}`)
-    const start = bot.entity.position.clone()
-    try {
-      await bot.pathfinder.goto(new goals.GoalBlock(spot.x, spot.y, spot.z), 20000)
-    } catch (err) { /* swim by hand below */ }
-    if (!bot.entity.isInWater) return true
-    if (bot.entity.position.distanceTo(start) < 2) console.log('[bot] No path out of the water, swimming by hand')
+  // ---------- swimming ----------
+  // Swims like a player instead of letting the path-finder paddle: faces where it's going, sprint-swims,
+  // stays at the surface (or dives when the target is below, e.g. its things on a lake bed), comes up for
+  // air when it runs low (or to the nearest air pocket in a flooded cave), turns aside when something is in
+  // the way or it stops moving, and jumps out at the shore.
+  const isWaterName = (n) => n === 'water' || n === 'bubble_column' || n === 'kelp' || n === 'kelp_plant' || n === 'seagrass' || n === 'tall_seagrass'
+  function waterSurfaceY () {
+    const p = bot.entity.position.floored()
+    for (let y = p.y; y < p.y + 24; y++) {
+      const b = bot.blockAt(new Vec3(p.x, y, p.z))
+      if (!b) return null
+      if (!isWaterName(b.name)) return b.boundingBox === 'empty' ? y : null // air on top, or a ceiling
+    }
+    return null
+  }
+  // Nearest spot with air over the water (to breathe), for when there is rock straight above.
+  function nearestAirPocket (range = 12) {
+    return bot.findBlock({
+      maxDistance: range,
+      matching: (b) => isWaterName(b.name),
+      useExtraInfo: (b) => bot.blockAt(b.position.offset(0, 1, 0))?.name === 'air'
+    })
+  }
+  async function swimTo (target, { maxMs = 20000, dive = false, range = 1.2 } = {}) {
     bot.pathfinder.setGoal(null)
     const t0 = Date.now()
+    const turns = [0, 0.7, -0.7, 1.4, -1.4, 2.2, -2.2]
+    let turn = 0
+    let lastPos = bot.entity.position.clone()
+    let lastCheck = Date.now()
+    let breathing = null // an air pocket it's heading for
     try {
-      while (Date.now() - t0 < 15000 && bot.entity.position.distanceTo(spot.offset(0.5, 0, 0.5)) > 1.2) {
-        await bot.lookAt(spot.offset(0.5, 1.6, 0.5), true)
+      while (Date.now() - t0 < maxMs) {
+        const me = bot.entity.position
+        const goal = breathing ? breathing.position.offset(0.5, 1, 0.5) : target
+        const dx = goal.x - me.x
+        const dz = goal.z - me.z
+        const flat = Math.hypot(dx, dz)
+        // There: for a dive, close enough; for land, actually out of the water (it used to call it done
+        // while still floating in the hole below the edge).
+        if (!breathing && flat < range && (dive ? Math.abs(goal.y - me.y) < 1.5 : (!bot.entity.isInWater && Math.abs(goal.y - me.y) < 0.6))) return true
+        if (!bot.entity.isInWater && bot.entity.onGround && !dive) {
+          if (flat < 3 || !(wetAt(goal.x, goal.z))) return true // out of the water, near the target or on land
+        }
+        // Air: come up when it gets low (readings over 20 are glitches). With rock above, find an air pocket.
+        const air = airLevel()
+        const lowAir = air < 8
+        if (lowAir && !breathing) {
+          const surf = waterSurfaceY()
+          if (surf === null) {
+            breathing = nearestAirPocket()
+            if (breathing) console.log(`[bot] Rock above me, swimming to air at ${breathing.position}`)
+          }
+        }
+        if (breathing && (!lowAir || airLevel() >= 18)) breathing = null
+        // Steer: towards the goal, turned aside while something is in the way.
+        let yaw = Math.atan2(-dx, -dz) + turn
+        const ahead = me.offset(-Math.sin(yaw) * 0.9, 0, -Math.cos(yaw) * 0.9).floored()
+        const feetBlock = bot.blockAt(ahead)
+        const headBlock = bot.blockAt(ahead.offset(0, 1, 0))
+        const aboveHead = bot.blockAt(ahead.offset(0, 2, 0))
+        const wall = (b) => b && b.boundingBox === 'block'
+        const shore = wall(feetBlock) && !wall(headBlock) && !wall(aboveHead) // one block up: climb out
+        if (wall(headBlock) && !shore && flat > 2) { turn = turns[(turns.indexOf(turn) + 1) % turns.length]; yaw = Math.atan2(-dx, -dz) + turn }
+        const below = dive && !breathing && goal.y < me.y - 0.8
+        await bot.look(yaw, below ? -0.9 : 0, true)
         bot.setControlState('forward', true)
-        bot.setControlState('jump', true)
         bot.setControlState('sprint', true)
-        if (!bot.entity.isInWater && bot.entity.onGround) break
-        await sleep(150)
+        // Up: to breathe, to reach a higher target, to stay on the surface, or to climb out at the shore.
+        const up = lowAir || !!breathing || shore || bot.entity.isCollidedHorizontally || goal.y > me.y + 0.3 || (!dive && !below)
+        bot.setControlState('jump', up && !below)
+        // Not getting anywhere for a second: try another angle.
+        if (Date.now() - lastCheck > 1000) {
+          if (me.distanceTo(lastPos) < 0.6) turn = turns[(turns.indexOf(turn) + 1) % turns.length]
+          else if (flat > 2 && me.distanceTo(lastPos) > 1.5) turn = 0 // moving well again: straight at it
+          lastPos = me.clone()
+          lastCheck = Date.now()
+        }
+        await sleep(100)
       }
+      return false
     } finally {
       bot.clearControlStates()
     }
+  }
+
+  async function swimToLand () {
+    // A low shore first (one it can climb straight out onto), any land otherwise.
+    const surf = waterSurfaceY()
+    const land = (surf !== null && findLand(32, false, false, surf)) || findLand(32)
+    if (!land) return false
+    const spot = land.position.offset(0, 1, 0)
+    console.log(`[bot] Swimming to land at ${spot}`)
+    if (await swimTo(spot.offset(0.5, 0, 0.5), { maxMs: 15000 })) return true
+    if (!bot.entity.isInWater) return true
+    console.log('[bot] Could not swim straight there, asking the path-finder')
+    await bot.pathfinder.goto(new goals.GoalBlock(spot.x, spot.y, spot.z), 15000).catch(() => {})
     return !bot.entity.isInWater
   }
 
@@ -1129,9 +1307,26 @@ function createSkills (bot) {
       const sn = Math.sin(turn)
       return { x: dx * c - dz * sn, z: dx * sn + dz * c }
     }
+    // Is it safe to run this way? Not off a ledge (it ran off one in a cave and fell to its death) or into lava.
+    const safeWay = (dir) => {
+      const me = bot.entity.position
+      for (const step of [1, 2, 3]) {
+        const col = me.offset(dir.x * step, 0, dir.z * step).floored()
+        let ground = null
+        for (let dy = 0; dy >= -4; dy--) {
+          const b = bot.blockAt(col.offset(0, dy, 0))
+          if (!b) return true // not loaded: can't tell
+          if (b.name.includes('lava')) return false
+          if (b.boundingBox === 'block' || b.name.includes('water')) { ground = dy; break }
+        }
+        if (ground === null) return false // a drop of more than 4 blocks
+      }
+      return true
+    }
     async function sprintAway (ms) {
       bot.pathfinder.setGoal(null)
       const me = bot.entity.position
+      for (let t = 0; t < 7 && !safeWay(away()); t++) turn = turn > 0 ? -turn - 0.8 : -turn + 0.8 // try another way
       const dir = away()
       await bot.lookAt(me.offset(dir.x * 5, 1.6, dir.z * 5), true).catch(() => {})
       bot.setControlState('forward', true)
@@ -1211,17 +1406,108 @@ function createSkills (bot) {
   const unsafeBelow = (b) => !b || b.boundingBox !== 'block' || b.name.includes('water') ||
     b.name.includes('lava') || !b.diggable
 
-  // Stay in the shelter until morning (or until hungry, hurt or short of air).
+  // Stay in the shelter until morning (or until hungry, hurt or short of air). With a pickaxe it keeps
+  // working meanwhile: it mines a tunnel from the shelter (see nightTunnel).
+  const shelterOk = () => isNight() && bot.food >= 6 && bot.health > 6 && !needsAir() && !(airLevel() <= 2)
   async function waitInShelter () {
     sheltered = true
     try {
       // Air can run low in the hole without the bot counting as "in water" (seen: 20 -> 6 one night): get out
       // before it drowns. (Only when nearly out: the reading jumps around, it once said 302.)
-      while (isNight() && bot.food >= 6 && bot.health > 6 && !needsAir() && !(bot.oxygenLevel <= 2)) await sleep(1000)
-      if (bot.oxygenLevel <= 2) console.log(`[bot] Running out of air in my shelter (${bot.oxygenLevel}/20), climbing out`)
+      if (shelterOk()) await nightTunnel().catch((err) => console.log(`[bot] Stopped night mining: ${err.message}`))
+      while (shelterOk()) await sleep(1000)
+      if (airLevel() <= 2) console.log(`[bot] Running out of air in my shelter (${airLevel()}/20), climbing out`)
     } finally {
       sheltered = false
     }
+  }
+
+  // Night work: from inside the shelter, mine a closed tunnel (1 wide, 2 high) and take the ores it passes.
+  // Above y 20 it goes down like a staircase (iron is most common around y 16), then straight on.
+  // Every block it digs is checked first: if digging it would open into a cave, water, lava or the open
+  // air, or bring sand/gravel down, it doesn't dig it and turns another way. So the tunnel stays shut and
+  // monsters can't get in (torches keep any from spawning inside). Up to 64 steps a night.
+  const ORE_RE = /_ore$|^ancient_debris$/
+  const isAirName = (n) => n === 'air' || n === 'cave_air' || n === 'void_air'
+  async function nightTunnel () {
+    if (!bot.inventory.items().some((i) => i.name.endsWith('_pickaxe'))) return
+    const key = (p) => `${p.x},${p.y},${p.z}`
+    const start = bot.entity.position.floored()
+    const open = new Set() // the shelter and the tunnel so far: their air is fine
+    for (let dy = -1; dy <= 3; dy++) open.add(key(start.offset(0, dy, 0)))
+    // Would digging these cells open the tunnel to the outside (or flood it)?
+    const opensUp = (cells) => {
+      const mine = new Set(cells.map(key))
+      for (const c of cells) {
+        const b = bot.blockAt(c)
+        if (!b || b.name.includes('water') || b.name.includes('lava') || (!isAirName(b.name) && !b.diggable)) return true
+        for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]) {
+          const np = c.offset(x, y, z)
+          if (open.has(key(np)) || mine.has(key(np))) continue
+          const nb = bot.blockAt(np)
+          if (!nb || isAirName(nb.name) || nb.boundingBox !== 'block' || nb.name.includes('water') || nb.name.includes('lava')) return true
+          if (y === 1 && /sand|gravel|powder/.test(nb.name)) return true // would fall in
+        }
+      }
+      return false
+    }
+    const digCell = async (c) => {
+      const b = bot.blockAt(c)
+      if (b && b.boundingBox === 'block') await bot.dig(b, true)
+      open.add(key(c))
+    }
+    let dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]].sort(() => Math.random() - 0.5)
+    let steps = 0
+    let ores = 0
+    let blocked = 0
+    let digErrors = 0
+    console.log('[bot] Mining a tunnel from my shelter while it is night')
+    while (shelterOk() && steps < 64 && blocked < 4 && bot.inventory.emptySlotCount() >= 2) {
+      if (!bot.inventory.items().some((i) => i.name.endsWith('_pickaxe'))) break
+      const enemy = nearestHostile(4)
+      if (enemy) { await fight(enemy, 15000).catch(() => {}); continue }
+      const feet = bot.entity.position.floored()
+      const [dx, dz] = dirs[0]
+      const down = feet.y > 20
+      const ahead = feet.offset(dx, down ? -1 : 0, dz)
+      const cells = down ? [ahead, ahead.offset(0, 1, 0), ahead.offset(0, 2, 0)] : [ahead, ahead.offset(0, 1, 0)]
+      if (opensUp(cells)) { // (this also checks the floor it will stand on)
+        dirs = [...dirs.slice(1), dirs[0]] // try the next direction
+        blocked++
+        continue
+      }
+      blocked = 0
+      try {
+        for (const c of cells) await digCell(c)
+        digErrors = 0
+      } catch (err) {
+        // e.g. "Digging aborted" when a block next to it changed: look again and carry on.
+        if (++digErrors >= 3) throw err
+        await sleep(500)
+        continue
+      }
+      await bot.pathfinder.goto(new goals.GoalBlock(ahead.x, ahead.y, ahead.z)).catch(() => {})
+      if (!bot.entity.position.floored().equals(ahead)) { dirs = [...dirs.slice(1), dirs[0]]; blocked++; continue }
+      steps++
+      // Ores in the tunnel walls, floor or ceiling around it: take them if that doesn't open anything up.
+      for (const c of [ahead, ahead.offset(0, 1, 0)]) {
+        for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]) {
+          const op = c.offset(x, y, z)
+          const ore = bot.blockAt(op)
+          if (!ore || !ORE_RE.test(ore.name) || open.has(key(op))) continue
+          const tool = bot.pathfinder.bestHarvestTool(ore)
+          if (ore.harvestTools && !(tool && ore.harvestTools[tool.type])) continue // e.g. iron with a wooden pickaxe
+          if (opensUp([op])) continue
+          await bot.dig(ore, true).catch(() => {})
+          open.add(key(op))
+          ores++
+          console.log(`[bot] Found ${ore.name} in the tunnel`)
+        }
+      }
+      await pickUpNearbyItems().catch(() => {})
+      if (steps % 6 === 0) await lightUp().catch(() => {})
+    }
+    console.log(`[bot] Night mining: ${steps} blocks of tunnel, ${ores} ores${blocked >= 4 ? ' (no safe way on)' : ''}`)
   }
 
   // Fill the open spaces around the bot (4 sides at feet and head height, and above its head) with dirt,
@@ -1281,8 +1567,7 @@ function createSkills (bot) {
       say('Good morning! Back to work.')
       const lid = bot.blockAt(feet.offset(0, 2, 0))
       if (lid && lid.diggable && lid.boundingBox === 'block') await bot.dig(lid, true).catch(() => {})
-      await bot.pathfinder.goto(new goals.GoalNear(feet.x + 3, feet.y + 3, feet.z, 1)).catch(() => {})
-      return
+      return // (it was underground already: no climbing out, the next job walks where it needs to)
     }
     const start = bot.entity.position.floored()
     if (reserved(start)) throw new Error('too close to the house to dig a shelter here')
@@ -1488,16 +1773,22 @@ function createSkills (bot) {
     isNight,
     isSheltered: () => sheltered,
     needsAir,
+    airLevel,
     getAir,
     swimToLand,
+    swimTo,
     goToDryGround,
     setReserved,
     setVillage,
     setDangerCheck,
+    setAvoidCheck,
+    isDark,
     dangerNear: (pos) => dangerNear(pos),
     findNear,
     isVillageBuilt,
     walkToward,
+    takeTrail,
+    followTrail,
     mineIron,
     mineCoal,
     armorToWear,
