@@ -932,6 +932,9 @@ function createSkills (bot) {
   // stays at the surface (or dives when the target is below, e.g. its things on a lake bed), comes up for
   // air when it runs low (or to the nearest air pocket in a flooded cave), turns aside when something is in
   // the way or it stops moving, and jumps out at the shore.
+  // In water: the physics flag flickers off for a moment in shallow or flowing water (it said "I'm free"
+  // while still floating in a pool), so the block at its feet counts too.
+  const inWater = () => !!bot.entity.isInWater || isWaterName(bot.blockAt(bot.entity.position.floored())?.name || '')
   const isWaterName = (n) => n === 'water' || n === 'bubble_column' || n === 'kelp' || n === 'kelp_plant' || n === 'seagrass' || n === 'tall_seagrass'
   function waterSurfaceY () {
     const p = bot.entity.position.floored()
@@ -970,6 +973,7 @@ function createSkills (bot) {
     let lastPos = bot.entity.position.clone()
     let lastCheck = Date.now()
     let breathing = null // an air pocket it's heading for
+    let stuckFor = 0
     try {
       while (Date.now() - t0 < maxMs) {
         const me = bot.entity.position
@@ -979,8 +983,8 @@ function createSkills (bot) {
         const flat = Math.hypot(dx, dz)
         // There: for a dive, close enough; for land, actually out of the water (it used to call it done
         // while still floating in the hole below the edge).
-        if (!breathing && flat < range && (dive ? Math.abs(goal.y - me.y) < 1.5 : (!bot.entity.isInWater && Math.abs(goal.y - me.y) < 0.6))) return true
-        if (!bot.entity.isInWater && bot.entity.onGround && !dive) {
+        if (!breathing && flat < range && (dive ? Math.abs(goal.y - me.y) < 1.5 : (!inWater() && Math.abs(goal.y - me.y) < 0.6))) return true
+        if (!inWater() && bot.entity.onGround && !dive) {
           if (flat < 3 || !(wetAt(goal.x, goal.z))) return true // out of the water, near the target or on land
         }
         // Air: come up when it gets low (readings over 20 are glitches). With rock above, find an air pocket.
@@ -1011,10 +1015,29 @@ function createSkills (bot) {
         // Up: to breathe, to reach a higher target, to stay on the surface, or to climb out at the shore.
         const up = lowAir || !!breathing || shore || bot.entity.isCollidedHorizontally || goal.y > me.y + 0.3 || (!dive && !below)
         bot.setControlState('jump', up && !below)
-        // Not getting anywhere for a second: try another angle.
+        // Not getting anywhere for a second: try another angle. Stuck for 2 seconds: clear the way. It once
+        // floated all night in a pond under a tree: leaves above its head, so it could never climb out.
         if (Date.now() - lastCheck > 1000) {
-          if (me.distanceTo(lastPos) < 0.6) turn = turns[(turns.indexOf(turn) + 1) % turns.length]
-          else if (flat > 2 && me.distanceTo(lastPos) > 1.5) turn = 0 // moving well again: straight at it
+          if (me.distanceTo(lastPos) < 0.6) {
+            stuckFor++
+            turn = turns[(turns.indexOf(turn) + 1) % turns.length]
+            if (stuckFor >= 2) {
+              const head = me.offset(0, 1.62, 0).floored()
+              const toward = me.offset(-Math.sin(Math.atan2(-dx, -dz)) * 0.9, 1.62, -Math.cos(Math.atan2(-dx, -dz)) * 0.9).floored()
+              for (const p of [head.offset(0, 1, 0), toward, toward.offset(0, 1, 0)]) {
+                const b = bot.blockAt(p)
+                if (b && b.boundingBox === 'block' && b.diggable && quickToDig(b) && !/sand|gravel/.test(b.name)) {
+                  console.log(`[bot] ${b.name} in my way in the water, breaking it`)
+                  bot.clearControlStates()
+                  await bot.dig(b, true).catch(() => {})
+                }
+              }
+              stuckFor = 0
+            }
+          } else {
+            stuckFor = 0
+            if (flat > 2 && me.distanceTo(lastPos) > 1.5) turn = 0 // moving well again: straight at it
+          }
           lastPos = me.clone()
           lastCheck = Date.now()
         }
@@ -1026,6 +1049,41 @@ function createSkills (bot) {
     }
   }
 
+  // Just climbed out of a tiny pool (a few water blocks shut in by rock): fill it in, so it can't fall
+  // back in (it climbed out of one and slid straight back in, again and again).
+  async function fillSmallPool () {
+    if (inWater()) return
+    const water = bot.findBlocks({ matching: (b) => b.name === 'water', maxDistance: 4, count: 10 })
+    if (water.length === 0 || water.length > 6) return // none, or a real lake/river
+    const sorted = water.map((p) => bot.blockAt(p)).filter(Boolean).sort((a, b) => a.position.y - b.position.y)
+    let filled = 0
+    for (const w of sorted) {
+      const item = bot.inventory.items().find((i) => SHELTER_BLOCKS.includes(i.name))
+      if (!item) break
+      for (const [x, y, z] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+        const ref = bot.blockAt(w.position.offset(x, y, z))
+        if (!ref || ref.boundingBox !== 'block') continue
+        try {
+          await bot.equip(item, 'hand')
+          await bot.placeBlock(ref, new Vec3(-x, -y, -z))
+          filled++
+          break
+        } catch (err) { /* try another side */ }
+      }
+    }
+    if (filled) console.log(`[bot] Filled in the little pool I was stuck in (${filled} blocks)`)
+  }
+
+  // Out of the water for good, not just bobbing up over the edge for a moment (it said "I'm free" and
+  // slid straight back into the pool).
+  async function stillOut () {
+    for (let i = 0; i < 8; i++) {
+      if (inWater()) return false
+      await sleep(100)
+    }
+    return true
+  }
+
   async function swimToLand () {
     // A low shore first (one it can climb straight out onto), any land otherwise.
     const surf = waterSurfaceY()
@@ -1033,11 +1091,73 @@ function createSkills (bot) {
     if (!land) return false
     const spot = land.position.offset(0, 1, 0)
     console.log(`[bot] Swimming to land at ${spot}`)
-    if (await swimTo(spot.offset(0.5, 0, 0.5), { maxMs: 15000 })) return true
-    if (!bot.entity.isInWater) return true
+    if (await swimTo(spot.offset(0.5, 0, 0.5), { maxMs: 15000 }) && await stillOut()) { await fillSmallPool().catch(() => {}); return true }
+    if (await stillOut()) return true
+    if (await climbOutNearby() && await stillOut()) { await fillSmallPool().catch(() => {}); return true }
     console.log('[bot] Could not swim straight there, asking the path-finder')
     await bot.pathfinder.goto(new goals.GoalBlock(spot.x, spot.y, spot.z), 15000).catch(() => {})
-    return !bot.entity.isInWater
+    return stillOut()
+  }
+
+  // Shut in a little underground pool (rock all round, a low ceiling): swimming can't get it out, and the
+  // path-finder doesn't plan well from water. Make a dry spot right next to it instead (dig out the block
+  // or two in the way, on solid ground, at water level or one up) and climb onto it; from dry ground the
+  // path-finder digs its way on as usual. (It floated in one of these all night.)
+  async function climbOutNearby () {
+    const feet = bot.entity.position.floored()
+    const wet = (b) => !b || b.name.includes('water') || b.name.includes('lava')
+    const clearable = (b) => b && !wet(b) && (b.boundingBox === 'empty' || (b.diggable && quickToDig(b) && !/sand|gravel/.test(b.name)))
+    // One up first: a spot level with the water just fills with water when it's dug out (seen: it dug two
+    // of them and stayed in the pool).
+    const ownCellWet = wet(bot.blockAt(feet))
+    for (const up of [1, 0]) {
+      if (up === 0 && ownCellWet) continue
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const c = feet.offset(dx, up, dz)
+        let below = bot.blockAt(c.offset(0, -1, 0))
+        // Water where the step should be: build the step with a block (on solid ground under it).
+        const needsStep = up === 1 && below && wet(below) && !below.name.includes('lava') &&
+          bot.blockAt(below.position.offset(0, -1, 0))?.boundingBox === 'block'
+        if (!needsStep && (!below || below.boundingBox !== 'block' || wet(below))) continue
+        const cells = [c, c.offset(0, 1, 0)]
+        if (up) cells.push(feet.offset(0, 2, 0)) // room above its own head to step up
+        if (!cells.every((p) => clearable(bot.blockAt(p)))) continue
+        // Floating, its head sticks up higher than when standing: clear one more block if it can.
+        if (clearable(bot.blockAt(c.offset(0, 2, 0)))) cells.push(c.offset(0, 2, 0))
+        // No lava next to the new spot.
+        if ([c, c.offset(0, 1, 0)].some((p) => [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([x, z]) =>
+          (bot.blockAt(p.offset(x, 0, z))?.name || '').includes('lava')))) continue
+        if (needsStep) {
+          const item = bot.inventory.items().find((i) => SHELTER_BLOCKS.includes(i.name))
+          if (!item) continue
+          try {
+            await bot.equip(item, 'hand')
+            await bot.placeBlock(bot.blockAt(below.position.offset(0, -1, 0)), new Vec3(0, 1, 0))
+          } catch (err) { continue }
+          below = bot.blockAt(c.offset(0, -1, 0))
+          if (!below || below.boundingBox !== 'block') continue
+          console.log(`[bot] Shut in a pool, built a step out with ${item.name} at ${below.position}`)
+        }
+        console.log(`[bot] Shut in a pool, making a way out at ${c}`)
+        for (const p of cells) {
+          const b = bot.blockAt(p)
+          if (b && b.boundingBox === 'block') await bot.dig(b, true).catch(() => {})
+        }
+        const t0 = Date.now()
+        try {
+          while (Date.now() - t0 < 4000 && inWater()) {
+            await bot.lookAt(c.offset(0.5, 1.6, 0.5), true)
+            bot.setControlState('forward', true)
+            bot.setControlState('jump', up === 1) // level: let it sink a little to fit in
+            await sleep(100)
+          }
+        } finally {
+          bot.clearControlStates()
+        }
+        if (!inWater()) return true
+      }
+    }
+    return false
   }
 
   // Can it dig this block in under 1.5 s with the best thing it carries?
@@ -1863,6 +1983,7 @@ function createSkills (bot) {
     getAir,
     swimToLand,
     swimTo,
+    inWater,
     goToDryGround,
     setReserved,
     setVillage,

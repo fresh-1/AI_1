@@ -166,7 +166,7 @@ function createBrain (bot, s, house, village = null) {
       needed: () => stuck,
       run: async () => {
         stuck = false
-        const ok = bot.entity.isInWater ? await s.swimToLand() : await s.moveAway(5)
+        const ok = s.inWater() ? await s.swimToLand() : await s.moveAway(5)
         console.log(ok ? "[bot] I'm free." : '[bot] Still stuck, trying something else')
       }
     },
