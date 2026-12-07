@@ -641,6 +641,13 @@ function createSkills (bot) {
   }
   const hasFood = () => edibleFoods().length > 0
   const rawFood = () => bot.inventory.items().find((i) => COOKS_INTO[i.name])
+  // How much food it carries (raw meat counts: it gets cooked), not counting the bad stuff.
+  const NOT_FOOD = ['rotten_flesh', 'spider_eye', 'poisonous_potato', 'pufferfish']
+  const foodStock = () => bot.inventory.items()
+    .filter((i) => reg().foodsByName[i.name] && !NOT_FOOD.includes(i.name)).reduce((n, i) => n + i.count, 0)
+  // An animal worth hunting within `range` blocks (none: null).
+  const animalNear = (range = 48) => bot.nearestEntity((e) =>
+    FOOD_ANIMALS.includes(e.name) && e.position.distanceTo(bot.entity.position) < range)
 
   async function eat () {
     const foods = reg().foodsByName
@@ -1196,9 +1203,8 @@ function createSkills (bot) {
     await bot.pathfinder.goto(new goals.GoalNear(start.x + 3, start.y, start.z, 1))
   }
 
-  async function huntForFood () {
-    const animal = bot.nearestEntity((e) =>
-      FOOD_ANIMALS.includes(e.name) && e.position.distanceTo(bot.entity.position) < (bot.health <= 14 ? 48 : 32))
+  async function huntForFood (range = 48) {
+    const animal = animalNear(range)
     if (!animal) return false
     await ensureWeapon()
     await fight(animal, 20000, 0)
@@ -1372,7 +1378,9 @@ function createSkills (bot) {
     lightUp,
     setTorchReserve,
     nightShelter,
-    huntForFood
+    huntForFood,
+    foodStock,
+    animalNear
   }
 }
 

@@ -38,6 +38,8 @@ function createBrain (bot, s, house, village = null) {
   let woolHunts = 0
   let cookPausedUntil = 0
   let coalTries = 0
+  let huntMisses = 0
+  let huntPausedUntil = 0
   let stuck = false
   s.setTorchReserve(() => house.isFurnished() ? 0 : TORCHES_WANTED) // torches for the house come first
 
@@ -60,6 +62,21 @@ function createBrain (bot, s, house, village = null) {
       recoveryTries = 0
     }
   })
+
+  // Big hits get logged with what was around, so deaths can be understood afterwards.
+  let lastHealth = null // (the first update after joining just says how healthy it is)
+  bot.on('health', () => {
+    const lost = lastHealth === null ? 0 : lastHealth - bot.health
+    lastHealth = bot.health
+    if (lost < 3) return
+    const me = bot.entity.position
+    const near = Object.values(bot.entities)
+      .filter((e) => e !== bot.entity && (e.type === 'hostile' || e.type === 'mob') && e.position.distanceTo(me) < 8)
+      .map((e) => `${e.name} ${Math.round(e.position.distanceTo(me))}`)
+    console.log(`[bot] Ouch, lost ${Math.round(lost)} health (now ${Math.round(bot.health)}) during "${current}"` +
+      `${near.length ? `, near: ${near.join(', ')}` : ', nothing near (a fall?)'}`)
+  })
+  bot.on('respawn', () => { lastHealth = 20 })
 
   // ---------- iron gear ----------
   const gearMissing = (list) => list.filter(([name]) =>
@@ -197,9 +214,10 @@ function createBrain (bot, s, house, village = null) {
     },
     {
       name: 'cook food',
-      // In daylight (or at home), with raw meat and a furnace around (or one to put down).
+      // Raw meat is always cooked before it's eaten (cooked food fills more than twice as much).
+      // In daylight (or at home), with a furnace around, one in its bag, or the stone to make one.
       needed: () => Date.now() > cookPausedUntil && !!s.rawFood() && (!s.isNight() || (!!house.home() && bot.entity.position.distanceTo(house.home()) < 6)) &&
-        (s.count('furnace') > 0 || !!s.findNear('furnace')),
+        (s.count('furnace') > 0 || s.count('cobblestone') >= 8 || !!s.findNear('furnace')),
       run: async () => {
         try {
           await s.cookFood()
@@ -278,7 +296,7 @@ function createBrain (bot, s, house, village = null) {
       name: 'find food',
       // Hungry, or hurt with nothing to eat (it can't heal without food): go hunting.
       needed: () => (bot.food < 10 || (bot.health <= 14 && bot.food < 18)) && !s.hasFood() && !s.rawFood(),
-      run: async () => { if (!await s.huntForFood()) await s.explore() }
+      run: async () => { if (!await s.huntForFood(64)) await s.explore() }
     },
     {
       // A bed to carry around as soon as it has 3 wool of one colour.
@@ -338,6 +356,21 @@ function createBrain (bot, s, house, village = null) {
         if (s.count('cobblestone') < 8) return gather(isStone, 'stone')
         await s.craft('furnace')
         s.say('Made a furnace.')
+      }
+    },
+    {
+      // Keep a stock of food before going mining or exploring: hunt animals it sees (within 48 blocks) in
+      // daylight until it carries 8 pieces of food; the raw meat gets cooked by "cook food" above.
+      name: 'stock up on food',
+      needed: () => !s.isNight() && s.foodStock() < 8 && Date.now() > huntPausedUntil && !!s.animalNear(48),
+      run: async () => {
+        const before = s.foodStock()
+        console.log(`[bot] Stocking up on food (I have ${before})`)
+        await s.huntForFood(48)
+        if (s.foodStock() <= before && ++huntMisses >= 3) {
+          huntMisses = 0
+          huntPausedUntil = Date.now() + 120000 // the animals keep getting away: get on with other things
+        }
       }
     },
     {
