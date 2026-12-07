@@ -427,6 +427,8 @@ const commands = {
   learned: () => {
     const l = brain.learned().lessons
     bot.chat(l.length ? ('What I learned: ' + l.slice(-4).join(' | ')).slice(0, 250) : "I haven't learned anything yet.")
+    const ex = Object.entries(brain.learned().experiments || {}).map(([n, e]) => `${n}: ${e.best || 'still testing'}`)
+    if (ex.length) bot.chat(('Experiments: ' + ex.join(' | ')).slice(0, 250))
   },
   play: () => {
     brain.start()

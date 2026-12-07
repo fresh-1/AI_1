@@ -1758,8 +1758,11 @@ function createSkills (bot) {
   // (it broke both its pickaxes one night and woke up at y 49 punching stone by hand).
   const TUNNEL_SPARE_USES = 15
 
+  let tuner = null // the learning module's experiments (set by the brain)
   async function nightTunnel () {
     if (pickaxeUsesLeft() <= TUNNEL_SPARE_USES) return
+    // Experiment: how long a tunnel to dig in one night (scored by ores found per block dug).
+    const maxSteps = tuner ? tuner.choose('night tunnel length', [32, 64, 96]) : 64
     const key = (p) => `${p.x},${p.y},${p.z}`
     const start = bot.entity.position.floored()
     const open = new Set() // the shelter and the tunnel so far: their air is fine
@@ -1791,7 +1794,7 @@ function createSkills (bot) {
     let blocked = 0
     let digErrors = 0
     console.log('[bot] Mining a tunnel from my shelter while it is night')
-    while (shelterOk() && steps < 64 && blocked < 4 && bot.inventory.emptySlotCount() >= 2) {
+    while (shelterOk() && steps < maxSteps && blocked < 4 && bot.inventory.emptySlotCount() >= 2) {
       if (pickaxeUsesLeft() <= TUNNEL_SPARE_USES) { console.log('[bot] My pickaxe is nearly worn out, stopping the tunnel'); break }
       const enemy = nearestHostile(4)
       if (enemy) { await fight(enemy, 15000).catch(() => {}); continue }
@@ -1837,6 +1840,8 @@ function createSkills (bot) {
       if (steps % 6 === 0) await lightUp().catch(() => {})
     }
     console.log(`[bot] Night mining: ${steps} blocks of tunnel, ${ores} ores${blocked >= 4 ? ' (no safe way on)' : ''}`)
+    // Only a real try counts (it dug a fair way, or used up its length); an ore every 8 blocks scores 1.
+    if (tuner && (steps >= 16 || steps >= maxSteps)) tuner.reward('night tunnel length', maxSteps, bot.health <= 0 ? 0 : Math.min(1, ores / steps * 8))
   }
 
   // Fill the open spaces around the bot (4 sides at feet and head height, and above its head) with dirt,
@@ -2165,6 +2170,7 @@ function createSkills (bot) {
     swimTo,
     inWater,
     inLava,
+    setTuner: (t) => { tuner = t },
     goToDryGround,
     setReserved,
     setVillage,

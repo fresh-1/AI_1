@@ -25,6 +25,7 @@ const NEVER_PAUSE = ['get air', 'get unstuck', 'stay safe', 'eat', 'shelter for 
 function createBrain (bot, s, house, village = null) {
   let villageSearches = 0
   const learn = createLearning()
+  s.setTuner(learn)
   s.setAvoidCheck((pos) => learn.deathZone(pos)) // explore keeps away from where it died twice
   let memory = null // set by bot.js once it exists (diamonds it saw before)
   let diamondPausedUntil = 0
@@ -185,7 +186,10 @@ function createBrain (bot, s, house, village = null) {
         // back (85 of last night's 226 escapes), so it charges them when it can reach them.
         // What it learned from earlier fights with this kind of monster (see learn.js).
         const advice = learn.fightAdvice(enemy.name)
-        const minHealth = (!s.hasWeapon() ? 20 : s.ironArmorWorn() >= 2 ? 8 : 12) - (advice === 'confident' ? 4 : 0)
+        // Experiment: how much health it wants before taking a fight (braver, normal or more careful).
+        const courage = learn.choose('fight courage', ['braver', 'normal', 'careful'])
+        const courageShift = { braver: -4, normal: 0, careful: 4 }[courage]
+        const minHealth = Math.min(20, (!s.hasWeapon() ? 20 : s.ironArmorWorn() >= 2 ? 8 : 12) - (advice === 'confident' ? 4 : 0) + courageShift)
         // Pillagers come in groups with crossbows: only with iron armour on.
         // Three or more monsters at once: only with (nearly) full iron armour on.
         const crowd = s.hostilesAround(10)
@@ -200,13 +204,20 @@ function createBrain (bot, s, house, village = null) {
         if (canFight) {
           console.log(`[bot] Fighting ${enemy.name} (${Math.round(dist)} blocks away, health ${Math.round(bot.health)})`)
           fightingNow = true
+          const startHealth = bot.health
           try { await s.fight(enemy) } finally { fightingNow = false }
+          // Score: won without getting badly hurt 1, won but hurt 0.5 (less for each heart lost), lost 0.
+          learn.reward('fight courage', courage, !enemy.isValid ? (bot.health > 8 ? 1 : 0.5) - Math.max(0, startHealth - bot.health) / 40 : 0)
           if (!enemy.isValid) { fightsWon++; console.log(`[bot] Beat the ${enemy.name} (${fightsWon} won so far)`); learn.recordFight(enemy.name, 'won') } else if (bot.health > 0 && bot.health <= 6) learn.recordFight(enemy.name, 'lost')
         } else {
           fled++
           learn.recordFight(enemy.name, 'fled')
           console.log(`[bot] Running from ${enemy.name} (health ${Math.round(bot.health)}, fled ${fled} times)`)
-          await s.flee(enemy, 24)
+          // Experiment: how far to run. Score 1 if it got away without being hurt, less for each heart lost.
+          const runFar = learn.choose('how far to run', [16, 24, 32])
+          const before = bot.health
+          await s.flee(enemy, runFar)
+          learn.reward('how far to run', runFar, bot.health <= 0 ? 0 : 1 - Math.max(0, before - bot.health) / 10)
         }
       }
     },
@@ -347,7 +358,7 @@ function createBrain (bot, s, house, village = null) {
       // Diamonds come first once it has an iron pickaxe: ones it sees close by, or ones it noticed before
       // (memory.json) within 160 blocks. It used to see them and walk on.
       name: 'mine diamonds',
-      needed: () => s.hasAny(IRON_OR_BETTER) && Date.now() > diamondPausedUntil && (!s.isNight() || s.isDark()) && !!diamondTarget(),
+      needed: () => s.hasAny(IRON_OR_BETTER) && s.pickaxeUsesLeft() > 3 && Date.now() > diamondPausedUntil && (!s.isNight() || s.isDark()) && !!diamondTarget(),
       run: async () => {
         const near = diamondNear()
         if (near) {
@@ -386,7 +397,10 @@ function createBrain (bot, s, house, village = null) {
       // one breaks (with none left it ended up punching stone by hand, very slowly). Worn-out tools aren't
       // used any more (see bestToolFor in bot.js), so they never break.
       name: 'replace my worn tools',
-      needed: () => s.count('cobblestone') >= 3 && (s.count('stick') >= 2 || s.count(s.isPlanks) >= 2 || s.count(s.isLog) >= 1) &&
+      // (Wood for the crafting table and sticks, or a table nearby: deep underground with neither it kept
+      // trying and failing; "gather wood" fetches some first then.)
+      needed: () => s.count('cobblestone') >= 3 && (s.count(s.isLog) >= 1 || s.count(s.isPlanks) >= 4 ||
+        (s.count('stick') >= 2 && !!bot.findBlock({ matching: (b) => b.name === 'crafting_table', maxDistance: 32 }))) &&
         ((s.hasAny(PICKAXES) && s.pickaxeUsesLeft() <= 20) || (s.hasAny(AXES) && s.toolUsesLeft('_axe') <= 15)),
       run: async () => {
         for (const [kind, list, left] of [['pickaxe', PICKAXES, 20], ['axe', AXES, 15]]) {
@@ -399,7 +413,12 @@ function createBrain (bot, s, house, village = null) {
     },
     {
       name: 'gather wood',
-      needed: () => s.count(s.isLog) < 4 && !s.hasAny(PICKAXES),
+      // No pickaxe, or a worn-out one and no wood to make a new one with. And on the surface, always keep
+      // a little wood (2 logs) for a new pickaxe: once its pickaxe wore out deep underground with no wood,
+      // and it took half an hour digging up by hand to reach a tree.
+      needed: () => s.count(s.isLog) < 4 && (!s.hasAny(PICKAXES) ||
+        (s.pickaxeUsesLeft() <= 20 && s.count(s.isLog) < 1 && s.count(s.isPlanks) < 4) ||
+        (s.count(s.isLog) < 2 && s.count(s.isPlanks) < 8 && !s.isNight() && s.openSky(bot.entity.position))),
       run: async () => {
         // Trees are up top: from deep underground, climb out first (the path-finder gives up on that).
         if (!s.openSky(bot.entity.position) && bot.entity.position.y < 62) await s.toSurface()

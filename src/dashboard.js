@@ -361,6 +361,17 @@ function summary (s) {
   if (s.players.length) add('👥 ' + s.players.join(', '))
   return chips.join('')
 }
+// Try and compare: each option of each experiment, how often it was tried and how well it scored.
+function experimentsHtml (ex) {
+  const names = Object.keys(ex)
+  if (!names.length) return ''
+  return '<h2 style="margin-top:12px">Experiments (try and compare)</h2>' + names.map((n) => {
+    const e = ex[n]
+    return '<div style="margin:6px 0 2px"><b>' + esc(n) + '</b> <span class="muted">' + (e.best ? '→ best so far: ' + esc(e.best) : '(still trying each)') + '</span></div>' +
+      e.options.map((o) => '<div class="row" style="font-size:12px"><span>' + (o.value === e.best ? '⭐ ' : '') + esc(o.value) + ' <span class="muted">(' + o.tries + ' tries)</span></span><span>' + (o.tries ? o.score + '%' : '–') + '</span></div>' +
+        '<div class="bar" style="height:6px;margin:1px 0 4px"><div style="width:' + (o.tries ? o.score : 0) + '%;background:' + (o.value === e.best ? 'var(--ok)' : '#5a6270') + '"></div></div>').join('')
+  }).join('')
+}
 function esc (s) { return s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])) }
 function render (s) {
   $('conn').className = 'dot' + (s.connected ? ' on' : '')
@@ -410,7 +421,8 @@ function render (s) {
   if (L) {
     const fights = Object.entries(L.fights || {}).map(([m, r]) => esc(m) + ' ' + r.won + '/' + r.lost + '/' + r.fled).join(', ')
     $('learned').innerHTML = (L.lessons.length ? L.lessons.map((t) => '<div>' + esc(t) + '</div>').join('') : '<div class="muted">nothing yet</div>') +
-      '<div class="muted">Fights (won/lost/ran): ' + (fights || 'none yet') + ' · deaths recorded: ' + L.deaths + '</div>'
+      '<div class="muted">Fights (won/lost/ran): ' + (fights || 'none yet') + ' · deaths recorded: ' + L.deaths + '</div>' +
+      experimentsHtml(L.experiments || {})
   }
   if (s.plan.length) {
     $('plan').innerHTML = s.plan.map((g) => '<div class="goal ' + (g.current ? 'cur' : g.todo ? '' : 'done') + '">' +

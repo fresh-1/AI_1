@@ -6,6 +6,9 @@
 //  - deaths: where and how it died. Two or more deaths close together make a danger zone it keeps away from.
 //  - jobs: how often each goal fails. One that keeps failing gets put aside for a while (longer each time)
 //    instead of being retried over and over.
+//  - experiments ("try and compare"): for a few choices (how brave to be in a fight, how far to run, how
+//    long a night tunnel to dig) it tries each option, scores how it went, and then mostly uses the one
+//    that scored best, still trying the others now and then in case things change.
 // Every change in behaviour is written down as a "lesson" (shown on the dashboard and with "learned" in chat).
 const fs = require('fs')
 const path = require('path')
@@ -20,9 +23,9 @@ function createLearning () {
   function load () {
     try {
       const d = JSON.parse(fs.readFileSync(SAVE_FILE, 'utf8'))
-      return { fights: d.fights || {}, deaths: d.deaths || [], goals: d.goals || {}, lessons: d.lessons || [] }
+      return { fights: d.fights || {}, deaths: d.deaths || [], goals: d.goals || {}, lessons: d.lessons || [], tuning: d.tuning || {} }
     } catch (err) {
-      return { fights: {}, deaths: [], goals: {}, lessons: [] }
+      return { fights: {}, deaths: [], goals: {}, lessons: [], tuning: {} }
     }
   }
   function save () {
@@ -108,6 +111,52 @@ function createLearning () {
   }
   const isPaused = (name) => (pausedUntil[name] || 0) > Date.now()
 
+  // ---------- experiments: try and compare ----------
+  const TRIES_EACH = 3 // every option gets this many tries before it starts picking the best
+  const EXPLORE = 0.2 // after that, still try a random other option 1 time in 5
+  const average = (r) => (r.n ? r.sum / r.n : 0)
+  function experiment (name, options) {
+    if (!data.tuning[name]) data.tuning[name] = {}
+    const t = data.tuning[name]
+    for (const o of options) if (!t[o]) t[o] = { n: 0, sum: 0 }
+    return t
+  }
+  // Which option to use this time. `options` are numbers or short words.
+  function choose (name, options) {
+    const t = experiment(name, options)
+    const keys = options.map(String)
+    const leastTried = keys.reduce((a, b) => (t[b].n < t[a].n ? b : a))
+    let pick
+    if (t[leastTried].n < TRIES_EACH) pick = leastTried
+    else if (Math.random() < EXPLORE) pick = keys[Math.floor(Math.random() * keys.length)]
+    else pick = keys.reduce((a, b) => (average(t[b]) > average(t[a]) ? b : a))
+    return options[keys.indexOf(pick)]
+  }
+  // How well it went with that option: 0 (badly) to 1 (very well).
+  function reward (name, option, score) {
+    const t = data.tuning[name]
+    if (!t || !t[option]) return
+    t[option].n++
+    t[option].sum += Math.max(0, Math.min(1, score))
+    save()
+    const keys = Object.keys(t)
+    if (keys.some((k) => t[k].n < 5)) return
+    const sorted = keys.slice().sort((a, b) => average(t[b]) - average(t[a]))
+    if (average(t[sorted[0]]) - average(t[sorted[1]]) >= 0.15) {
+      lesson(`Experiment "${name}": ${sorted[0]} works best for me (scored ${Math.round(average(t[sorted[0]]) * 100)}%)`)
+    }
+  }
+  function experiments () {
+    const out = {}
+    for (const [name, t] of Object.entries(data.tuning)) {
+      const keys = Object.keys(t)
+      const ready = keys.every((k) => t[k].n >= TRIES_EACH)
+      const best = keys.reduce((a, b) => (average(t[b]) > average(t[a]) ? b : a))
+      out[name] = { options: keys.map((k) => ({ value: k, tries: t[k].n, score: Math.round(average(t[k]) * 100) })), best: ready ? best : null }
+    }
+    return out
+  }
+
   return {
     recordFight,
     fightAdvice,
@@ -115,7 +164,10 @@ function createLearning () {
     deathZone,
     recordGoal,
     isPaused,
+    choose,
+    reward,
     summary: () => ({
+      experiments: experiments(),
       lessons: data.lessons.slice(-10).map((l) => l.text),
       fights: data.fights,
       deaths: data.deaths.length
