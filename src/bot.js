@@ -10,6 +10,8 @@ const { createHouseBuilder } = require('./house')
 const { startDashboard } = require('./dashboard')
 const { createVillage } = require('./village')
 const { createMemory } = require('./memory')
+// In a console window: easier-to-read coloured lines with icons (log files keep the plain lines).
+require('./pretty').installPrettyConsole()
 const config = { ...require('../config.json') }
 // Optional overrides for testing, e.g. BOT_PORT=25566 npm start
 if (process.env.BOT_PORT) config.port = Number(process.env.BOT_PORT)
@@ -316,6 +318,7 @@ const COLLECT_TIMEOUT_MS = 90000
 // the fastest one that makes the block drop; when a tool isn't faster than a bare hand, no tool at all
 // (so pickaxes and swords don't wear out on dirt); and of equally good tools, the cheaper one.
 const TOOL_TIER = ['wooden', 'golden', 'stone', 'copper', 'iron', 'diamond', 'netherite']
+const TOOL_SPARE_USES = 3 // a tool with this few uses left is put away, not used until it breaks
 const wears = (item) => !!item && !!(item.maxDurability || bot.registry.itemsByName[item.name]?.maxDurability)
 function bestToolFor (block) {
   const time = (item) => block.digTime(item ? item.type : null, false, false, false, [], bot.entity.effects)
@@ -323,18 +326,16 @@ function bestToolFor (block) {
   const handTime = time(null)
   let best = null // null = bare hand (or anything that isn't a tool)
   let bestTime = canHarvest(null) ? handTime : Infinity
-  let worn = null // a tool that's about to break: only if nothing else can harvest the block
   for (const item of bot.inventory.items()) {
     if (!wears(item) || !canHarvest(item)) continue
     if (item.name.endsWith('_sword') && block.name !== 'cobweb') continue // swords lose 2 durability per block: keep them for fighting
     const left = (item.maxDurability || bot.registry.itemsByName[item.name].maxDurability) - (item.durabilityUsed || 0)
-    if (left <= 2) { worn = worn || item; continue } // about to break: keep it for crafting a new one if it can
+    // About to break: never use it (Faze: tools mustn't break). The brain makes a new one first.
+    if (left <= TOOL_SPARE_USES) continue
     const t = time(item)
     const tier = (i) => TOOL_TIER.indexOf(i.name.split('_')[0])
     if (t < bestTime || (t === bestTime && best && tier(item) < tier(best))) { best = item; bestTime = t }
   }
-  // e.g. iron ore with only a nearly broken stone pickaxe: punching it would drop nothing, so use the pickaxe.
-  if (!best && bestTime === Infinity && worn) return worn
   return best
 }
 // Hold `best` (or, for a bare hand, something that doesn't wear out).

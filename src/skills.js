@@ -215,6 +215,7 @@ function createSkills (bot) {
     if (!bot.entity || bot.health <= 0) return
     const p = bot.entity.position.floored()
     if (trail.length && trail[trail.length - 1].distanceTo(p) < 3) return
+    p.sky = openSky(p)
     trail.push(p)
     if (trail.length > 600) trail.shift()
   }, 2000)
@@ -263,6 +264,94 @@ function createSkills (bot) {
       throw err
     }
     return k === n - 1
+  }
+
+  // Nothing but air (or leaves, glass...) between here and the sky: it's on the surface.
+  function openSky (p) {
+    const top = bot.game.height + (bot.game.minY || 0)
+    for (let y = Math.floor(p.y) + 1; y < top; y++) {
+      const b = bot.blockAt(new Vec3(p.x, y, p.z))
+      if (!b) return true // past the loaded part
+      if (b.boundingBox === 'block' && !/leaves|glass/.test(b.name)) return false
+    }
+    return true
+  }
+
+  // Underground (e.g. morning after a night of tunnelling) with something to do up top, like chopping a
+  // tree: get back up. The path-finder gives up on a long climb ("took too long", seen all morning with no
+  // pickaxe at y 49), so go back the way it came, along its own trail, to the last place it saw the sky.
+  // No such place on the trail: dig a staircase up.
+  async function toSurface () {
+    if (openSky(bot.entity.position)) return true
+    let i = trail.length - 1
+    while (i >= 0 && !trail[i].sky) i--
+    if (i >= 0 && trail.length - i < 300) {
+      const t = trail.slice(i).reverse()
+      t.at = -1
+      console.log(`[bot] Going back up the way I came (to ${t[t.length - 1]}, ${t.length} trail points)`)
+      let fails = 0
+      for (let step = 0; step < 40 && fails < 3; step++) {
+        try {
+          if (await followTrail(t)) break
+        } catch (err) { fails++ }
+        if (openSky(bot.entity.position)) return true
+      }
+      if (openSky(bot.entity.position)) return true
+    }
+    return digUpToSky()
+  }
+
+  // Dig a staircase up (one forward, one up, each step) until it sees the sky. (Putting blocks under itself
+  // and jumping didn't work: the server refused the block every time, as the bot was still in the way.)
+  async function digUpToSky (maxSteps = 64) {
+    console.log('[bot] Digging a staircase up to the surface')
+    bot.pathfinder.setGoal(null)
+    const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]]
+    let d = Math.floor(Math.random() * 4)
+    let blocked = 0
+    const bad = (b) => b && /water|lava|sand|gravel/.test(b.name)
+    for (let n = 0; n < maxSteps && blocked < 4; n++) {
+      if (openSky(bot.entity.position)) return true
+      const f = bot.entity.position.floored()
+      const [dx, dz] = dirs[d]
+      const step = f.offset(dx, 0, dz)
+      const cells = [f.offset(0, 2, 0), step.offset(0, 1, 0), step.offset(0, 2, 0)]
+      const look = cells.concat([step.offset(0, 3, 0), step.offset(dx, 1, dz), step.offset(dx, 2, dz)])
+      if (look.some((p) => bad(bot.blockAt(p))) || cells.some((p) => { const b = bot.blockAt(p); return !b || (b.boundingBox === 'block' && !b.diggable) })) {
+        d = (d + 1) % 4 // water, lava, sand or bedrock that way: try another side
+        blocked++
+        continue
+      }
+      // A floor to step onto.
+      let floor = bot.blockAt(step)
+      if (!floor || floor.boundingBox !== 'block') {
+        const item = bot.inventory.items().find((it) => SHELTER_BLOCKS.includes(it.name))
+        const under = bot.blockAt(step.offset(0, -1, 0))
+        if (!item || !under || under.boundingBox !== 'block') { d = (d + 1) % 4; blocked++; continue }
+        try {
+          await bot.equip(item, 'hand')
+          await bot.placeBlock(under, new Vec3(0, 1, 0))
+        } catch (err) { d = (d + 1) % 4; blocked++; continue }
+        floor = bot.blockAt(step)
+      }
+      for (const p of cells) {
+        const b = bot.blockAt(p)
+        if (b && b.boundingBox === 'block') await bot.dig(b, true)
+      }
+      const t0 = Date.now()
+      try {
+        while (Date.now() - t0 < 3000 && !(bot.entity.position.y >= f.y + 0.9 && bot.entity.position.floored().x === step.x && bot.entity.position.floored().z === step.z)) {
+          await bot.lookAt(step.offset(0.5, 1.6, 0.5), true)
+          bot.setControlState('forward', true)
+          bot.setControlState('jump', true)
+          await sleep(50)
+        }
+      } finally {
+        bot.clearControlStates()
+      }
+      blocked = bot.entity.position.y >= f.y + 0.9 ? 0 : blocked + 1
+    }
+    return openSky(bot.entity.position)
   }
 
   // ---------- mining ore ----------
@@ -679,9 +768,12 @@ function createSkills (bot) {
     lily_of_the_valley: 0, red_tulip: 0, orange_tulip: 0, white_tulip: 0, pink_tulip: 0, blue_orchid: 0,
     moss_carpet: 0, glow_lichen: 0, cobweb: 0, mud: 0, clay_ball: 0, sweet_berries: 16, glow_berries: 16
   }
+  let lastToss = 0
   async function tidyInventory (force = false) {
     // Junk it keeps none of goes straight away; the rest only when the bag is nearly full.
-    const pureJunk = bot.inventory.items().some((i) => JUNK[i.name] === 0)
+    // (Not again soon after the last time: in a narrow tunnel it walks over what it threw and picks it all
+    // back up; seen throwing the same stone away every few seconds.)
+    const pureJunk = Date.now() - lastToss > 120000 && bot.inventory.items().some((i) => JUNK[i.name] === 0)
     if (!force && !pureJunk && bot.inventory.emptySlotCount() > 3) return false
     if (!force && nearestHostile(16)) return false // not now: throwing things away takes a few seconds
     let tossed = false
@@ -696,6 +788,7 @@ function createSkills (bot) {
         tossed = true
       }
     }
+    if (tossed) lastToss = Date.now()
     if (tossed) console.log(`[bot] Threw away junk to free inventory space (${bot.inventory.emptySlotCount()} free slots)`)
     return tossed
   }
@@ -1182,7 +1275,8 @@ function createSkills (bot) {
     'netherite_sword', 'diamond_sword', 'iron_sword', 'stone_sword', 'wooden_axe', 'wooden_sword']
   const bestWeapon = () => {
     for (const name of WEAPONS) {
-      const weapon = bot.inventory.items().find((i) => i.name === name)
+      // Not one that's about to break (it's kept until a new one is made).
+      const weapon = bot.inventory.items().find((i) => i.name === name && usesLeft(i) > 3)
       if (weapon) return weapon
     }
     return null
@@ -1578,8 +1672,24 @@ function createSkills (bot) {
   // monsters can't get in (torches keep any from spawning inside). Up to 64 steps a night.
   const ORE_RE = /_ore$|^ancient_debris$/
   const isAirName = (n) => n === 'air' || n === 'cave_air' || n === 'void_air'
+  // Uses left in its best pickaxe (0 with none); toolUsesLeft('_axe') for axes and so on.
+  const usesLeft = (i) => (i.maxDurability || bot.registry.itemsByName[i.name]?.maxDurability || 0) - (i.durabilityUsed || 0)
+  const pickaxeUsesLeft = () => toolUsesLeft('_pickaxe')
+  function toolUsesLeft (suffix) {
+    let best = 0
+    for (const i of bot.inventory.items()) {
+      if (!i.name.endsWith(suffix)) continue
+      const max = i.maxDurability || bot.registry.itemsByName[i.name].maxDurability
+      best = Math.max(best, max - (i.durabilityUsed || 0))
+    }
+    return best
+  }
+  // A night tunnel wears the pickaxe out: stop while it still has enough uses left to dig its way back out
+  // (it broke both its pickaxes one night and woke up at y 49 punching stone by hand).
+  const TUNNEL_SPARE_USES = 15
+
   async function nightTunnel () {
-    if (!bot.inventory.items().some((i) => i.name.endsWith('_pickaxe'))) return
+    if (pickaxeUsesLeft() <= TUNNEL_SPARE_USES) return
     const key = (p) => `${p.x},${p.y},${p.z}`
     const start = bot.entity.position.floored()
     const open = new Set() // the shelter and the tunnel so far: their air is fine
@@ -1612,7 +1722,7 @@ function createSkills (bot) {
     let digErrors = 0
     console.log('[bot] Mining a tunnel from my shelter while it is night')
     while (shelterOk() && steps < 64 && blocked < 4 && bot.inventory.emptySlotCount() >= 2) {
-      if (!bot.inventory.items().some((i) => i.name.endsWith('_pickaxe'))) break
+      if (pickaxeUsesLeft() <= TUNNEL_SPARE_USES) { console.log('[bot] My pickaxe is nearly worn out, stopping the tunnel'); break }
       const enemy = nearestHostile(4)
       if (enemy) { await fight(enemy, 15000).catch(() => {}); continue }
       const feet = bot.entity.position.floored()
@@ -1996,6 +2106,10 @@ function createSkills (bot) {
     walkToward,
     takeTrail,
     followTrail,
+    openSky,
+    toSurface,
+    pickaxeUsesLeft,
+    toolUsesLeft,
     mineIron,
     mineCoal,
     armorToWear,

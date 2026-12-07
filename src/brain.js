@@ -7,6 +7,7 @@ const { createLearning } = require('./learn')
 
 const PICKAXES = ['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
 const BETTER_THAN_WOOD = PICKAXES.slice(1)
+const AXES = ['wooden_axe', 'stone_axe', 'copper_axe', 'iron_axe', 'golden_axe', 'diamond_axe', 'netherite_axe']
 const isStone = (name) => name === 'stone' || name === 'cobblestone'
 const isSand = (name) => name === 'sand' || name === 'red_sand'
 const TORCHES_WANTED = 6 // 4 inside, 2 by the door
@@ -381,9 +382,29 @@ function createBrain (bot, s, house, village = null) {
       }
     },
     {
+      // Its pickaxe (or axe) is nearly worn out and it has the stone for a new one: make it before the old
+      // one breaks (with none left it ended up punching stone by hand, very slowly). Worn-out tools aren't
+      // used any more (see bestToolFor in bot.js), so they never break.
+      name: 'replace my worn tools',
+      needed: () => s.count('cobblestone') >= 3 && (s.count('stick') >= 2 || s.count(s.isPlanks) >= 2 || s.count(s.isLog) >= 1) &&
+        ((s.hasAny(PICKAXES) && s.pickaxeUsesLeft() <= 20) || (s.hasAny(AXES) && s.toolUsesLeft('_axe') <= 15)),
+      run: async () => {
+        for (const [kind, list, left] of [['pickaxe', PICKAXES, 20], ['axe', AXES, 15]]) {
+          if (!s.hasAny(list) || s.toolUsesLeft(`_${kind}`) > left) continue
+          await s.ensureSticks(2)
+          await s.craft(`stone_${kind}`)
+          s.say(`Made a new stone ${kind} before my old one broke.`)
+        }
+      }
+    },
+    {
       name: 'gather wood',
       needed: () => s.count(s.isLog) < 4 && !s.hasAny(PICKAXES),
-      run: () => gather(s.isLog, 'logs')
+      run: async () => {
+        // Trees are up top: from deep underground, climb out first (the path-finder gives up on that).
+        if (!s.openSky(bot.entity.position) && bot.entity.position.y < 62) await s.toSurface()
+        await gather(s.isLog, 'logs')
+      }
     },
     {
       name: 'make a wooden pickaxe',

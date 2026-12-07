@@ -2,6 +2,7 @@
 // Plain Node http + Server-Sent Events, no extra packages. Only reachable from this PC (127.0.0.1).
 const http = require('http')
 const Vec3 = require('vec3')
+const { describe, IMPORTANT } = require('./pretty')
 
 const LOG_LINES = 300
 const MAP_RADIUS = 32
@@ -9,12 +10,19 @@ const MAP_RADIUS = 32
 function startDashboard (bot, { port = 3000, brain, house, village = null, memory = null, skills = null, runCommand, viewerPort = null }) {
   // ---------- live log: keep the bot's own console lines ----------
   const log = []
+  let logVersion = 0
   const origLog = console.log
   console.log = (...args) => {
     origLog(...args)
     const line = args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')
-    if (/^\[(bot|brain|house|village|memory)\]/.test(line)) {
-      log.push(`${new Date().toTimeString().slice(0, 8)} ${line}`)
+    if (/^\[(bot|brain|house|village|memory|learn)\]/.test(line)) {
+      // With an icon and a kind (for colour), and the same line again just counted (x3).
+      const d = describe(line)
+      const prev = log[log.length - 1]
+      const t = new Date().toTimeString().slice(0, 5)
+      if (prev && prev.text === d.text) { prev.n++; prev.t = t; logVersion++; return }
+      log.push({ t, n: 1, important: IMPORTANT.has(d.kind), ...d })
+      logVersion++
       if (log.length > LOG_LINES) log.shift()
     }
   }
@@ -114,6 +122,7 @@ function startDashboard (bot, { port = 3000, brain, house, village = null, memor
       goal: brain ? brain.status() : '?',
       running: brain ? brain.isRunning() : false,
       pos: { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) },
+      underground: skills && skills.openSky ? !skills.openSky(p) : p.y < 55,
       dimension: bot.game ? bot.game.dimension : '?',
       timeOfDay: tod,
       day: bot.time ? bot.time.day : 0,
@@ -165,7 +174,7 @@ function startDashboard (bot, { port = 3000, brain, house, village = null, memor
   setInterval(() => {
     if (clients.size === 0) return
     const msg = { state: state() }
-    if (log.length !== lastLog || log.length === LOG_LINES) { msg.log = log.slice(-100); lastLog = log.length }
+    if (logVersion !== lastLog) { msg.log = log.slice(-150); lastLog = logVersion }
     if (map && map !== mapSent) { msg.map = map; mapSent = map }
     const data = `data: ${JSON.stringify(msg)}\n\n`
     for (const res of clients) res.write(data)
@@ -208,6 +217,21 @@ const PAGE = `<!DOCTYPE html>
   .slot { background: #262a31; border: 1px solid #333842; border-radius: 4px; padding: 4px 6px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .slot b { float: right; }
   .slot.held { border-color: var(--food); }
+  #now { display: flex; gap: 12px; align-items: center; }
+  #nowicon { font-size: 34px; }
+  #nowgoal { font-size: 20px; font-weight: 700; }
+  #nowsum { color: var(--dim); margin-top: 2px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chip { background: #262a31; border: 1px solid #333842; border-radius: 999px; padding: 2px 10px; font-size: 13px; }
+  .chip.bad { border-color: var(--red); color: #ff9a9d; }
+  .chip.good { border-color: #2f6b3a; }
+  #recent div { padding: 3px 0; border-bottom: 1px solid #262a31; font-size: 13px; }
+  #recent div:last-child { border-bottom: 0; }
+  .k-goal { color: #ffd166; font-weight: 600; } .k-danger { color: #ff6b6b; font-weight: 600; } .k-fail { color: #ff9a6b; }
+  .k-learn { color: #c9a0ff; } .k-ok { color: #7ee08a; } .k-fight { color: #ffb0b0; } .k-info { color: #d7d7d7; }
+  .rep { color: var(--dim); font-size: 11px; }
+  .tm { color: #6b717c; }
+  #logfilter { float: right; font-size: 12px; padding: 2px 8px; }
   #log { height: 340px; overflow-y: auto; font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; background: #111317; border-radius: 6px; padding: 6px; }
   .l-brain { color: #8fb8ff; } .l-house { color: #c9a0ff; } .l-village, .l-memory { color: #9be39b; } .l-bot { color: #d7d7d7; }
   canvas { width: 100%; max-width: 420px; display: block; margin: 0 auto; image-rendering: pixelated; border-radius: 6px; background: #111; }
@@ -231,16 +255,19 @@ const PAGE = `<!DOCTYPE html>
 <main>
   <div style="display:grid; gap:12px; align-content:start">
     <section>
+      <h2>Right now</h2>
+      <div id="now"><span id="nowicon">🤖</span><div><div id="nowgoal"></div><div id="nowsum"></div></div></div>
+      <div class="chips" id="chips"></div>
+      <h2 style="margin-top:12px">Latest important things</h2>
+      <div id="recent"><span class="muted">nothing yet</span></div>
+    </section>
+    <section>
       <h2>Status</h2>
       <div class="row"><span>Health</span><span id="hp"></span></div><div class="bar"><div id="hpb" style="background:var(--red)"></div></div>
       <div class="row"><span>Food</span><span id="food"></span></div><div class="bar"><div id="foodb" style="background:var(--food)"></div></div>
       <div class="row"><span>Air</span><span id="air"></span></div><div class="bar"><div id="airb" style="background:var(--air)"></div></div>
       <div class="kv">
-        <span>Position</span><span id="pos"></span>
         <span>Dimension</span><span id="dim"></span>
-        <span>Time</span><span id="time"></span>
-        <span>Holding</span><span id="held"></span>
-        <span>Players</span><span id="players"></span>
       </div>
     </section>
     <section>
@@ -281,7 +308,7 @@ const PAGE = `<!DOCTYPE html>
       <iframe id="vframe" title="3D view"></iframe>
     </section>
     <section>
-      <h2>Live log</h2>
+      <h2>Live log <button id="logfilter" onclick="toggleLog()">Show only important</button></h2>
       <div id="log"></div>
     </section>
   </div>
@@ -299,6 +326,37 @@ function clock (t) {
 function cmd (c) {
   fetch('/command/' + c, { method: 'POST' }).then(r => r.json()).then(r => { $('msg').textContent = r.result; setTimeout(() => $('msg').textContent = '', 4000) })
 }
+let onlyImportant = false
+let logData = []
+function toggleLog () {
+  onlyImportant = !onlyImportant
+  $('logfilter').textContent = onlyImportant ? 'Show everything' : 'Show only important'
+  drawLog(true)
+}
+function logLine (l) {
+  return '<div class="k-' + l.kind + '"><span class="tm">' + l.t + '</span> ' + l.icon + ' ' + esc(l.text) +
+    (l.n > 1 ? ' <span class="rep">×' + l.n + '</span>' : '') + '</div>'
+}
+function drawLog (force) {
+  const el = $('log'), atBottom = force || el.scrollTop + el.clientHeight >= el.scrollHeight - 20
+  el.innerHTML = logData.filter(l => !onlyImportant || l.important).map(logLine).join('')
+  if (atBottom) el.scrollTop = el.scrollHeight
+  const imp = logData.filter(l => l.important).slice(-6).reverse()
+  if (imp.length) $('recent').innerHTML = imp.map(logLine).join('')
+}
+// A plain-words summary of how it's doing, for the "Right now" box.
+function summary (s) {
+  const chips = []
+  const add = (text, cls) => chips.push('<span class="chip ' + (cls || '') + '">' + text + '</span>')
+  add(s.health >= 16 ? '❤️ healthy' : s.health >= 8 ? '❤️ hurt (' + Math.round(s.health) + '/20)' : '❤️ badly hurt (' + Math.round(s.health) + '/20)', s.health < 8 ? 'bad' : s.health >= 16 ? 'good' : '')
+  add(s.food >= 14 ? '🍖 fed' : s.food >= 6 ? '🍖 getting hungry' : '🍖 starving', s.food < 6 ? 'bad' : s.food >= 14 ? 'good' : '')
+  if (s.air < 20) add('🫧 air ' + s.air + '/20', s.air < 8 ? 'bad' : '')
+  add(s.isNight ? '🌙 night' : '☀️ day')
+  add(s.underground ? '⛰️ underground (y ' + s.pos.y + ')' : '🌳 outside (y ' + s.pos.y + ')')
+  add('✋ ' + (s.held ? s.held.replace(/_/g, ' ') : 'empty hand'))
+  if (s.players.length) add('👥 ' + s.players.join(', '))
+  return chips.join('')
+}
 function esc (s) { return s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])) }
 function render (s) {
   $('conn').className = 'dot' + (s.connected ? ' on' : '')
@@ -306,14 +364,14 @@ function render (s) {
   lastState = s
   $('title').textContent = s.name
   $('goal').textContent = (s.running ? '' : '⏸ ') + s.goal
+  $('nowgoal').textContent = s.running ? s.goal : 'Paused (press Play)'
+  $('nowicon').textContent = s.running ? (s.health < 8 ? '😰' : s.isNight ? '🌙' : '🤖') : '⏸'
+  $('nowsum').textContent = 'Day ' + s.day + ', ' + clock(s.timeOfDay) + ' · at ' + s.pos.x + ', ' + s.pos.y + ', ' + s.pos.z
+  $('chips').innerHTML = summary(s)
   $('hp').textContent = Math.round(s.health) + ' / 20'; bar('hpb', s.health, 20)
   $('food').textContent = s.food + ' / 20'; bar('foodb', s.food, 20)
   $('air').textContent = s.air + ' / 20'; bar('airb', s.air, 20)
-  $('pos').textContent = s.pos.x + ', ' + s.pos.y + ', ' + s.pos.z
   $('dim').textContent = String(s.dimension).replace('minecraft:', '')
-  $('time').textContent = 'day ' + s.day + ', ' + clock(s.timeOfDay) + (s.isNight ? ' 🌙 night' : ' ☀️ day')
-  $('held').textContent = s.held || 'nothing'
-  $('players').textContent = s.players.length ? s.players.join(', ') : 'none'
   $('inv').innerHTML = s.inventory.length ? s.inventory.sort((a, b) => a.slot - b.slot).map(i =>
     '<div class="slot' + (i.name === s.held ? ' held' : '') + '" title="' + i.name + '">' + i.name.replace(/_/g, ' ') + ' <b>' + i.count + '</b></div>').join('') : '<span class="muted">empty</span>'
   const h = s.house
@@ -379,11 +437,7 @@ es.onmessage = (e) => {
   const m = JSON.parse(e.data)
   if (m.map) mapData = m.map
   if (m.state) render(m.state)
-  if (m.log) {
-    const el = $('log'), atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 20
-    el.innerHTML = m.log.map(l => { const k = (l.match(/\\[(bot|brain|house|village|memory)\\]/) || [, 'bot'])[1]; return '<div class="l-' + k + '">' + esc(l) + '</div>' }).join('')
-    if (atBottom) el.scrollTop = el.scrollHeight
-  }
+  if (m.log) { logData = m.log; drawLog(false) }
 }
 es.onerror = () => { $('conn').className = 'dot'; $('goal').textContent = 'dashboard not reachable (is the bot running?)' }
 </script>
