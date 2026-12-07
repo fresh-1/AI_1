@@ -104,10 +104,18 @@ function createSkills (bot) {
 
   // far: searching for something far away (a village): 32-block trips keeping roughly the same
   // direction, so it covers new ground.
+  let searchFrom = null
   async function explore (far = false) {
     if (far && bot.health > 8) {
-      heading += (Math.random() - 0.5) * (Math.PI / 6)
       const p = bot.entity.position.clone()
+      // Keep heading away from where the search started (it used to drift round in a big circle and
+      // search the same ground again).
+      if (!searchFrom) searchFrom = p.clone()
+      if (Math.hypot(p.x - searchFrom.x, p.z - searchFrom.z) > 48) {
+        heading = Math.atan2(p.z - searchFrom.z, p.x - searchFrom.x) + (Math.random() - 0.5) * (Math.PI / 4)
+      } else {
+        heading += (Math.random() - 0.5) * (Math.PI / 6)
+      }
       for (let tries = 0; tries < 4 && waterAlong(p, heading, 32) > 0.5; tries++) turnAround()
       let target = p.offset(Math.cos(heading) * 32, 0, Math.sin(heading) * 32)
       for (let tries = 0; tries < 6 && dangerNear(target); tries++) {
@@ -725,24 +733,72 @@ function createSkills (bot) {
       }
       await sleep(100)
     }
-    // Head for the nearest dry spot: solid ground with two air blocks above it.
-    const land = bot.findBlock({
-      maxDistance: 24,
-      count: 1,
+    bot.setControlState('jump', false)
+    await swimToLand()
+  }
+
+  // Dry ground nearby: a solid block with two air blocks above it. With `awayFromWater`, also no water
+  // within 2 blocks around it (somewhere to dig a shelter).
+  function findLand (maxDistance = 24, awayFromWater = false) {
+    return bot.findBlock({
+      maxDistance,
       matching: (b) => b.boundingBox === 'block' && !b.name.includes('water') && !b.name.includes('lava') && !b.name.includes('leaves'),
       useExtraInfo: (b) => {
         const a1 = bot.blockAt(b.position.offset(0, 1, 0))
         const a2 = bot.blockAt(b.position.offset(0, 2, 0))
-        return a1 && a2 && a1.name === 'air' && a2.name === 'air'
+        if (!a1 || !a2 || a1.name !== 'air' || a2.name !== 'air') return false
+        if (!awayFromWater) return true
+        for (let dy = -3; dy <= 1; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            for (let dz = -2; dz <= 2; dz++) {
+              const n = bot.blockAt(b.position.offset(dx, dy, dz))?.name || ''
+              if (n.includes('water') || n.includes('lava')) return false
+            }
+          }
+        }
+        return true
       }
     })
-    if (land) {
-      console.log(`[bot] Swimming to land at ${land.position.offset(0, 1, 0)}`)
-      try {
-        await bot.pathfinder.goto(new goals.GoalBlock(land.position.x, land.position.y + 1, land.position.z))
-      } catch (err) { /* the brain checks again */ }
+  }
+
+  // Get out of the water onto dry land. The path-finder often can't plan a way from a bot floating in a
+  // river (it stood still in one all night, "Only got 0.0 blocks"), so if that doesn't work it swims there
+  // itself: face the land, swim forward and keep jumping.
+  async function swimToLand () {
+    const land = findLand(32)
+    if (!land) return false
+    const spot = land.position.offset(0, 1, 0)
+    console.log(`[bot] Swimming to land at ${spot}`)
+    const start = bot.entity.position.clone()
+    try {
+      await bot.pathfinder.goto(new goals.GoalBlock(spot.x, spot.y, spot.z), 20000)
+    } catch (err) { /* swim by hand below */ }
+    if (!bot.entity.isInWater) return true
+    if (bot.entity.position.distanceTo(start) < 2) console.log('[bot] No path out of the water, swimming by hand')
+    bot.pathfinder.setGoal(null)
+    const t0 = Date.now()
+    try {
+      while (Date.now() - t0 < 15000 && bot.entity.position.distanceTo(spot.offset(0.5, 0, 0.5)) > 1.2) {
+        await bot.lookAt(spot.offset(0.5, 1.6, 0.5), true)
+        bot.setControlState('forward', true)
+        bot.setControlState('jump', true)
+        bot.setControlState('sprint', true)
+        if (!bot.entity.isInWater && bot.entity.onGround) break
+        await sleep(150)
+      }
+    } finally {
+      bot.clearControlStates()
     }
-    bot.setControlState('jump', false)
+    return !bot.entity.isInWater
+  }
+
+  // Before digging a night shelter: get to dry ground well away from water (it tried 30 times in a river).
+  async function goToDryGround () {
+    if (bot.entity.isInWater) await swimToLand()
+    const spot = findLand(24, true)
+    if (!spot) throw new Error('no dry ground near here')
+    console.log(`[bot] Going to dry ground at ${spot.position.offset(0, 1, 0)} for my shelter`)
+    await bot.pathfinder.goto(new goals.GoalBlock(spot.position.x, spot.position.y + 1, spot.position.z), 20000)
   }
 
   // Best weapon first: swords, then axes. With neither, fight with an empty hand (never with a block).
@@ -1150,6 +1206,8 @@ function createSkills (bot) {
     isSheltered: () => sheltered,
     needsAir,
     getAir,
+    swimToLand,
+    goToDryGround,
     setReserved,
     setVillage,
     setDangerCheck,

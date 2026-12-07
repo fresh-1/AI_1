@@ -117,7 +117,7 @@ function createBrain (bot, s, house, village = null) {
       needed: () => stuck,
       run: async () => {
         stuck = false
-        const ok = await s.moveAway(5)
+        const ok = bot.entity.isInWater ? await s.swimToLand() : await s.moveAway(5)
         console.log(ok ? "[bot] I'm free." : '[bot] Still stuck, trying something else')
       }
     },
@@ -241,7 +241,17 @@ function createBrain (bot, s, house, village = null) {
         if (dist > 64) return true // too far to walk home in the dark
         return dist > 24 && !house.canShelter()
       },
-      run: () => s.nightShelter()
+      run: async () => {
+        // Not in water or by a river: walk to dry ground first.
+        if (bot.entity.isInWater) await s.goToDryGround()
+        try {
+          await s.nightShelter()
+        } catch (err) {
+          if (!/water|lava/.test(err.message)) throw err
+          await s.goToDryGround()
+          await s.nightShelter()
+        }
+      }
     },
     {
       name: 'go home for the night',
@@ -492,7 +502,10 @@ function createBrain (bot, s, house, village = null) {
   setInterval(() => {
     if (!running || !bot.entity) return
     const dig = bot.targetDigBlock ? bot.targetDigBlock.position.toString() : null
-    if (!bot.pathfinder.goal || s.isSheltered() || current === 'get unstuck' || bot.pvp.target) { // (fighting stays put on purpose)
+    // Floating in water without getting anywhere counts too, goal or not (it floated in a river all night,
+    // every walk failing straight away so the path-finder never had a goal).
+    const adrift = bot.entity.isInWater && current !== 'get air'
+    if ((!bot.pathfinder.goal && !adrift) || s.isSheltered() || current === 'get unstuck' || bot.pvp.target) { // (fighting stays put on purpose)
       watch.pos = null
       return
     }
