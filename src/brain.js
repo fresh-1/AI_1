@@ -2,7 +2,7 @@
 // It walks down the list of goals from top to bottom and works on the first one
 // that isn't done yet. Safety and hunger are at the top, so they always win.
 const { sleep } = require('./skills')
-const { GoalNear, GoalNearXZ, GoalInvert, GoalFollow } = require('mineflayer-pathfinder').goals
+const { GoalNear, GoalNearXZ } = require('mineflayer-pathfinder').goals
 
 const PICKAXES = ['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
 const BETTER_THAN_WOOD = PICKAXES.slice(1)
@@ -603,7 +603,16 @@ function createBrain (bot, s, house, village = null) {
         interrupted = true
         if (bot.collectBlock.cancelTask) bot.collectBlock.cancelTask().catch(() => {})
         bot.stopDigging()
-        bot.pathfinder.setGoal(new GoalInvert(new GoalFollow(enemy, 12)), true)
+        // Sprint straight away from it by itself (planning a path first took too long).
+        bot.pathfinder.setGoal(null)
+        const me = bot.entity.position
+        const away = me.minus(enemy.position)
+        away.y = 0
+        const dir = away.norm() > 0 ? away.normalize() : away.set(1, 0, 0)
+        bot.lookAt(me.offset(dir.x * 5, 1.6, dir.z * 5), true).catch(() => {})
+        bot.setControlState('forward', true)
+        bot.setControlState('sprint', true)
+        bot.setControlState('jump', true)
         return
       }
     }
@@ -631,6 +640,7 @@ function createBrain (bot, s, house, village = null) {
       }
       if (goal.name !== current) console.log(`[brain] New goal: ${goal.name}`)
       current = goal.name
+      if (goal.name !== 'stay safe') bot.clearControlStates() // (the creeper alarm above may have left it sprinting)
       interrupted = false
       try {
         await goal.run()

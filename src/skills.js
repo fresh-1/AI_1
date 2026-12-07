@@ -591,6 +591,7 @@ function createSkills (bot) {
     // Junk it keeps none of goes straight away; the rest only when the bag is nearly full.
     const pureJunk = bot.inventory.items().some((i) => JUNK[i.name] === 0)
     if (!force && !pureJunk && bot.inventory.emptySlotCount() > 3) return false
+    if (!force && nearestHostile(16)) return false // not now: throwing things away takes a few seconds
     let tossed = false
     for (const [name, keep] of Object.entries(JUNK)) {
       if (name === 'sand') continue // needed for glass
@@ -1092,31 +1093,95 @@ function createSkills (bot) {
     }
   }
 
-  // Run until the monster is `distance` blocks away, any direction that works (not a fixed spot, which may
-  // have no path, e.g. in a cave). Adapted from Mindcraft's avoidEnemies (MIT licence): an inverted follow
-  // goal, re-checked every 0.5 s, hitting back if it still gets within 3 blocks.
+  // Run until the monster is `distance` blocks away, hitting back if it still gets within 3 blocks
+  // (that part adapted from Mindcraft's avoidEnemies, MIT licence). It runs to a spot 16 blocks away from
+  // the monster, re-aimed every 1.5 s as it moves. It used to ask the path-finder to "get away from it"
+  // (an inverted follow goal), which can take a while to plan: the bot stood still meanwhile and a creeper
+  // blew it up. Now it sprints straight away by itself
+  // first, and whenever it stops moving for half a second it sprints and jumps away by itself again
+  // (turning a bit each time, in case something is in the way). A creeper that catches up anyway gets a
+  // sprinting hit (knocks it back so it explodes further away), or the shield if it has one.
   async function flee (from, distance = 24) {
     const start = Date.now()
-    bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(from, distance + 1)), true) // the path-finder sprints
+    let turn = 0
+    const away = () => {
+      const me = bot.entity.position
+      let dx = me.x - from.position.x
+      let dz = me.z - from.position.z
+      const len = Math.hypot(dx, dz) || 1
+      dx /= len; dz /= len
+      const c = Math.cos(turn)
+      const sn = Math.sin(turn)
+      return { x: dx * c - dz * sn, z: dx * sn + dz * c }
+    }
+    async function sprintAway (ms) {
+      bot.pathfinder.setGoal(null)
+      const me = bot.entity.position
+      const dir = away()
+      await bot.lookAt(me.offset(dir.x * 5, 1.6, dir.z * 5), true).catch(() => {})
+      bot.setControlState('forward', true)
+      bot.setControlState('sprint', true)
+      bot.setControlState('jump', true)
+      await sleep(ms)
+      bot.clearControlStates()
+    }
+    const planRun = () => {
+      const me = bot.entity.position
+      const dir = away()
+      bot.pathfinder.setGoal(new goals.GoalNearXZ(me.x + dir.x * 16, me.z + dir.z * 16, 3), true)
+    }
     try {
-      while (from.isValid && Date.now() - start < 20000) {
-        await sleep(500)
-        const d = from.position.distanceTo(bot.entity.position)
+      await sprintAway(700) // go now, plan later
+      planRun()
+      let lastPos = bot.entity.position.clone()
+      let still = 0
+      let lastPlan = Date.now()
+      while (from.isValid && Date.now() - start < 30000) {
+        await sleep(250)
+        const me = bot.entity.position
+        const d = from.position.distanceTo(me)
         if (d > distance) break
-        if (d < 3 && from.name === 'creeper' && hasShield()) {
-          // Too close to outrun it: face it behind the shield (blocks the blast).
-          bot.pathfinder.setGoal(null)
-          await bot.lookAt(from.position.offset(0, 1, 0), true).catch(() => {})
-          shield(true)
-          await sleep(1800)
-          shield(false)
-          bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(from, distance + 1)), true)
+        if (d < 3.2 && from.name === 'creeper') {
+          if (hasShield()) {
+            // Too close to outrun it: face it behind the shield (blocks the blast).
+            bot.pathfinder.setGoal(null)
+            await bot.lookAt(from.position.offset(0, 1, 0), true).catch(() => {})
+            shield(true)
+            await sleep(1800)
+            shield(false)
+          } else {
+            // Knock it back with a sprinting hit, then keep running.
+            await equipBestWeapon().catch(() => {})
+            await bot.lookAt(from.position.offset(0, 1, 0), true).catch(() => {})
+            bot.setControlState('sprint', true)
+            bot.attack(from)
+            console.log('[bot] Knocked the creeper back')
+          }
+          await sprintAway(600)
+          planRun()
+          lastPlan = Date.now()
         } else if (d < 3 && from.name !== 'creeper') {
           await equipBestWeapon().catch(() => {})
           bot.attack(from)
         }
+        // Not moving: run by itself for a moment, a bit to the side each time.
+        if (me.distanceTo(lastPos) < 0.3) still++
+        else still = 0
+        lastPos = me.clone()
+        if (still >= 2) {
+          turn = turn > 0 ? -turn - 0.5 : -turn + 0.5
+          if (Math.abs(turn) > 1.6) turn = 0
+          await sprintAway(800)
+          planRun()
+          lastPlan = Date.now()
+          still = 0
+        } else if (Date.now() - lastPlan > 1500) {
+          planRun() // re-aim: the monster moves too
+          lastPlan = Date.now()
+        }
       }
     } finally {
+      bot.clearControlStates()
       bot.pathfinder.setGoal(null)
     }
   }
