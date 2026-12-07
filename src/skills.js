@@ -541,7 +541,7 @@ function createSkills (bot) {
   // Something it carries makes this block drop (a pickaxe that isn't worn out, for stone and ore).
   const canHarvestNow = (b) => !b.harvestTools ||
     bot.inventory.items().some((i) => b.harvestTools[i.type] && usesLeft(i) > 3)
-  async function collect (test, amount = 1, maxDistance = 48) {
+  async function collect (test, amount = 1, maxDistance = 48, where = null) {
     const me = bot.entity.position
     // Stone or ore it can't harvest (no usable pickaxe) drops nothing however long it digs: don't try.
     // (With no pickaxe it went to "mine stone", dug by hand for nothing and ran out of memory.)
@@ -560,6 +560,7 @@ function createSkills (bot) {
       .map((p) => bot.blockAt(p))
       // Never gather from the house itself (its log corners and cobblestone used to look like the nearest wood and stone).
       .filter((b) => b && !reserved(b.position) && !isVillageBuilt(b) && !cantReachBlock(b.position) && safeToMine(b) && !touchesWater(b.position) && !touchesLava(b.position))
+      .filter((b) => !where || where(b))
       .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me)) // findBlocks isn't strictly nearest-first
       // Stone and ore with water close by: leave them while there are dry ones (logs often stand by water: keep those).
     const dry = candidates.filter((b) => isLog(b.name) || !waterNearby(b.position))
@@ -1826,6 +1827,101 @@ function createSkills (bot) {
   // The 3 blocks to dig must be diggable, and the 4th (the floor) solid; no caves, water or lava.
   const unsafeBelow = (b) => !b || b.boundingBox !== 'block' || b.name.includes('water') ||
     b.name.includes('lava') || !b.diggable
+
+  // Flowing water pushing it along (Faze: "make AI block water that is pushing him"): in a stream or a
+  // waterfall it got pushed off its path again and again. When it has stood in flowing water for 1.5 s,
+  // block off where the water comes from: the source blocks (or the fullest flowing water) next to it,
+  // with a dirt or stone block. Only in small streams: never in a lake or the sea (it can't block those).
+  const waterLevel = (b) => (b && b.name === 'water') ? (b.getProperties?.().level ?? 0) : -1
+  let flowSince = 0
+  let blocking = false
+  const plugged = [] // times of recent blocks placed, to keep it to a few a minute
+  setInterval(async () => {
+    if (blocking || !bot.entity || sheltered) { flowSince = 0; return }
+    const feet = bot.entity.position.floored()
+    const lv = Math.max(waterLevel(bot.blockAt(feet)), waterLevel(bot.blockAt(feet.offset(0, 1, 0))))
+    if (lv <= 0) { flowSince = 0; return } // dry, or still water (level 0 = a source block)
+    if (!flowSince) { flowSince = Date.now(); return }
+    if (Date.now() - flowSince < 1500) return
+    const now = Date.now()
+    while (plugged.length && now - plugged[0] > 60000) plugged.shift()
+    if (plugged.length >= 8) return
+    const nearby = bot.findBlocks({ matching: (b) => b.name === 'water', maxDistance: 5, count: 60 })
+    if (nearby.length >= 50) return // a lake or the sea, not a stream
+    // Where the water comes from: sources first, then the fullest flowing water (lowest level), at or above
+    // its feet, within reach, never the spots it stands in.
+    const occupied = (q) => q.x === feet.x && q.z === feet.z && (q.y === feet.y || q.y === feet.y + 1)
+    const eye = bot.entity.position.offset(0, 1.62, 0)
+    const targets = nearby.map((q) => bot.blockAt(q))
+      .filter((w) => w && w.position.y >= feet.y && !occupied(w.position) && !reserved(w.position) &&
+        w.position.offset(0.5, 0.5, 0.5).distanceTo(eye) <= 4.2)
+      .map((w) => ({ w, lv: waterLevel(w) >= 8 ? 0.5 : waterLevel(w) })) // falling water: nearly a source
+      .filter((t) => t.lv < lv)
+      .sort((a, b) => a.lv - b.lv || a.w.position.distanceTo(feet) - b.w.position.distanceTo(feet))
+      .slice(0, 3)
+    if (targets.length === 0) return
+    blocking = true
+    let placed = 0
+    try {
+      for (const { w } of targets) {
+        const item = bot.inventory.items().find((i) => SHELTER_BLOCKS.includes(i.name))
+        if (!item) break
+        for (const [x, y, z] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
+          const ref = bot.blockAt(w.position.offset(x, y, z))
+          if (!ref || ref.boundingBox !== 'block') continue
+          try {
+            await bot.equip(item, 'hand')
+            await bot.placeBlock(ref, new Vec3(-x, -y, -z))
+            placed++
+            plugged.push(Date.now())
+            break
+          } catch (err) { /* try another side */ }
+        }
+      }
+      if (placed) console.log(`[bot] Water was pushing me: blocked it off with ${placed} block${placed > 1 ? 's' : ''}`)
+    } finally {
+      blocking = false
+      flowSince = 0
+    }
+  }, 500)
+
+  // ---------- a block in the way ----------
+  // Walking somewhere but pressed against a block and not moving for 3 s (Faze: "stuck because a block is
+  // blocking the path"; the path-finder kept planning through it and the bot pushed against it until the
+  // 20 s stuck check, again and again). Break what is in front of its feet and head, then let it walk on.
+  let blockedSince = 0
+  let clearing = false
+  setInterval(async () => {
+    if (clearing || !bot.entity || !bot.pathfinder.goal || bot.targetDigBlock || inWater() || sheltered) { blockedSince = 0; return }
+    const v = bot.entity.velocity
+    const pushing = bot.entity.isCollidedHorizontally && Math.hypot(v.x, v.z) < 0.03
+    if (!pushing) { blockedSince = 0; return }
+    if (!blockedSince) { blockedSince = Date.now(); return }
+    if (Date.now() - blockedSince < 3000) return
+    blockedSince = 0
+    clearing = true
+    try {
+      const yaw = bot.entity.yaw
+      const dx = -Math.sin(yaw)
+      const dz = -Math.cos(yaw)
+      const p = bot.entity.position
+      // The block it's facing (one step ahead, on the main direction it's walking).
+      const ahead = Math.abs(dx) > Math.abs(dz)
+        ? p.floored().offset(Math.sign(dx), 0, 0)
+        : p.floored().offset(0, 0, Math.sign(dz))
+      const inWay = [ahead.offset(0, 1, 0), ahead, p.floored().offset(0, 2, 0)]
+        .map((q) => bot.blockAt(q))
+        .filter((b) => b && b.boundingBox === 'block' && b.diggable && !reserved(b.position) && !isVillageBuilt(b) &&
+          safeToMine(b) && !touchesLava(b.position) && !touchesWater(b.position))
+      // (The one above its head only matters when the block ahead is a step up it can't jump onto.)
+      const blocks = inWay.filter((b, i) => i < 2 || inWay.some((o) => o.position.equals(ahead)))
+      if (blocks.length === 0) return
+      console.log(`[bot] ${blocks.map((b) => b.name).join(' and ')} in my way, breaking ${blocks.length > 1 ? 'them' : 'it'}`)
+      for (const b of blocks) await bot.dig(b, true).catch(() => {})
+    } finally {
+      clearing = false
+    }
+  }, 500)
 
   // Stay in the shelter until morning (or until hungry, hurt or short of air). With a pickaxe it keeps
   // working meanwhile: it mines a tunnel from the shelter (see nightTunnel).

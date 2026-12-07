@@ -42,7 +42,7 @@ function createMemory (bot, s, village) {
   function remember (type, pos, quiet = false) {
     const p = pos.floored()
     if (places.some((pl) => pl.type === type && !pl.done && new Vec3(pl.x, pl.y, pl.z).distanceTo(p) < SAME_PLACE)) return
-    places.push({ type, x: p.x, y: p.y, z: p.z, found: new Date().toISOString() })
+    places.push({ type, x: p.x, y: p.y, z: p.z, found: new Date().toISOString(), seen: true })
     save()
     console.log(`[memory] Found a ${type} at ${p}`)
     if (!quiet) s.say(`I found a ${type} at ${p.x}, ${p.y}, ${p.z}!`)
@@ -52,13 +52,17 @@ function createMemory (bot, s, village) {
   function scan () {
     if (!bot.entity) return
     const me = bot.entity.position
-    if (lastScan.pos && me.distanceTo(lastScan.pos) < 16) return // nothing new to see
+    if (lastScan.pos && me.distanceTo(lastScan.pos) < 8) return // nothing new to see
     lastScan = { pos: me.clone() }
     const ids = Object.keys(SIGNS).map((n) => bot.registry.blocksByName[n]?.id).filter((id) => id !== undefined)
     const found = bot.findBlocks({ matching: ids, maxDistance: 24, count: 40 })
     for (const p of found) {
       const b = bot.blockAt(p)
       if (!b) continue
+      // Only what it can actually see from where it stands (Faze: "it always goes for diamonds for no reason,
+      // like it didn't find them by accident": the block search sees through rock, so it "found" diamonds
+      // buried deep in the stone and went straight for them).
+      if (!bot.canSeeBlock(b)) continue
       // Rails and cobwebs on their own can be anything; a mineshaft has both.
       if ((b.name === 'rail' || b.name === 'cobweb') &&
         !found.some((q) => bot.blockAt(q)?.name === (b.name === 'rail' ? 'cobweb' : 'rail'))) continue

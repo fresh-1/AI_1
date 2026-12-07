@@ -30,7 +30,10 @@ function createBrain (bot, s, house, village = null) {
   let memory = null // set by bot.js once it exists (diamonds it saw before)
   let diamondPausedUntil = 0
   // Diamond ore within 16 blocks (either kind), or null.
-  const diamondNear = () => s.findNear('diamond_ore', 16, 3000) || s.findNear('deepslate_diamond_ore', 16, 3000)
+  // Diamonds it can actually see (in a cave wall, or uncovered while digging), not ones hidden in the rock.
+  const diamondIds = () => DIAMOND_ORES.map((n) => bot.registry.blocksByName[n]?.id).filter((id) => id !== undefined)
+  const diamondNear = () => bot.findBlocks({ matching: diamondIds(), maxDistance: 16, count: 20 })
+    .map((p) => bot.blockAt(p)).find((b) => b && bot.canSeeBlock(b)) || null
   // Something to go for: diamonds right here, or a spot it remembers (not mined out yet) within 160 blocks.
   function diamondTarget () {
     const near = diamondNear()
@@ -38,7 +41,8 @@ function createBrain (bot, s, house, village = null) {
     if (!memory) return null
     const me = bot.entity.position
     return memory.places()
-      .filter((p) => p.type === 'diamonds' && !p.done && Math.hypot(p.x - me.x, p.z - me.z) < 160)
+      // (Only places it really saw: older entries came from looking through the rock.)
+      .filter((p) => p.type === 'diamonds' && p.seen && !p.done && Math.hypot(p.x - me.x, p.z - me.z) < 160)
       .sort((a, b) => Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z))[0] || null
   }
   // How much wood we have, counting 4 planks as 1 log.
@@ -363,7 +367,8 @@ function createBrain (bot, s, house, village = null) {
         const near = diamondNear()
         if (near) {
           const before = s.count('diamond')
-          await s.collect((n) => DIAMOND_ORES.includes(n), 8, 16).catch((err) => { diamondPausedUntil = Date.now() + 120000; throw err })
+          // Only the ones it can see; the rest of a vein shows up as it mines (then it goes again).
+          await s.collect((n) => DIAMOND_ORES.includes(n), 8, 16, (b) => bot.canSeeBlock(b)).catch((err) => { diamondPausedUntil = Date.now() + 120000; throw err })
           const got = s.count('diamond') - before
           if (got > 0) s.say(`I mined ${got} diamond${got > 1 ? 's' : ''}!`)
           if (!diamondNear() && memory) memory.markDone('diamonds', near.position)
