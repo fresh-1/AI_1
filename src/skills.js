@@ -234,14 +234,22 @@ function createSkills (bot) {
     const n = t.length
     const rest = new Array(n).fill(0) // trail length from each point to the end
     for (let i = n - 2; i >= 0; i--) rest[i] = rest[i + 1] + t[i].distanceTo(t[i + 1])
+    // Up and down counts 3 times: standing right above the spot doesn't make it close (it stood 60 blocks
+    // above its things in a cave and went nowhere for minutes).
+    const away = (p) => Math.hypot(p.x - me.x, p.z - me.z) + 3 * Math.abs(p.y - me.y)
     let i = Math.max(t.at, 0)
     let best = Infinity
     for (let j = Math.max(t.at, 0); j < n; j++) {
-      const cost = me.distanceTo(t[j]) + rest[j]
+      const cost = away(t[j]) + rest[j]
       if (cost < best) { best = cost; i = j }
     }
     if (me.distanceTo(t[i]) > 24) { // get to the trail first
-      await walkToward(t[i], 32)
+      if (Math.hypot(t[i].x - me.x, t[i].z - me.z) > 16) {
+        await walkToward(t[i], 32)
+      } else {
+        // Close on the map but far up or down: let the path-finder dig its way (stairs).
+        await bot.pathfinder.goto(new goals.GoalNear(t[i].x, t[i].y, t[i].z, 2), 30000)
+      }
       return false
     }
     let k = i
@@ -856,8 +864,15 @@ function createSkills (bot) {
       if (Date.now() - lastRise > 1200) {
         // Not getting any higher: something solid above. Dig it out of the way.
         const above = bot.blockAt(bot.entity.position.offset(0, 2, 0).floored())
-        const pocket = nearestAirPocket()
-        if (pocket && waterSurfaceY() === null) {
+        const back = waterSurfaceY() === null ? breathableTrailPoint() : null
+        const pocket = back ? null : nearestAirPocket()
+        if (back) {
+          // Flooded cave with rock above: swim back the way it came (it was breathing there).
+          console.log(`[bot] Rock above me, swimming back the way I came to ${back} for air`)
+          bot.setControlState('jump', false)
+          await swimTo(back.offset(0.5, 0, 0.5), { maxMs: 8000, range: 0.8 })
+          bot.setControlState('jump', true)
+        } else if (pocket && waterSurfaceY() === null) {
           // Flooded cave: swim to the nearest spot with air over it instead of digging into rock.
           console.log(`[bot] Rock above me, swimming to air at ${pocket.position}`)
           bot.setControlState('jump', false)
@@ -928,12 +943,24 @@ function createSkills (bot) {
     return null
   }
   // Nearest spot with air over the water (to breathe), for when there is rock straight above.
+  // (Caves are full of cave_air, not air: it once swam to the same useless spot and drowned.)
+  const breathable = (n) => n === 'air' || n === 'cave_air'
   function nearestAirPocket (range = 12) {
     return bot.findBlock({
       maxDistance: range,
       matching: (b) => isWaterName(b.name),
-      useExtraInfo: (b) => bot.blockAt(b.position.offset(0, 1, 0))?.name === 'air'
+      useExtraInfo: (b) => breathable(bot.blockAt(b.position.offset(0, 1, 0))?.name) && breathable(bot.blockAt(b.position.offset(0, 2, 0))?.name || 'air')
     })
+  }
+  // The last place on its own trail (within 20 blocks) where its head was out of the water.
+  function breathableTrailPoint () {
+    const me = bot.entity.position
+    for (let i = trail.length - 1; i >= 0 && i >= trail.length - 40; i--) {
+      const p = trail[i]
+      if (p.distanceTo(me) > 20) continue
+      if (breathable(bot.blockAt(p.offset(0, 1, 0))?.name) && p.distanceTo(me) > 1.5) return p
+    }
+    return null
   }
   async function swimTo (target, { maxMs = 20000, dive = false, range = 1.2 } = {}) {
     bot.pathfinder.setGoal(null)
@@ -962,7 +989,8 @@ function createSkills (bot) {
         if (lowAir && !breathing) {
           const surf = waterSurfaceY()
           if (surf === null) {
-            breathing = nearestAirPocket()
+            const tp = breathableTrailPoint() // back the way it came first: it was breathing there
+            breathing = tp ? { position: tp.offset(0, -1, 0) } : nearestAirPocket()
             if (breathing) console.log(`[bot] Rock above me, swimming to air at ${breathing.position}`)
           }
         }
@@ -1416,6 +1444,7 @@ function createSkills (bot) {
       // before it drowns. (Only when nearly out: the reading jumps around, it once said 302.)
       if (shelterOk()) await nightTunnel().catch((err) => console.log(`[bot] Stopped night mining: ${err.message}`))
       while (shelterOk()) await sleep(1000)
+      if (isNight()) console.log(`[bot] Leaving my shelter at night: food ${bot.food}, health ${Math.round(bot.health)}, air ${airLevel()}${needsAir() ? ' (needs air)' : ''}`)
       if (airLevel() <= 2) console.log(`[bot] Running out of air in my shelter (${airLevel()}/20), climbing out`)
     } finally {
       sheltered = false

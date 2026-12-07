@@ -228,7 +228,10 @@ function createBrain (bot, s, house, village = null) {
         const target = lastDeath.pos
         const me = bot.entity.position
         const dist = me.distanceTo(target)
-        console.log(`[bot] Going back for my things where I died (${Math.round(dist)} blocks away)`)
+        if (Math.abs(dist - (lastDeath.said || 0)) > 4) { // (not every step: it printed the same line 1150 times)
+          console.log(`[bot] Going back for my things where I died (${Math.round(dist)} blocks away)`)
+          lastDeath.said = dist
+        }
         if (dist > 3) {
           // Back the way it came (a cave, round a lake), along its own trail.
           if (lastDeath.trail.length > 2 && dist > 6) {
