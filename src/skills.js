@@ -521,6 +521,16 @@ function createSkills (bot) {
     }
     return false
   }
+  // Water anywhere around a block it would stand next to while mining (it mined iron at the bottom of a
+  // flooded hole, floating in the water: digging there is 5 times slower, and it lost its air). Checks a
+  // 5x4x5 box around the block, so the spot it would stand on is dry too.
+  function waterNearby (pos) {
+    for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) for (let y = -1; y <= 2; y++) {
+      const n = bot.blockAt(pos.offset(x, y, z))?.name || ''
+      if (n === 'water' || n.includes('seagrass') || n.includes('kelp') || n === 'bubble_column') return true
+    }
+    return false
+  }
   // Lava next to a block (or above it): mining it lets the lava run onto the bot.
   function touchesLava (pos) {
     for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, 2, 0], [0, -1, 0]]) {
@@ -537,7 +547,12 @@ function createSkills (bot) {
     // (With no pickaxe it went to "mine stone", dug by hand for nothing and ran out of memory.)
     const sample = bot.findBlock({ matching: (block) => block && test(block.name), maxDistance })
     if (sample && !canHarvestNow(sample)) throw new Error(`I have no tool that can mine ${sample.name}`)
-    const candidates = bot.findBlocks({
+    // Floating in water it digs 5 times slower: get out first.
+    if (inWater()) {
+      await swimToLand().catch(() => {})
+      if (inWater()) throw new Error("I'm in the water, getting out before I mine")
+    }
+    let candidates = bot.findBlocks({
       matching: (block) => block && test(block.name),
       maxDistance,
       count: Math.max(amount * 20, 64)
@@ -546,6 +561,9 @@ function createSkills (bot) {
       // Never gather from the house itself (its log corners and cobblestone used to look like the nearest wood and stone).
       .filter((b) => b && !reserved(b.position) && !isVillageBuilt(b) && !cantReachBlock(b.position) && safeToMine(b) && !touchesWater(b.position) && !touchesLava(b.position))
       .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me)) // findBlocks isn't strictly nearest-first
+      // Stone and ore with water close by: leave them while there are dry ones (logs often stand by water: keep those).
+    const dry = candidates.filter((b) => isLog(b.name) || !waterNearby(b.position))
+    if (dry.length > 0) candidates = dry
 
     let blocks
     if (candidates.length > 0 && isLog(candidates[0].name)) {
@@ -564,12 +582,35 @@ function createSkills (bot) {
       blocks = pool.sort((a, b) => a.position.distanceTo(first.position) - b.position.distanceTo(first.position)).slice(0, amount)
     }
     if (blocks.length === 0) return 0
+    // Ended up in water on the way (the path went through it, or water ran in once it dug): stop after 3 s
+    // there, and leave these blocks alone for a while instead of mining them floating.
+    let wetSince = 0
+    let wet = false
+    const wetWatch = setInterval(() => {
+      if (!inWater()) { wetSince = 0; return }
+      if (!wetSince) { wetSince = Date.now(); return }
+      if (Date.now() - wetSince > 3000 && !wet) {
+        wet = true
+        if (bot.collectBlock.cancelTask) bot.collectBlock.cancelTask().catch(() => {})
+        bot.stopDigging()
+      }
+    }, 250)
     try {
       await bot.collectBlock.collect(blocks, { ignoreNoPath: true })
     } catch (err) {
+      if (wet) {
+        for (const b of blocks) unreachable.set(key(b.position), Date.now())
+        throw new Error(`I ended up in the water going for ${blocks[0].name}, leaving it for now`)
+      }
       // Couldn't plan a way there: leave these blocks alone for 5 minutes and pick others next time.
       if (/too? long|no path|path/i.test(err.message)) for (const b of blocks) unreachable.set(key(b.position), Date.now())
       throw err
+    } finally {
+      clearInterval(wetWatch)
+    }
+    if (wet) {
+      for (const b of blocks) unreachable.set(key(b.position), Date.now())
+      throw new Error(`I ended up in the water going for ${blocks[0].name}, leaving it for now`)
     }
     return blocks.length
   }
@@ -809,7 +850,10 @@ function createSkills (bot) {
     await bot.craft(recipe, times, table)
     // The inventory update can arrive a moment after crafting: wait for it, or the brain thinks the
     // item is still missing and crafts another (it once made 3 stone pickaxes in a row).
-    for (let t = 0; t < 15 && count(name) <= before; t++) await sleep(100)
+    // (On 26.1 it still said "Crafted stone_pickaxe" six times in a row with one in the bag: wait longer,
+    // and say so when it didn't arrive instead of claiming it did.)
+    for (let t = 0; t < 40 && count(name) <= before; t++) await sleep(100)
+    if (count(name) <= before) throw new Error(`crafted ${name} but it didn't show up in my inventory`)
     console.log(`[bot] Crafted ${name} x${times}`)
   }
 
