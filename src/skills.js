@@ -773,7 +773,8 @@ function createSkills (bot) {
 
   // Dry ground nearby: a solid block with two air blocks above it. With `awayFromWater`, also no water
   // within 2 blocks around it (somewhere to dig a shelter).
-  function findLand (maxDistance = 24, awayFromWater = false) {
+  // With `soft`, also ground it can dig 3 blocks down into quickly with what it has (for a shelter).
+  function findLand (maxDistance = 24, awayFromWater = false, soft = false) {
     return bot.findBlock({
       maxDistance,
       matching: (b) => b.boundingBox === 'block' && !b.name.includes('water') && !b.name.includes('lava') && !b.name.includes('leaves'),
@@ -781,6 +782,13 @@ function createSkills (bot) {
         const a1 = bot.blockAt(b.position.offset(0, 1, 0))
         const a2 = bot.blockAt(b.position.offset(0, 2, 0))
         if (!a1 || !a2 || a1.name !== 'air' || a2.name !== 'air') return false
+        if (soft) {
+          // 4 solid blocks down (no cave under it), the top 3 quick to dig.
+          for (let dy = 0; dy >= -3; dy--) {
+            const below = bot.blockAt(b.position.offset(0, dy, 0))
+            if (unsafeBelow(below) || (dy > -3 && !quickToDig(below))) return false
+          }
+        }
         if (!awayFromWater) return true
         for (let dy = -3; dy <= 1; dy++) {
           for (let dx = -2; dx <= 2; dx++) {
@@ -826,10 +834,17 @@ function createSkills (bot) {
     return !bot.entity.isInWater
   }
 
+  // Can it dig this block in under 1.5 s with the best thing it carries?
+  function quickToDig (b) {
+    if (!b) return false
+    const tool = bot.pathfinder.bestHarvestTool(b)
+    return b.digTime(tool ? tool.type : null, false, false, false, [], bot.entity.effects) <= 1500
+  }
+
   // Before digging a night shelter: get to dry ground well away from water (it tried 30 times in a river).
   async function goToDryGround () {
     if (bot.entity.isInWater) await swimToLand()
-    const spot = findLand(24, true)
+    const spot = findLand(24, true, true)
     if (!spot) throw new Error('no dry ground near here')
     console.log(`[bot] Going to dry ground at ${spot.position.offset(0, 1, 0)} for my shelter`)
     await bot.pathfinder.goto(new goals.GoalBlock(spot.position.x, spot.position.y + 1, spot.position.z), 20000)
@@ -1196,6 +1211,19 @@ function createSkills (bot) {
   const unsafeBelow = (b) => !b || b.boundingBox !== 'block' || b.name.includes('water') ||
     b.name.includes('lava') || !b.diggable
 
+  // Stay in the shelter until morning (or until hungry, hurt or short of air).
+  async function waitInShelter () {
+    sheltered = true
+    try {
+      // Air can run low in the hole without the bot counting as "in water" (seen: 20 -> 6 one night): get out
+      // before it drowns. (Only when nearly out: the reading jumps around, it once said 302.)
+      while (isNight() && bot.food >= 6 && bot.health > 6 && !needsAir() && !(bot.oxygenLevel <= 2)) await sleep(1000)
+      if (bot.oxygenLevel <= 2) console.log(`[bot] Running out of air in my shelter (${bot.oxygenLevel}/20), climbing out`)
+    } finally {
+      sheltered = false
+    }
+  }
+
   // No house yet at nightfall: dig 3 blocks down, close the hole above, wait for morning, climb out.
   async function nightShelter () {
     if (!bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name))) {
@@ -1205,11 +1233,26 @@ function createSkills (bot) {
     }
     bot.pathfinder.setGoal(null)
     for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(100) // don't measure mid-jump
+    // Already walled in (e.g. still in last night's hole after a restart): just stay here.
+    const feet = bot.entity.position.floored()
+    const solid = (dx, dy, dz) => bot.blockAt(feet.offset(dx, dy, dz))?.boundingBox === 'block'
+    if (solid(0, 2, 0) && [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dz]) => solid(dx, 0, dz) && solid(dx, 1, dz))) {
+      console.log("[bot] I'm already walled in here, waiting for morning")
+      await waitInShelter()
+      say('Good morning! Back to work.')
+      const lid = bot.blockAt(feet.offset(0, 2, 0))
+      if (lid && lid.diggable) await bot.dig(lid, true).catch(() => {})
+      await bot.pathfinder.goto(new goals.GoalNear(feet.x + 3, feet.y + 3, feet.z, 1)).catch(() => {})
+      return
+    }
     const start = bot.entity.position.floored()
     if (reserved(start)) throw new Error('too close to the house to dig a shelter here')
     for (let i = 1; i <= 4; i++) {
       const b = bot.blockAt(start.offset(0, -i, 0))
       if (unsafeBelow(b)) throw new Error(`ground here is not safe to dig into (${b && b.name} ${i} below)`)
+      // Stone without a pickaxe takes ~7 s a block by hand (and it stood there punching rock in the dark):
+      // find softer ground (dirt, sand, gravel) instead.
+      if (i <= 3 && !quickToDig(b)) throw new Error(`ground here is too hard to dig without a pickaxe (${b.name})`)
     }
     // No water or lava next to the hole (or 1 block further out): it would flow in and drown the bot.
     for (let i = 0; i <= 3; i++) {
@@ -1251,16 +1294,8 @@ function createSkills (bot) {
       if (!placed) await sleep(500)
     }
     if (!placed) console.log(`[bot] Could not close the shelter roof (${why}); waiting in the hole anyway`)
-    sheltered = true
     console.log('[bot] Sheltered, waiting for morning')
-    try {
-      // Air can run low in the hole without the bot counting as "in water" (seen: 20 -> 6 one night): get out
-      // before it drowns. (Only when nearly out: the reading jumps around, it once said 302.)
-      while (isNight() && bot.food >= 6 && bot.health > 6 && !needsAir() && !(bot.oxygenLevel <= 2)) await sleep(1000)
-      if (bot.oxygenLevel <= 2) console.log(`[bot] Running out of air in my shelter (${bot.oxygenLevel}/20), climbing out`)
-    } finally {
-      sheltered = false
-    }
+    await waitInShelter()
     say('Good morning! Back to work.')
     const lid = bot.blockAt(roof)
     if (lid && lid.boundingBox === 'block') await bot.dig(lid, true)

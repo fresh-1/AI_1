@@ -268,7 +268,8 @@ function createBrain (bot, s, house, village = null) {
         try {
           await s.nightShelter()
         } catch (err) {
-          if (!/water|lava/.test(err.message)) throw err
+          // Water, a cave below or rock it can't dig by hand: find better ground nearby and try there.
+          if (!/water|lava|not safe|too hard/.test(err.message)) throw err
           await s.goToDryGround()
           await s.nightShelter()
         }
