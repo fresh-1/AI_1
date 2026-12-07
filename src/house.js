@@ -88,7 +88,7 @@ function blueprint () {
 
 const BLUEPRINT = blueprint()
 
-function createHouseBuilder (bot, s) {
+function createHouseBuilder (bot, s, village = null) {
   let site = loadSite()
   let failedSpots = new Map() // position key -> failure count
   let windowsOpen = false // set when we give up on finding sand
@@ -197,7 +197,7 @@ function createHouseBuilder (bot, s) {
   function logTest () {
     if (!site || !site.wood) return isLog
     const own = `${site.wood}_log`
-    const nearby = bot.findBlock({ matching: (b) => b && b.name === own, maxDistance: 48 })
+    const nearby = s.findNear(own, 48, 15000)
     return nearby ? (name) => name === own : isLog
   }
 
@@ -245,6 +245,21 @@ function createHouseBuilder (bot, s) {
     return { origin: new Vec3(x0, y0, z0), obstacles }
   }
 
+  // With a village: build next to it, not in it (16-64 blocks from its centre, on no paths or fields).
+  function nearVillageOk (origin) {
+    const c = village && village.center()
+    if (!c) return true
+    const d = Math.hypot(origin.x + SIZE / 2 - c.x, origin.z + SIZE / 2 - c.z)
+    if (d < 16 || d > 64) return false
+    for (let x = -1; x <= SIZE; x++) {
+      for (let z = -1; z <= SIZE; z++) {
+        const g = bot.blockAt(new Vec3(origin.x + x, origin.y - 1, origin.z + z))
+        if (g && /dirt_path|farmland|bell|composter|hay_block/.test(g.name)) return false
+      }
+    }
+    return true
+  }
+
   function chooseSite () {
     const here = bot.entity.position.floored()
     let best = null
@@ -252,7 +267,7 @@ function createHouseBuilder (bot, s) {
       for (let dx = -r; dx <= r; dx += 4) {
         for (let dz = -r; dz <= r; dz += 4) {
           const found = scoreSite(here.x + dx, here.z + dz, here.y)
-          if (found && (!best || found.obstacles < best.obstacles)) best = found
+          if (found && nearVillageOk(found.origin) && (!best || found.obstacles < best.obstacles)) best = found
         }
       }
       if (best) break
@@ -280,7 +295,7 @@ function createHouseBuilder (bot, s) {
     if (!item && (material === MATERIAL.LOG || material === MATERIAL.PLANKS)) {
       // None of the house's wood left and none growing nearby, but plenty of another kind: switch to that.
       const other = mostWood()
-      const ownNearby = bot.findBlock({ matching: (b) => b && b.name === `${site.wood}_log`, maxDistance: 48 })
+      const ownNearby = s.findNear(`${site.wood}_log`, 48, 15000)
       if (other !== site.wood && !ownNearby && s.count((n) => n === `${other}_log`) >= 8) {
         console.log(`[house] No ${site.wood} wood around, switching the house to ${other}`)
         site.wood = other
@@ -400,6 +415,12 @@ function createHouseBuilder (bot, s) {
   // One building step: place a single block (or clear one obstacle).
   async function buildStep () {
     if (!site) {
+      // Pick the spot by the village: walk there first.
+      if (village && village.center() && village.distance() > 40) {
+        console.log(`[house] Going to the village to pick a spot for my house (${Math.round(village.distance())} blocks away)`)
+        await s.walkToward(village.center(), 32)
+        return
+      }
       const found = chooseSite()
       if (!found) {
         s.say("This area is too bumpy for a house. I'll look somewhere flatter.")
@@ -577,6 +598,15 @@ function createHouseBuilder (bot, s) {
         if (!matches(block, t.material)) miss++
       }
       return { origin: site.origin, version: VERSION, wood: site.wood, total: all.length, missing: miss, finished: !!site.finished, furnished: !!site.furnished }
+    },
+    // Start over somewhere else (the old house stays standing; its save is kept as house-<x>_<z>.json).
+    abandon: (why) => {
+      if (!site) return
+      const o = site.origin
+      try { fs.copyFileSync(SAVE_FILE, path.join(path.dirname(SAVE_FILE), `house-${o.x}_${o.z}.json`)) } catch (err) { }
+      try { fs.unlinkSync(SAVE_FILE) } catch (err) { }
+      console.log(`[house] Leaving the house at ${o} (${why}); I'll build a new one`)
+      site = null
     },
     buildStep,
     furnishStep,

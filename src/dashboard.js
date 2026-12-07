@@ -6,14 +6,14 @@ const Vec3 = require('vec3')
 const LOG_LINES = 300
 const MAP_RADIUS = 32
 
-function startDashboard (bot, { port = 3000, brain, house, runCommand, viewerPort = null }) {
+function startDashboard (bot, { port = 3000, brain, house, village = null, memory = null, runCommand, viewerPort = null }) {
   // ---------- live log: keep the bot's own console lines ----------
   const log = []
   const origLog = console.log
   console.log = (...args) => {
     origLog(...args)
     const line = args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')
-    if (/^\[(bot|brain|house)\]/.test(line)) {
+    if (/^\[(bot|brain|house|village|memory)\]/.test(line)) {
       log.push(`${new Date().toTimeString().slice(0, 8)} ${line}`)
       if (log.length > LOG_LINES) log.shift()
     }
@@ -50,30 +50,51 @@ function startDashboard (bot, { port = 3000, brain, house, runCommand, viewerPor
   }
   const SKIP = new Set(['air', 'cave_air', 'void_air', 'short_grass', 'tall_grass', 'fern', 'large_fern', 'torch', 'wall_torch', 'leaf_litter'])
   let map = null
-  function buildMap () {
-    if (!bot.entity) return
-    const c = bot.entity.position.floored()
-    const size = MAP_RADIUS * 2 + 1
-    const cells = new Array(size * size).fill(0)
-    const p = new Vec3(0, 0, 0)
-    for (let dz = -MAP_RADIUS; dz <= MAP_RADIUS; dz++) {
-      for (let dx = -MAP_RADIUS; dx <= MAP_RADIUS; dx++) {
-        p.x = c.x + dx
-        p.z = c.z + dz
-        for (let y = c.y + 20; y >= c.y - 24; y--) {
-          p.y = y
-          const id = bot.world.getBlockStateId(p)
-          if (id === undefined || id === null) break
-          const block = bot.registry.blocksByStateId[id]
-          if (!block || SKIP.has(block.name)) continue
-          cells[(dz + MAP_RADIUS) * size + (dx + MAP_RADIUS)] = colourIndex(block.name)
-          break
+  let building = false
+  // Built a few rows at a time, giving the bot a turn in between: in one go it took up to 350 ms
+  // and froze the bot meanwhile.
+  async function buildMap () {
+    if (!bot.entity || building) return
+    building = true
+    try {
+      const c = bot.entity.position.floored()
+      const size = MAP_RADIUS * 2 + 1
+      const cells = new Array(size * size).fill(0)
+      const p = new Vec3(0, 0, 0)
+      for (let dz = -MAP_RADIUS; dz <= MAP_RADIUS; dz++) {
+        if ((dz + MAP_RADIUS) % 5 === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+        for (let dx = -MAP_RADIUS; dx <= MAP_RADIUS; dx++) {
+          p.x = c.x + dx
+          p.z = c.z + dz
+          for (let y = c.y + 20; y >= c.y - 24; y--) {
+            p.y = y
+            const id = bot.world.getBlockStateId(p)
+            if (id === undefined || id === null) break
+            const block = bot.registry.blocksByStateId[id]
+            if (!block || SKIP.has(block.name)) continue
+            cells[(dz + MAP_RADIUS) * size + (dx + MAP_RADIUS)] = colourIndex(block.name)
+            break
+          }
         }
       }
+      map = { centre: { x: c.x, z: c.z }, size, cells, palette: PALETTE.map((p) => p[1]) }
+    } finally {
+      building = false
     }
-    map = { centre: { x: c.x, z: c.z }, size, cells, palette: PALETTE.map((p) => p[1]) }
   }
-  setInterval(() => { try { buildMap() } catch (err) { /* chunk changing under us */ } }, 3000)
+  // Only redraw when someone is watching and the bot moved (or every 15 s): it reads ~100k blocks.
+  let mapAt = 0
+  setInterval(() => {
+    if (clients.size === 0 || !bot.entity) return
+    const c = bot.entity.position
+    if (map && Math.hypot(c.x - map.centre.x, c.z - map.centre.z) < 3 && Date.now() - mapAt < 15000) return
+    mapAt = Date.now()
+    buildMap().catch(() => { /* chunk changing under us */ })
+  }, 3000)
+
+  // The brain's plan (which goals still need doing): checked every 5 s, some checks look around.
+  let plan = []
+  setInterval(() => { if (clients.size > 0 && brain && brain.plan) plan = brain.plan() }, 5000)
 
   // ---------- the state sent to the page every second ----------
   function state () {
@@ -96,12 +117,15 @@ function startDashboard (bot, { port = 3000, brain, house, runCommand, viewerPor
       dimension: bot.game ? bot.game.dimension : '?',
       timeOfDay: tod,
       day: bot.time ? bot.time.day : 0,
-      isNight: tod >= 13000 && tod < 23000,
+      isNight: tod >= 12600 && tod < 23300,
       held: bot.heldItem ? bot.heldItem.name : null,
       inventory: bot.inventory.items().map((i) => ({ name: i.name, count: i.count, slot: i.slot })),
       house: h,
       stats: { deaths, ...stats },
       players,
+      plan,
+      village: village && village.center(),
+      places: memory ? memory.places() : [],
       viewerPort
     }
   }
@@ -184,10 +208,13 @@ const PAGE = `<!DOCTYPE html>
   .slot b { float: right; }
   .slot.held { border-color: var(--food); }
   #log { height: 340px; overflow-y: auto; font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; background: #111317; border-radius: 6px; padding: 6px; }
-  .l-brain { color: #8fb8ff; } .l-house { color: #c9a0ff; } .l-bot { color: #d7d7d7; }
+  .l-brain { color: #8fb8ff; } .l-house { color: #c9a0ff; } .l-village, .l-memory { color: #9be39b; } .l-bot { color: #d7d7d7; }
   canvas { width: 100%; max-width: 420px; display: block; margin: 0 auto; image-rendering: pixelated; border-radius: 6px; background: #111; }
   iframe { width: 100%; height: 360px; border: 0; border-radius: 6px; background: #000; }
   .muted { color: var(--dim); }
+  .goal { padding: 1px 0; font-size: 13px; }
+  .goal.done { color: #5d636d; }
+  .goal.cur { color: #ffd166; font-weight: 600; }
 </style>
 </head>
 <body>
@@ -223,6 +250,14 @@ const PAGE = `<!DOCTYPE html>
     <section>
       <h2>Counters</h2>
       <div id="stats" class="kv"></div>
+    </section>
+    <section>
+      <h2>Places it knows</h2>
+      <div id="places" class="kv"></div>
+    </section>
+    <section>
+      <h2>Plan <span class="muted" style="text-transform:none">(top to bottom: the first one still to do wins)</span></h2>
+      <div id="plan"></div>
     </section>
   </div>
   <div style="display:grid; gap:12px; align-content:start">
@@ -299,6 +334,14 @@ function render (s) {
     $('vframe').src = url
     $('vlink').innerHTML = '(<a href="' + url + '" target="_blank" style="color:#8fb8ff">open full screen</a>)'
   }
+  const pl = [['village', s.village], ['house', s.house && s.house.origin]].filter((x) => x[1])
+    .map((x) => '<span>' + x[0] + '</span><span>' + x[1].x + ', ' + x[1].y + ', ' + x[1].z + '</span>')
+  for (const p of s.places) if (p.type !== 'village') pl.push('<span>' + esc(p.type) + '</span><span>' + p.x + ', ' + p.y + ', ' + p.z + '</span>')
+  $('places').innerHTML = pl.length ? pl.join('') : '<span class="muted">nothing yet</span><span></span>'
+  if (s.plan.length) {
+    $('plan').innerHTML = s.plan.map((g) => '<div class="goal ' + (g.current ? 'cur' : g.todo ? '' : 'done') + '">' +
+      (g.current ? '▶ ' : g.todo ? '○ ' : '✓ ') + esc(g.name) + '</div>').join('')
+  }
   drawMap()
 }
 function drawMap () {
@@ -327,7 +370,7 @@ es.onmessage = (e) => {
   if (m.state) render(m.state)
   if (m.log) {
     const el = $('log'), atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 20
-    el.innerHTML = m.log.map(l => { const k = (l.match(/\\[(bot|brain|house)\\]/) || [, 'bot'])[1]; return '<div class="l-' + k + '">' + esc(l) + '</div>' }).join('')
+    el.innerHTML = m.log.map(l => { const k = (l.match(/\\[(bot|brain|house|village|memory)\\]/) || [, 'bot'])[1]; return '<div class="l-' + k + '">' + esc(l) + '</div>' }).join('')
     if (atBottom) el.scrollTop = el.scrollHeight
   }
 }

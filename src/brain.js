@@ -9,8 +9,15 @@ const BETTER_THAN_WOOD = PICKAXES.slice(1)
 const isStone = (name) => name === 'stone' || name === 'cobblestone'
 const isSand = (name) => name === 'sand' || name === 'red_sand'
 const TORCHES_WANTED = 6 // 4 inside, 2 by the door
+// Full iron gear, in the order it makes it (iron ingots each takes). Better (diamond) gear counts too.
+const IRON_GEAR = [
+  ['iron_pickaxe', 3], ['iron_sword', 2], ['iron_chestplate', 8], ['iron_leggings', 7],
+  ['iron_helmet', 5], ['iron_boots', 4], ['iron_axe', 3]
+]
+const STONE_OR_BETTER = ['stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
 
-function createBrain (bot, s, house) {
+function createBrain (bot, s, house, village = null) {
+  let villageSearches = 0
   // How much wood we have, counting 4 planks as 1 log.
   // (Once the house has its own kind of wood, only that wood counts.)
   const woodHave = () => {
@@ -30,13 +37,13 @@ function createBrain (bot, s, house) {
   let sandSearches = 0
   let woolHunts = 0
   let cookPausedUntil = 0
+  let coalTries = 0
   let stuck = false
   s.setTorchReserve(() => house.isFurnished() ? 0 : TORCHES_WANTED) // torches for the house come first
 
   // Where it last died: it goes back for its things if that's close and recent (dropped items vanish
   // after 5 minutes). Mindcraft remembers this as last_death_position.
   let lastDeath = null
-  let homeLegFails = 0 // "go back to the house" legs in a row whose path took too long to plan
   let recoveryTries = 0
   bot.on('death', () => {
     const p = bot.entity.position.clone()
@@ -47,6 +54,7 @@ function createBrain (bot, s, house) {
     if (bot.entity.isInLava || at(0).includes('lava') || at(-1).includes('lava')) why = 'lava'
     else if (p.y < (bot.game.minY ?? -64) + 2) why = 'the void'
     else if (waterDepth >= 4) why = 'deep water'
+    else if (s.dangerNear(p) || Object.values(bot.entities).filter((e) => e.name === 'pillager' && e.position.distanceTo(p) < 32).length >= 2) why = 'pillager land'
     if (why) {
       lastDeath = null
       console.log(`[brain] Died in ${why}, my things are gone`)
@@ -55,6 +63,50 @@ function createBrain (bot, s, house) {
       recoveryTries = 0
     }
   })
+
+  // ---------- iron gear ----------
+  const gearMissing = () => IRON_GEAR.filter(([name]) =>
+    !s.hasGear(name) && !s.hasGear(name.replace('iron', 'diamond')) && !s.hasGear(name.replace('iron', 'netherite')))
+  // Iron ingots still needed for all the missing gear, minus the ingots it already has.
+  const ironNeeded = () => Math.max(0, gearMissing().reduce((n, [, iron]) => n + iron, 0) - s.count('iron_ingot'))
+
+  // ---------- the village ----------
+  // A house counts as "at the village" when it's within 160 blocks of it (or there's no village).
+  const houseAtVillage = () => {
+    const home = house.home()
+    const c = village && village.center()
+    return !!home && (!c || home.distanceTo(c) <= 160)
+  }
+  // A house far from the village that isn't finished yet: start a new one by the village instead.
+  function moveHouseToVillage () {
+    const c = village && village.center()
+    const home = house.home()
+    if (c && home && !house.isFurnished() && !houseAtVillage()) {
+      house.abandon(`it's ${Math.round(home.distanceTo(c))} blocks from the village`)
+      s.say("My old house is too far from the village, I'll build a new one next to it.")
+    }
+  }
+  // Somewhere to sleep tonight that's close: its own house (walls and roof done).
+  const houseForTonight = () => {
+    const home = house.home()
+    return !!home && house.canShelter() && bot.entity.position.distanceTo(home) <= 64
+  }
+  let bedTries = 0
+  let bedNight = -1
+  let ownBedTries = 0
+  bot.on('wake', () => { ownBedTries = 0 })
+  setInterval(() => { if (!s.isNight()) ownBedTries = 0 }, 10000)
+  async function sleepInVillageBed () {
+    const bed = village.findBed()
+    if (!bed) throw new Error('no free bed in the village')
+    bedTries++
+    console.log(`[bot] Going to sleep in a village bed at ${bed.position}`)
+    await bot.pathfinder.goto(new GoalNear(bed.position.x, bed.position.y, bed.position.z, 2))
+    await bot.sleep(bed)
+    s.say('Good night!')
+    bedTries = 0
+    while (bot.isSleeping && running) await sleep(1000)
+  }
 
   const goalsList = [
     {
@@ -81,9 +133,18 @@ function createBrain (bot, s, house) {
         if (!enemy) return
         await s.equipBestWeapon()
         const dist = enemy.position.distanceTo(bot.entity.position)
-        const ranged = enemy.name === 'skeleton' || enemy.name === 'stray' || enemy.name === 'bogged'
-        // Without a sword or axe it only fights when it's at full health.
-        const canFight = bot.health >= (s.hasWeapon() ? 12 : 20) && enemy.name !== 'creeper' && !(ranged && dist > 6)
+        // Without a sword or axe it only fights when it's at full health; in iron armour it keeps fighting
+        // down to 8 health. Creepers: always run. Archers (skeletons): running just gets it shot in the
+        // back (85 of last night's 226 escapes), so it charges them when it can reach them.
+        const minHealth = !s.hasWeapon() ? 20 : s.ironArmorWorn() >= 2 ? 8 : 12
+        // Pillagers come in groups with crossbows: only with iron armour on.
+        const canFight = bot.health >= minHealth && enemy.name !== 'creeper' &&
+          !(enemy.name === 'pillager' && s.ironArmorWorn() < 2)
+        if (!canFight && s.isNight() && enemy.name !== 'creeper' && dist > 3 && !bot.entity.isInWater) {
+          // At night, outrunning monsters rarely works (it died 25 times last night): dig in instead.
+          console.log(`[bot] ${enemy.name} nearby at night and I'm too weak to fight (health ${Math.round(bot.health)}): digging in`)
+          try { await s.nightShelter(); return } catch (err) { console.log(`[bot] Can't dig in here: ${err.message}`) }
+        }
         if (canFight) {
           console.log(`[bot] Fighting ${enemy.name} (${Math.round(dist)} blocks away, health ${Math.round(bot.health)})`)
           await s.fight(enemy)
@@ -131,10 +192,15 @@ function createBrain (bot, s, house) {
       }
     },
     {
+      name: 'wear armour',
+      needed: () => s.armorToWear().length > 0,
+      run: () => s.wearArmor()
+    },
+    {
       name: 'cook food',
       // In daylight (or at home), with raw meat and a furnace around (or one to put down).
       needed: () => Date.now() > cookPausedUntil && !!s.rawFood() && (!s.isNight() || (!!house.home() && bot.entity.position.distanceTo(house.home()) < 6)) &&
-        (s.count('furnace') > 0 || !!bot.findBlock({ matching: bot.registry.blocksByName.furnace.id, maxDistance: 32 })),
+        (s.count('furnace') > 0 || !!s.findNear('furnace')),
       run: async () => {
         try {
           await s.cookFood()
@@ -143,6 +209,30 @@ function createBrain (bot, s, house) {
           throw err
         }
       }
+    },
+    {
+      name: 'sleep in my bed',
+      // Its own bed in its bag and no house or village bed tonight: put it down, sleep, take it along again.
+      // Sleeping keeps phantoms away (they come after 3 nights without sleep).
+      needed: () => s.isNight() && bot.food >= 6 && !houseForTonight() && ownBedTries < 2 &&
+        bot.inventory.items().some((i) => i.name.endsWith('_bed')) &&
+        !(village && village.center() && village.distance() <= 64 && village.findBed()),
+      run: async () => {
+        ownBedTries++
+        await s.sleepInOwnBed()
+        ownBedTries = 0
+      }
+    },
+    {
+      name: 'sleep in the village',
+      // No house to go to yet: sleep in a free village bed (that also makes the village its respawn point).
+      // A few failed tries (no way in, monsters nearby) and it digs a shelter instead.
+      needed: () => {
+        if (!s.isNight() || bot.food < 6 || !village || !village.center() || houseForTonight()) return false
+        if (bot.time.day !== bedNight) { bedNight = bot.time.day; bedTries = 0 }
+        return bedTries < 3 && village.distance() <= 64 && !!village.findBed()
+      },
+      run: () => sleepInVillageBed()
     },
     {
       name: 'shelter for the night',
@@ -180,6 +270,16 @@ function createBrain (bot, s, house) {
       // Hungry, or hurt with nothing to eat (it can't heal without food): go hunting.
       needed: () => (bot.food < 10 || (bot.health <= 14 && bot.food < 18)) && !s.hasFood() && !s.rawFood(),
       run: async () => { if (!await s.huntForFood()) await s.explore() }
+    },
+    {
+      // A bed to carry around as soon as it has 3 wool of one colour.
+      name: 'make a bed',
+      needed: () => !!s.woolColorForBed() && !bot.inventory.items().some((i) => i.name.endsWith('_bed')) && s.count(s.isLog) + s.count(s.isPlanks) / 4 >= 1,
+      run: async () => {
+        await s.ensurePlanks(3)
+        await s.craft(`${s.woolColorForBed()}_bed`)
+        s.say('I made a bed, no more phantoms for me.')
+      }
     },
     {
       name: 'gather wood',
@@ -234,7 +334,7 @@ function createBrain (bot, s, house) {
       name: 'make a furnace',
       // A furnace placed nearby counts too (otherwise it crafts a new one every time it smelts something).
       needed: () => s.count('furnace') === 0 &&
-        !bot.findBlock({ matching: bot.registry.blocksByName.furnace.id, maxDistance: 32 }),
+        !s.findNear('furnace'),
       run: async () => {
         if (s.count('cobblestone') < 8) return gather(isStone, 'stone')
         await s.craft('furnace')
@@ -242,30 +342,59 @@ function createBrain (bot, s, house) {
       }
     },
     {
+      // No village known yet: go looking for one (it spots villagers and bells by itself), in long trips
+      // that turn a little each time. After 40 trips (~1200 blocks) without one it gives up and lives at its house.
+      name: 'look for a village',
+      needed: () => !!village && !village.center() && villageSearches < 40 && s.hasAny(STONE_OR_BETTER),
+      run: async () => {
+        villageSearches++
+        console.log(`[bot] Looking for a village (trip ${villageSearches}/40)`)
+        await s.explore(true)
+        if (villageSearches >= 40 && !village.center()) s.say("I couldn't find a village, I'll stay at my house.")
+      }
+    },
+    {
+      // Living in a village: stay around it (it walks back in short legs when it's far away).
+      name: 'go to the village',
+      needed: () => !!village && !!village.center() && village.distance() > 80,
+      run: async () => {
+        console.log(`[bot] Heading back to the village (${Math.round(village.distance())} blocks away)`)
+        await s.walkToward(village.center(), 32)
+      }
+    },
+    {
       // After dying it respawns at world spawn, maybe hundreds of blocks away: walk back in legs.
       name: 'go back to the house',
-      needed: () => !!house.home() && !house.isFurnished() && bot.entity.position.distanceTo(house.home()) > 64,
+      needed: () => houseAtVillage() && !house.isFurnished() && bot.entity.position.distanceTo(house.home()) > 64,
       run: async () => {
         const home = house.home()
-        const me = bot.entity.position
-        const toHome = home.minus(me)
-        toHome.y = 0
-        // When planning a leg takes too long (water, cliffs), try shorter legs, a bit to the side.
-        const leg = Math.min(48 / 2 ** Math.min(homeLegFails, 2), toHome.norm())
-        const dir = toHome.normalize()
-        const turn = homeLegFails === 0 ? 0 : (Math.random() - 0.5) * (Math.PI / 2)
-        const target = me.offset(
-          (dir.x * Math.cos(turn) - dir.z * Math.sin(turn)) * leg, 0,
-          (dir.x * Math.sin(turn) + dir.z * Math.cos(turn)) * leg)
-        console.log(`[bot] Heading back to my house (${Math.round(me.distanceTo(home))} blocks away)`)
-        try {
-          await bot.pathfinder.goto(new GoalNearXZ(target.x, target.z, 4))
-          homeLegFails = 0
-        } catch (err) {
-          homeLegFails++
-          throw err
-        }
+        console.log(`[bot] Heading back to my house (${Math.round(bot.entity.position.distanceTo(home))} blocks away)`)
+        await s.walkToward(home, 32)
       }
+    },
+    {
+      name: 'make iron gear',
+      needed: () => gearMissing().some(([, iron]) => s.count('iron_ingot') >= iron),
+      run: async () => {
+        const [name] = gearMissing().find(([, iron]) => s.count('iron_ingot') >= iron)
+        if (/pickaxe|sword|axe/.test(name)) await s.ensureSticks(2)
+        await s.craft(name)
+        s.say(`I made an ${name.replace('_', ' ')}!`)
+        await s.wearArmor()
+        if (gearMissing().length === 0) s.say('I have full iron gear now!')
+      }
+    },
+    {
+      name: 'smelt iron',
+      // Smelt in batches of up to 16, once it has all the raw iron it needs (or 8 of it).
+      needed: () => gearMissing().length > 0 && s.count('raw_iron') > 0 &&
+        s.count('raw_iron') >= Math.min(8, ironNeeded()),
+      run: () => s.smelt('raw_iron', Math.min(16, s.count('raw_iron'), ironNeeded()))
+    },
+    {
+      name: 'mine iron',
+      needed: () => gearMissing().length > 0 && s.hasAny(STONE_OR_BETTER) && ironNeeded() > s.count('raw_iron'),
+      run: () => s.mineIron()
     },
     {
       name: 'gather wood for the house',
@@ -309,8 +438,16 @@ function createBrain (bot, s, house) {
       needed: () => !house.isFurnished() && s.count('torch') < TORCHES_WANTED + 4,
       run: async () => {
         if (s.count('coal') + s.count('charcoal') === 0) {
+          // Mine coal. Only if it really can't find any (after 8 tries) does it burn logs into charcoal.
+          if (coalTries < 8 && s.hasAny(STONE_OR_BETTER.concat('wooden_pickaxe'))) {
+            if (await s.mineCoal() > 0) coalTries = 0
+            else coalTries++
+            return
+          }
           const log = bot.inventory.items().find((i) => s.isLog(i.name))
           if (!log) return gather(s.isLog, 'logs')
+          console.log("[bot] Couldn't find coal, making charcoal from logs instead")
+          coalTries = 0
           return s.smelt(log.name, 2) // logs -> charcoal
         }
         await s.ensureSticks(1)
@@ -400,6 +537,7 @@ function createBrain (bot, s, house) {
   async function loop () {
     while (running) {
       await s.tidyInventory().catch(() => {}) // only does something when the inventory is nearly full
+      moveHouseToVillage()
       const goal = goalsList.find((g) => g.needed())
       if (!goal) {
         current = 'relaxing at home'
@@ -456,6 +594,12 @@ function createBrain (bot, s, house) {
       if (bot.collectBlock.cancelTask) bot.collectBlock.cancelTask().catch(() => {})
     },
     isRunning: () => running,
+    // Everything it wants to do, top to bottom, and whether each still needs doing (for the dashboard and "plan").
+    plan: () => goalsList.map((g) => {
+      let todo = false
+      try { todo = !!g.needed() } catch (err) { }
+      return { name: g.name, todo, current: g.name === current }
+    }),
     stats: () => ({ fightsWon, fled }),
     status: () => current
   }

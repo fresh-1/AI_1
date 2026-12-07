@@ -1,3 +1,6 @@
 node_modules/
 test-server/
 house.json
+village.json
+memory.json
+house-*.json

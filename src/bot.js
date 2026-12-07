@@ -8,6 +8,8 @@ const { createSkills } = require('./skills')
 const { createBrain } = require('./brain')
 const { createHouseBuilder } = require('./house')
 const { startDashboard } = require('./dashboard')
+const { createVillage } = require('./village')
+const { createMemory } = require('./memory')
 const config = { ...require('../config.json') }
 // Optional overrides for testing, e.g. BOT_PORT=25566 npm start
 if (process.env.BOT_PORT) config.port = Number(process.env.BOT_PORT)
@@ -26,6 +28,8 @@ bot.loadPlugin(collectBlock)
 bot.loadPlugin(pvp)
 
 let brain = null
+let village = null
+let memory = null
 
 bot.once('spawn', () => {
   // Keep a hair's breadth (0.01 block) between the bot and walls. With the exact player width,
@@ -90,16 +94,32 @@ bot.once('spawn', () => {
     bot.on('physicsTick', () => bot.pvp.update())
   }
   addTimeouts()
+  // The path-finder thinks for up to 40 ms of every 50 ms tick by default, which made the bot stutter
+  // (on top of everything else it does). 20 ms keeps its movement smooth; long walks are split into short legs.
+  bot.pathfinder.tickTimeout = 20
 
   const skills = createSkills(bot)
-  const house = createHouseBuilder(bot, skills)
-  brain = createBrain(bot, skills, house)
+  village = createVillage(bot, skills)
+  skills.setVillage(village)
+  // Never dig through village houses, paths or fields on the way somewhere (shared with gentleMoves).
+  moves.exclusionAreasBreak.push((block) => skills.isVillageBuilt(block) ? 100 : 0)
+  // Deep water (head under water too) costs a lot extra: it used to walk along lake beds, run out of air,
+  // swim up and walk straight back in. Shallow water is fine.
+  moves.exclusionAreasStep.push((block) => {
+    if (!block || !block.name || !block.name.includes('water')) return 0
+    return (bot.blockAt(block.position.offset(0, 1, 0))?.name || '').includes('water') ? 60 : 0
+  })
+  const house = createHouseBuilder(bot, skills, village)
+  brain = createBrain(bot, skills, house, village)
+  memory = createMemory(bot, skills, village)
   if (config.dashboard !== false) {
     const viewerPort = startViewer()
     startDashboard(bot, {
       port: config.dashboardPort || 3000,
       brain,
       house,
+      village,
+      memory,
       viewerPort,
       runCommand: (cmd, who) => commands[cmd](who)
     })
@@ -263,7 +283,7 @@ function goalSpot (goal) {
 }
 
 // Short walks try a path without (much) digging first, and only dig through when there's no other way
-// (adapted from Mindcraft's goToGoal, MIT licence). The trial runs for at most 150 ms.
+// (adapted from Mindcraft's goToGoal, MIT licence). The trial runs for at most 40 ms (longer stalls the bot).
 // It uses getPathFromTo, which, unlike getPathTo, doesn't disturb a path the bot is already following.
 const DEBUG = !!process.env.BOT_DEBUG
 function useGentlePath (goal) {
@@ -274,7 +294,7 @@ function useGentlePath (goal) {
   if (dist > 40) return () => {}
   let result = null
   try {
-    result = bot.pathfinder.getPathFromTo(gentleMoves, bot.entity.position, goal, { timeout: 150 }).next().value.result
+    result = bot.pathfinder.getPathFromTo(gentleMoves, bot.entity.position, goal, { timeout: 40 }).next().value.result
   } catch (err) { return () => {} }
   if (!result || result.status !== 'success') return () => {}
   if (DEBUG) console.log(`[debug] walking without digging (${Math.round(dist)} blocks, ${result.path.length} steps)`)
@@ -329,7 +349,7 @@ function pauseBrain () {
 }
 
 const commands = {
-  help: () => bot.chat('Commands: play, stop, status, inventory, come, follow, where'),
+  help: () => bot.chat('Commands: play, stop, status, plan, places, inventory, come, follow, where, village (stand in the village I should live in)'),
   play: () => {
     brain.start()
     bot.chat('Playing on my own!')
@@ -367,6 +387,21 @@ const commands = {
   }
 }
 commands.hi = (who) => bot.chat(`Hello ${who}!`)
+commands.plan = () => {
+  const todo = brain.plan().filter((g) => g.todo).map((g) => g.name)
+  bot.chat(todo.length ? `Now: ${brain.status()}. Still to do: ${todo.slice(0, 6).join(', ')}` : 'Nothing left to do!')
+}
+commands.places = () => {
+  const list = memory.places().map((p) => `${p.type} at ${p.x} ${p.y} ${p.z}`)
+  bot.chat(list.length ? `I know: ${list.join('; ')}`.slice(0, 250) : "I haven't found anything special yet.")
+}
+commands.village = (who) => {
+  const target = findPlayer(who)
+  if (!target || !village) return bot.chat("I can't see you. Come closer!")
+  village.set(target.position, `${who} showed me the village`)
+  const c = village.center()
+  bot.chat(`OK, the village at ${c.x}, ${c.y}, ${c.z} is my home now.`)
+}
 
 bot.on('chat', (username, message) => {
   if (username === bot.username || !brain) return

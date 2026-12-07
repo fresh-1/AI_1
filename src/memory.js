@@ -1,0 +1,92 @@
+// What the bot knows about the world: places it has found by itself (villages, dungeons, mineshafts,
+// ruined portals, strongholds, diamonds...), saved in memory.json and shown on the dashboard.
+// It spots them from tell-tale blocks within 24 blocks. The search takes ~30-60 ms, so it only looks again
+// after walking 16 blocks.
+const fs = require('fs')
+const path = require('path')
+const Vec3 = require('vec3')
+
+const SAVE_FILE = path.join(__dirname, '..', 'memory.json')
+// Tell-tale block -> what it means.
+const SIGNS = {
+  bell: 'village',
+  spawner: 'monster spawner (dungeon)',
+  rail: 'mineshaft',
+  cobweb: 'mineshaft',
+  end_portal_frame: 'stronghold (End portal)',
+  crying_obsidian: 'ruined portal',
+  nether_portal: 'Nether portal',
+  diamond_ore: 'diamonds',
+  deepslate_diamond_ore: 'diamonds',
+  prismarine_bricks: 'ocean monument',
+  chiseled_sandstone: 'desert temple',
+  mossy_stone_bricks: 'ruins or stronghold'
+}
+const SAME_PLACE = 48 // two finds closer than this are the same place
+
+function createMemory (bot, s, village) {
+  const places = load()
+  let lastScan = { pos: null }
+
+  function load () {
+    try {
+      return JSON.parse(fs.readFileSync(SAVE_FILE, 'utf8')).places || []
+    } catch (err) {
+      return []
+    }
+  }
+  function save () {
+    fs.writeFileSync(SAVE_FILE, JSON.stringify({ places }, null, 2))
+  }
+
+  function remember (type, pos, quiet = false) {
+    const p = pos.floored()
+    if (places.some((pl) => pl.type === type && new Vec3(pl.x, pl.y, pl.z).distanceTo(p) < SAME_PLACE)) return
+    places.push({ type, x: p.x, y: p.y, z: p.z, found: new Date().toISOString() })
+    save()
+    console.log(`[memory] Found a ${type} at ${p}`)
+    if (!quiet) s.say(`I found a ${type} at ${p.x}, ${p.y}, ${p.z}!`)
+    if (type === 'village' && village && !village.center()) village.set(p, 'Found a village bell')
+  }
+
+  function scan () {
+    if (!bot.entity) return
+    const me = bot.entity.position
+    if (lastScan.pos && me.distanceTo(lastScan.pos) < 16) return // nothing new to see
+    lastScan = { pos: me.clone() }
+    const ids = Object.keys(SIGNS).map((n) => bot.registry.blocksByName[n]?.id).filter((id) => id !== undefined)
+    const found = bot.findBlocks({ matching: ids, maxDistance: 24, count: 40 })
+    for (const p of found) {
+      const b = bot.blockAt(p)
+      if (!b) continue
+      // Rails and cobwebs on their own can be anything; a mineshaft has both.
+      if ((b.name === 'rail' || b.name === 'cobweb') &&
+        !found.some((q) => bot.blockAt(q)?.name === (b.name === 'rail' ? 'cobweb' : 'rail'))) continue
+      remember(SIGNS[b.name], p)
+    }
+    // Pillagers come in groups around their outpost: remember it so it stays away (one killed it).
+    const pillagers = Object.values(bot.entities).filter((e) => e.name === 'pillager' && e.position.distanceTo(me) < 48)
+    if (pillagers.length >= 2) {
+      const sum = pillagers.reduce((a, e) => a.plus(e.position), new Vec3(0, 0, 0))
+      remember('pillager outpost', sum.scaled(1 / pillagers.length))
+    }
+    // A village also shows by its villagers (see village.js); note it here too.
+    if (village && village.center()) remember('village', village.center(), true)
+  }
+  setInterval(() => { try { scan() } catch (err) { /* world changing under us */ } }, 5000)
+
+  // Places to keep away from, and how far.
+  const DANGER = { 'pillager outpost': 80 }
+  function dangerNear (pos) {
+    return places.find((pl) => DANGER[pl.type] && Math.hypot(pl.x - pos.x, pl.z - pos.z) < DANGER[pl.type]) || null
+  }
+  s.setDangerCheck(dangerNear)
+
+  return {
+    places: () => places.slice(),
+    dangerNear,
+    remember
+  }
+}
+
+module.exports = { createMemory }

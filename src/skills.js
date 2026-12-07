@@ -16,6 +16,46 @@ function createSkills (bot) {
   let reserved = () => false
   const setReserved = (fn) => { reserved = fn }
 
+  // The nearest block of a kind within `maxDistance`, remembered for `ttl` ms. Searching all blocks
+  // around takes 50-300 ms on this server and freezes the bot meanwhile, and some goals ask every loop.
+  const nearCache = new Map()
+  function findNear (name, maxDistance = 32, ttl = 8000) {
+    const key = `${name}/${maxDistance}`
+    const c = nearCache.get(key)
+    if (c && Date.now() - c.t < ttl) {
+      if (!c.pos) return null
+      const b = bot.blockAt(c.pos)
+      if (b && b.name === name && c.pos.distanceTo(bot.entity.position) <= maxDistance) return b
+    }
+    const id = reg().blocksByName[name]?.id
+    const b = id === undefined ? null : bot.findBlock({ matching: id, maxDistance })
+    nearCache.set(key, { t: Date.now(), pos: b ? b.position : null })
+    return b
+  }
+
+  // Places to stay away from (see memory.js), e.g. a pillager outpost.
+  let dangerNear = () => null
+  const setDangerCheck = (fn) => { dangerNear = fn }
+
+  // The village (see village.js): the bot stays around it and never takes its buildings apart.
+  let village = null
+  const setVillage = (v) => { village = v }
+  const VILLAGE_RADIUS = 56
+  const BUILT = /planks|cobblestone|glass|_door|_stairs|_slab|fence|_bed|bell|hay_block|composter|barrel|lectern|smoker|blast_furnace|table|grindstone|loom|stonecutter|brewing|cauldron|torch|lantern|terracotta|_wool|bookshelf|_wall|_stripped|chest|furnace|ladder|_carpet|dirt_path|farmland/
+  // A block that is part of the village: anything man-made, and logs that aren't part of a tree (no leaves next to them).
+  function isVillageBuilt (b) {
+    const c = village && village.center()
+    if (!c || !b || Math.hypot(b.position.x - c.x, b.position.z - c.z) > VILLAGE_RADIUS) return false
+    if (BUILT.test(b.name)) return true
+    if (b.name.endsWith('_log') || b.name.endsWith('_wood')) {
+      for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1], [0, 2, 0]]) {
+        if ((bot.blockAt(b.position.offset(dx, dy, dz))?.name || '').includes('leaves')) return false
+      }
+      return true
+    }
+    return false
+  }
+
   // ---------- inventory helpers ----------
   function count (match) {
     const test = typeof match === 'function' ? match : (name) => name === match
@@ -62,14 +102,41 @@ function createSkills (bot) {
     return known === 0 ? 0 : water / known
   }
 
-  async function explore () {
+  // far: searching for something far away (a village): 32-block trips keeping roughly the same
+  // direction, so it covers new ground.
+  async function explore (far = false) {
+    if (far && bot.health > 8) {
+      heading += (Math.random() - 0.5) * (Math.PI / 6)
+      const p = bot.entity.position.clone()
+      for (let tries = 0; tries < 4 && waterAlong(p, heading, 32) > 0.5; tries++) turnAround()
+      let target = p.offset(Math.cos(heading) * 32, 0, Math.sin(heading) * 32)
+      for (let tries = 0; tries < 6 && dangerNear(target); tries++) {
+        heading += Math.PI / 3
+        target = p.offset(Math.cos(heading) * 32, 0, Math.sin(heading) * 32)
+      }
+      console.log(`[bot] Searching further away... (at ${p.floored()}, heading for ${target.floored()})`)
+      try {
+        await walkToward(target, 32)
+      } finally {
+        if (bot.entity.position.distanceTo(p) < 6) turnAround()
+      }
+      return
+    }
     heading += (Math.random() - 0.5) * (Math.PI / 3)
     // Badly hurt: short trips, and no jumping down more than 2 blocks (a fall or a lava pool would kill it).
     const careful = bot.health <= 8
-    const dist = careful ? 16 + Math.random() * 8 : 32 + Math.random() * 32
+    // Short legs plan quickly (long ones left the bot standing still while the path-finder thought).
+    const dist = careful ? 16 + Math.random() * 8 : 24 + Math.random() * 16
     const p = bot.entity.position.clone()
+    // Living in a village: don't wander more than ~64 blocks from it, turn back towards it.
+    const c = village && village.center()
+    if (c && Math.hypot(p.x - c.x, p.z - c.z) > 64) heading = Math.atan2(c.z - p.z, c.x - p.x) + (Math.random() - 0.5) * (Math.PI / 3)
     for (let tries = 0; tries < 4 && waterAlong(p, heading, dist) > 0.5; tries++) turnAround()
-    const target = p.offset(Math.cos(heading) * dist, 0, Math.sin(heading) * dist)
+    let target = p.offset(Math.cos(heading) * dist, 0, Math.sin(heading) * dist)
+    for (let tries = 0; tries < 6 && dangerNear(target); tries++) {
+      heading += Math.PI / 3
+      target = p.offset(Math.cos(heading) * dist, 0, Math.sin(heading) * dist)
+    }
     console.log(`[bot] Exploring to find resources${careful ? " (carefully, I'm hurt)" : ''}... (at ${p.floored()}, heading for ${target.floored()})`)
     const moves = bot.pathfinder.movements
     const oldDrop = moves.maxDropDown
@@ -88,6 +155,100 @@ function createSkills (bot) {
     }
   }
 
+  // Long walks go in short legs: each one plans quickly, so the bot doesn't stand still thinking.
+  // When a leg takes too long to plan (water, cliffs), the next ones are shorter and a bit to the side.
+  let legFails = 0
+  async function walkToward (target, maxLeg = 32) {
+    const me = bot.entity.position
+    const dx = target.x - me.x
+    const dz = target.z - me.z
+    const dist = Math.hypot(dx, dz)
+    if (dist < 3) return
+    const leg = Math.min(maxLeg / 2 ** Math.min(legFails, 2), dist)
+    const turn = legFails === 0 ? 0 : (Math.random() - 0.5) * (Math.PI / 2)
+    const ux = dx / dist
+    const uz = dz / dist
+    const x = me.x + (ux * Math.cos(turn) - uz * Math.sin(turn)) * leg
+    const z = me.z + (ux * Math.sin(turn) + uz * Math.cos(turn)) * leg
+    try {
+      await bot.pathfinder.goto(new goals.GoalNearXZ(x, z, leg >= dist ? 2 : 4))
+      legFails = 0
+    } catch (err) {
+      legFails++
+      throw err
+    }
+  }
+
+  // ---------- mining ore ----------
+  // Ore is mostly underground (iron around y 16, coal anywhere in stone). Mine any it can find within
+  // 32 blocks; otherwise dig down in steps of 12 blocks to `deepY` (the path-finder digs the way and
+  // won't dig next to lava or water), then tunnel sideways looking for more.
+  const IRON_ORES = ['iron_ore', 'deepslate_iron_ore']
+  const COAL_ORES = ['coal_ore', 'deepslate_coal_ore']
+  let tunnelHeading = Math.random() * Math.PI * 2
+  async function mineOre (ores, label, deepY) {
+    const got = await collect((n) => ores.includes(n), 3, 32)
+    if (got > 0) return got
+    const p = bot.entity.position
+    if (p.y > deepY + 4) {
+      const target = Math.max(deepY, Math.floor(p.y) - 12)
+      console.log(`[bot] No ${label} in sight, digging down to y ${target}`)
+      await bot.pathfinder.goto(new goals.GoalY(target), 30000).catch(() => {})
+      if (bot.entity.position.y < p.y - 2) return 0
+      tunnelHeading += Math.PI / 2 // couldn't get down here: move along a bit
+    }
+    tunnelHeading += (Math.random() - 0.5) * (Math.PI / 4)
+    const to = p.offset(Math.cos(tunnelHeading) * 16, 0, Math.sin(tunnelHeading) * 16)
+    console.log(`[bot] No ${label} in sight, tunnelling towards ${to.floored()}`)
+    const before = bot.entity.position.clone()
+    await walkToward(to, 16).catch(() => {})
+    if (bot.entity.position.distanceTo(before) < 3) tunnelHeading += Math.PI / 2
+    return 0
+  }
+  async function mineIron () {
+    const got = await mineOre(IRON_ORES, 'iron', 16)
+    // Coal for the furnace on the way, when it's right there.
+    if (got === 0 && count('coal') < 16) await collect((n) => COAL_ORES.includes(n), 2, 12).catch(() => {})
+    return got
+  }
+  const mineCoal = () => mineOre(COAL_ORES, 'coal', 48)
+
+  // ---------- armour ----------
+  const ARMOR_SLOTS = { _helmet: ['head', 5], _chestplate: ['torso', 6], _leggings: ['legs', 7], _boots: ['feet', 8] }
+  const ARMOR_RANK = ['leather', 'golden', 'chainmail', 'iron', 'diamond', 'netherite']
+  // How many armour pieces of iron or better it's wearing.
+  const ironArmorWorn = () => [5, 6, 7, 8].filter((s) => wornIn(s) && armorRank(wornIn(s).name) >= 3).length
+  const armorSlot = (name) => Object.entries(ARMOR_SLOTS).find(([end]) => name.endsWith(end))?.[1]
+  const armorRank = (name) => ARMOR_RANK.indexOf(name.split('_')[0])
+  const wornIn = (slot) => bot.inventory.slots[slot]
+  // Armour in its bag that is better than what it's wearing in that slot.
+  function armorToWear () {
+    return bot.inventory.items().filter((i) => {
+      const s = armorSlot(i.name)
+      if (!s) return false
+      const worn = wornIn(s[1])
+      if (!worn) return true
+      return armorRank(i.name) > armorRank(worn.name) ||
+        (armorRank(i.name) === armorRank(worn.name) && !goodCondition(worn) && goodCondition(i))
+    })
+  }
+  async function wearArmor () {
+    for (const item of armorToWear()) {
+      await bot.equip(item, armorSlot(item.name)[0])
+      console.log(`[bot] Put on ${item.name.replace(/_/g, ' ')}`)
+    }
+  }
+  // Still more than 10% left before it breaks?
+  function goodCondition (item) {
+    const max = item.maxDurability || reg().itemsByName[item.name]?.maxDurability
+    if (!max) return true
+    return (max - (item.durabilityUsed || 0)) / max > 0.1
+  }
+  // Has it got this item (in good condition), in its bag or on it? A nearly broken one doesn't count,
+  // so it makes a new one before the old one breaks.
+  const hasGear = (name) => bot.inventory.items().some((i) => i.name === name && goodCondition(i)) ||
+    [5, 6, 7, 8].some((s) => wornIn(s)?.name === name && goodCondition(wornIn(s)))
+
   // ---------- gathering ----------
   // Collect up to `amount` blocks whose name passes `test`. Returns how many it found.
   // Wood: it picks the nearest tree and chops the whole tree. Stone and the rest: the nearest
@@ -101,7 +262,7 @@ function createSkills (bot) {
     })
       .map((p) => bot.blockAt(p))
       // Never gather from the house itself (its log corners and cobblestone used to look like the nearest wood and stone).
-      .filter((b) => b && !reserved(b.position) && safeToMine(b))
+      .filter((b) => b && !reserved(b.position) && !isVillageBuilt(b) && !cantReachBlock(b.position) && safeToMine(b))
       .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me)) // findBlocks isn't strictly nearest-first
 
     let blocks
@@ -121,8 +282,23 @@ function createSkills (bot) {
       blocks = pool.sort((a, b) => a.position.distanceTo(first.position) - b.position.distanceTo(first.position)).slice(0, amount)
     }
     if (blocks.length === 0) return 0
-    await bot.collectBlock.collect(blocks, { ignoreNoPath: true })
+    try {
+      await bot.collectBlock.collect(blocks, { ignoreNoPath: true })
+    } catch (err) {
+      // Couldn't plan a way there: leave these blocks alone for 5 minutes and pick others next time.
+      if (/too? long|no path|path/i.test(err.message)) for (const b of blocks) unreachable.set(key(b.position), Date.now())
+      throw err
+    }
     return blocks.length
+  }
+  const unreachable = new Map() // "x,y,z" -> when it failed
+  const key = (p) => `${p.x},${p.y},${p.z}`
+  function cantReachBlock (pos) {
+    const t = unreachable.get(key(pos))
+    if (t === undefined) return false
+    if (Date.now() - t < 5 * 60000) return true
+    unreachable.delete(key(pos))
+    return false
   }
 
   // All logs of one tree: logs of the same kind connected to `start` (also diagonally), bottom-up.
@@ -239,7 +415,7 @@ function createSkills (bot) {
   // ---------- can it walk there? ----------
   // A short path search without digging or placing blocks (adapted from Mindcraft's world.isClearPath, MIT licence).
   // Used so the bot ignores monsters behind walls or in caves under it, and items it can't get to.
-  // Results are cached for 3 s per entity; each search runs at most 60 ms.
+  // Results are cached for 3 s per entity; each search runs at most 25 ms (longer stalls the bot).
   let noDig = null
   function noDigMoves () {
     if (!noDig) {
@@ -252,7 +428,7 @@ function createSkills (bot) {
     return noDig
   }
   const reachCache = new Map() // entity id -> { t, ok }
-  function canReach (e, maxMs = 60) {
+  function canReach (e, maxMs = 25) {
     const d = e.position.distanceTo(bot.entity.position)
     if (d < 2.5) return true
     const c = reachCache.get(e.id)
@@ -312,37 +488,20 @@ function createSkills (bot) {
     throw new Error(`no free spot to place ${itemName}${lastErr ? ` (${lastErr.message})` : ''}`)
   }
 
-  // Use any crafting table within 32 blocks. Otherwise put one down, and pick it up again
-  // after crafting (see craft), so it doesn't leave tables all over the world.
-  let tempTable = null
+  // Use any crafting table within 32 blocks; otherwise put one down and leave it there for next time
+  // (it used to pick it up again after every craft and put it back down for the next one).
   async function getCraftingTable () {
-    let table = bot.findBlock({ matching: reg().blocksByName.crafting_table.id, maxDistance: 32 })
+    let table = findNear('crafting_table', 32, 2000)
     if (!table) {
       if (count('crafting_table') === 0) {
         await ensurePlanks(4) // a crafting table takes 4 planks
         await craft('crafting_table')
       }
       table = await placeBlockNearby('crafting_table')
-      tempTable = table.position
+      nearCache.clear()
     }
     if (bot.entity.position.distanceTo(table.position) > 3) await goNear(table.position, 2)
     return table
-  }
-
-  // Pick up a crafting table or furnace the bot put down just to use once (never the house's own).
-  async function pickUpTemporary (name) {
-    const pos = name === 'furnace' ? tempFurnace : tempTable
-    if (!pos) return
-    if (name === 'furnace') tempFurnace = null
-    else tempTable = null
-    const block = bot.blockAt(pos)
-    if (!block || block.name !== name || reserved(pos)) return
-    try {
-      if (bot.tool) await bot.tool.equipForBlock(block, {}) // a furnace needs a pickaxe to drop
-      await bot.dig(block, true)
-      await sleep(300)
-      await pickUpNearbyItems()
-    } catch (err) { /* leave it there */ }
   }
 
   // Craft `times` batches of `name` (one batch = one use of the recipe).
@@ -360,14 +519,10 @@ function createSkills (bot) {
     }
     if (!recipe) throw new Error(`missing materials for ${name}`)
     const before = count(name)
-    try {
-      await bot.craft(recipe, times, table)
-      // The inventory update can arrive a moment after crafting: wait for it, or the brain thinks the
-      // item is still missing and crafts another (it once made 3 stone pickaxes in a row).
-      for (let t = 0; t < 15 && count(name) <= before; t++) await sleep(100)
-    } finally {
-      if (table) await pickUpTemporary('crafting_table')
-    }
+    await bot.craft(recipe, times, table)
+    // The inventory update can arrive a moment after crafting: wait for it, or the brain thinks the
+    // item is still missing and crafts another (it once made 3 stone pickaxes in a row).
+    for (let t = 0; t < 15 && count(name) <= before; t++) await sleep(100)
     console.log(`[bot] Crafted ${name} x${times}`)
   }
 
@@ -388,9 +543,20 @@ function createSkills (bot) {
 
   // Junk the bot picks up while digging. When the inventory is nearly full, throw some away
   // (keeping a little dirt and cobblestone for shelters and building).
-  const JUNK = { dirt: 16, gravel: 0, sand: 64, granite: 0, diorite: 0, andesite: 0, tuff: 0, flint: 0, wheat_seeds: 0, rotten_flesh: 0, cobbled_deepslate: 16, deepslate: 0, calcite: 0, pointed_dripstone: 0 }
+  // What it throws away (and doesn't pick back up), and how many it keeps of each.
+  const JUNK = {
+    dirt: 16, gravel: 0, sand: 64, granite: 0, diorite: 0, andesite: 0, tuff: 0, flint: 0, wheat_seeds: 0,
+    rotten_flesh: 0, cobbled_deepslate: 16, deepslate: 0, calcite: 0, pointed_dripstone: 0,
+    leaf_litter: 0, firefly_bush: 0, bush: 0, short_grass: 0, tall_grass: 0, fern: 0, dead_bush: 0, vine: 0,
+    egg: 0, blue_egg: 0, brown_egg: 0, kelp: 0, seagrass: 0, pink_petals: 0, wildflowers: 0, short_dry_grass: 0,
+    tall_dry_grass: 0, dandelion: 0, poppy: 0, azure_bluet: 0, oxeye_daisy: 0, cornflower: 0, allium: 0,
+    lily_of_the_valley: 0, red_tulip: 0, orange_tulip: 0, white_tulip: 0, pink_tulip: 0, blue_orchid: 0,
+    moss_carpet: 0, glow_lichen: 0, cobweb: 0, mud: 0, clay_ball: 0, sweet_berries: 16, glow_berries: 16
+  }
   async function tidyInventory (force = false) {
-    if (!force && bot.inventory.emptySlotCount() > 3) return false
+    // Junk it keeps none of goes straight away; the rest only when the bag is nearly full.
+    const pureJunk = bot.inventory.items().some((i) => JUNK[i.name] === 0)
+    if (!force && !pureJunk && bot.inventory.emptySlotCount() > 3) return false
     let tossed = false
     for (const [name, keep] of Object.entries(JUNK)) {
       if (name === 'sand') continue // needed for glass
@@ -755,7 +921,8 @@ function createSkills (bot) {
 
   // ---------- night shelter ----------
   // Minecraft time: night (when monsters spawn) is roughly 13000-23000.
-  const isNight = () => bot.time.timeOfDay >= 13000 && bot.time.timeOfDay < 23000
+  // From sunset (12600, when beds work) until the sun is well up again: it heads in a bit before the monsters come.
+  const isNight = () => bot.time.timeOfDay >= 12600 && bot.time.timeOfDay < 23300
   let sheltered = false
   const SHELTER_BLOCKS = ['dirt', 'cobblestone', 'cobbled_deepslate', 'stone', 'andesite', 'diorite', 'granite', 'oak_planks']
   // The 3 blocks to dig must be diggable, and the 4th (the floor) solid; no caves, water or lava.
@@ -843,26 +1010,35 @@ function createSkills (bot) {
   }
 
   // ---------- smelting ----------
-  let tempFurnace = null
+  // Use any furnace within 32 blocks; otherwise put one down and leave it there for the next batch
+  // (it used to break it after every batch and put it down again for the next one).
   async function getFurnace () {
-    let furnace = bot.findBlock({ matching: reg().blocksByName.furnace.id, maxDistance: 32 })
+    let furnace = findNear('furnace', 32, 2000)
     if (!furnace) {
       if (count('furnace') === 0) await craft('furnace')
       furnace = await placeBlockNearby('furnace')
-      tempFurnace = furnace.position
+      nearCache.clear()
     }
     if (bot.entity.position.distanceTo(furnace.position) > 3) await goNear(furnace.position, 2)
     return furnace
   }
 
-  // Smelt up to `amount` of `inputName` (e.g. sand -> glass, oak_log -> charcoal), using planks as fuel.
+  // Smelt up to `amount` of `inputName` (e.g. sand -> glass, oak_log -> charcoal, raw_iron -> iron_ingot).
+  // Fuel: coal or charcoal if it has enough to spare (one smelts 8 items), otherwise planks (1.5 items each).
   async function smelt (inputName, amount) {
     const input = bot.inventory.items().find((i) => i.name === inputName)
     if (!input) throw new Error(`no ${inputName} to smelt`)
     amount = Math.min(amount, count(inputName))
-    const fuelNeeded = Math.ceil(amount / 1.5) // one plank smelts 1.5 items
-    await ensurePlanks(fuelNeeded)
-    const fuel = bot.inventory.items().find((i) => isPlanks(i.name))
+    let fuel = null
+    let fuelNeeded = Math.ceil(amount / 8)
+    const coal = bot.inventory.items().find((i) => (i.name === 'coal' || i.name === 'charcoal') && i.count >= fuelNeeded + 2)
+    if (coal && inputName !== 'oak_log' && !isLog(inputName)) {
+      fuel = coal
+    } else {
+      fuelNeeded = Math.ceil(amount / 1.5) // one plank smelts 1.5 items
+      await ensurePlanks(fuelNeeded)
+      fuel = bot.inventory.items().find((i) => isPlanks(i.name))
+    }
     const block = await getFurnace()
     const furnace = await bot.openFurnace(block)
     try {
@@ -881,8 +1057,47 @@ function createSkills (bot) {
       console.log(`[bot] Smelted ${taken} ${inputName}`)
     } finally {
       furnace.close()
-      await pickUpTemporary('furnace')
     }
+  }
+
+  // ---------- its own bed ----------
+  // Put the bed down next to it (the foot where it looks, the head one block further, both on solid
+  // ground with nothing in the way), sleep, and pick the bed up again in the morning.
+  async function sleepInOwnBed () {
+    const bedItem = bot.inventory.items().find((i) => i.name.endsWith('_bed'))
+    if (!bedItem) throw new Error('no bed')
+    const base = bot.entity.position.floored()
+    const free = (p) => {
+      const b = bot.blockAt(p)
+      const g = bot.blockAt(p.offset(0, -1, 0))
+      return b && (b.name === 'air' || b.name === 'cave_air') && g && g.boundingBox === 'block' && !reserved(p) &&
+        bot.blockAt(p.offset(0, 1, 0))?.boundingBox === 'empty'
+    }
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
+      const ux = Math.sign(dx)
+      const uz = Math.sign(dz)
+      const foot = base.offset(dx, 0, dz)
+      const head = foot.offset(ux, 0, uz)
+      if (!free(foot) || !free(head)) continue
+      try {
+        await bot.equip(bedItem, 'hand')
+        await bot.lookAt(foot.offset(0.5 + ux * 0.4, 0, 0.5 + uz * 0.4), true) // face along the bed
+        await bot.placeBlock(bot.blockAt(foot.offset(0, -1, 0)), new Vec3(0, 1, 0))
+      } catch (err) { continue }
+      const bed = [foot, head].map((p) => bot.blockAt(p)).find((b) => b && b.name.endsWith('_bed'))
+      if (!bed) continue
+      try {
+        await bot.sleep(bed)
+        say('Good night!')
+        while (bot.isSleeping) await sleep(1000)
+      } finally {
+        // Take the bed along again.
+        const b = [foot, head].map((p) => bot.blockAt(p)).find((x) => x && x.name.endsWith('_bed'))
+        if (b) { await bot.dig(b, true).catch(() => {}); await sleep(300); await pickUpNearbyItems() }
+      }
+      return true
+    }
+    throw new Error('no room to put my bed down here')
   }
 
   // Which wool colour do we have 3 of (for a bed)? Returns e.g. 'white' or null.
@@ -932,6 +1147,19 @@ function createSkills (bot) {
     needsAir,
     getAir,
     setReserved,
+    setVillage,
+    setDangerCheck,
+    dangerNear: (pos) => dangerNear(pos),
+    findNear,
+    isVillageBuilt,
+    walkToward,
+    mineIron,
+    mineCoal,
+    armorToWear,
+    wearArmor,
+    hasGear,
+    ironArmorWorn,
+    sleepInOwnBed,
     pillarUp,
     tidyInventory,
     itemToPickUp,

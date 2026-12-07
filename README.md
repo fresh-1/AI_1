@@ -39,6 +39,20 @@ It also watches for monsters 16 blocks away and drops what it's doing if one get
 
 If it can't find something nearby, it wanders off to explore, and turns around when a river or cliff blocks the way. You can watch what it's thinking in the terminal window.
 
+### Its village, iron gear and what it knows
+
+- **Village**: it looks for a village (villagers or a bell) and makes it its home: in the day it stays within
+  about 64 blocks, it never takes village houses, paths or fields apart, and it builds its own house 16-64 blocks
+  from the village centre. At night it sleeps in its house, or in a free village bed while it has none (that also
+  makes the village its respawn point). Stand in a village and say `village` to pick it yourself. It's saved in `village.json`.
+- **Full iron gear**: once it has a stone pickaxe and a furnace it mines iron (digging down to about y 16 and
+  tunnelling when it sees none), smelts it with coal, and makes an iron pickaxe, sword, chestplate, leggings,
+  helmet, boots and axe, putting the armour on.
+- **Coal**: torches are made from coal it mines; it only burns logs into charcoal if it can't find coal.
+  Furnaces and crafting tables it puts down stay there for next time.
+- **Places it knows**: it notices villages, dungeons, mineshafts, ruined and Nether portals, strongholds and
+  diamonds near it and remembers them in `memory.json` (say `places`). Say `plan` to hear what it still wants to do.
+
 ### Ideas borrowed from Mindcraft
 
 Some survival tricks are adapted from [Mindcraft](https://github.com/mindcraft-bots/mindcraft) (MIT licence):
@@ -95,6 +109,7 @@ While the bot runs, open **http://localhost:3000** in a browser on the same PC. 
 - deaths, fights won and times it ran away
 - a map of the 64 × 64 blocks around it (red dot = the bot, pink square = the house)
 - a live log of what it's thinking
+- the places it knows (village, house, dungeons, portals...) and its whole plan, with the goal it's on now
 - buttons: **Play**, **Stop** and **Come to me** (walks to the nearest player)
 
 The page only works on this PC (it listens on 127.0.0.1). Change the port with `"dashboardPort"` in
@@ -119,6 +134,9 @@ in the log if it's still not supported.
 | `come` | Pauses the brain and walks to you |
 | `follow` | Pauses the brain and follows you |
 | `where` | Says its coordinates |
+| `plan` | Says what it's doing and what's still to do |
+| `places` | Lists the places it has found (village, dungeons, portals...) |
+| `village` | Makes the village you're standing in its home |
 | `hi` | Says hello |
 
 ## Settings
