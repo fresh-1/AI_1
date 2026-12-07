@@ -2,7 +2,7 @@
 // It walks down the list of goals from top to bottom and works on the first one
 // that isn't done yet. Safety and hunger are at the top, so they always win.
 const { sleep } = require('./skills')
-const { GoalNear, GoalNearXZ } = require('mineflayer-pathfinder').goals
+const { GoalNear, GoalNearXZ, GoalInvert, GoalFollow } = require('mineflayer-pathfinder').goals
 
 const PICKAXES = ['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
 const BETTER_THAN_WOOD = PICKAXES.slice(1)
@@ -48,12 +48,9 @@ function createBrain (bot, s, house, village = null) {
   bot.on('death', () => {
     const p = bot.entity.position.clone()
     const at = (dy) => bot.blockAt(p.offset(0, dy, 0).floored())?.name || ''
-    let waterDepth = 0
-    for (let dy = 1; dy >= -4; dy--) if (at(dy).includes('water')) waterDepth++
     let why = null
     if (bot.entity.isInLava || at(0).includes('lava') || at(-1).includes('lava')) why = 'lava'
     else if (p.y < (bot.game.minY ?? -64) + 2) why = 'the void'
-    else if (waterDepth >= 4) why = 'deep water'
     else if (s.dangerNear(p) || Object.values(bot.entities).filter((e) => e.name === 'pillager' && e.position.distanceTo(p) < 32).length >= 2) why = 'pillager land'
     if (why) {
       lastDeath = null
@@ -169,20 +166,19 @@ function createBrain (bot, s, house, village = null) {
         if (!lastDeath) return false
         const age = Date.now() - lastDeath.time
         if (age > 4.5 * 60000 || recoveryTries >= 6) { lastDeath = null; return false }
-        return bot.entity.position.distanceTo(lastDeath.pos) < 120
+        return bot.entity.position.distanceTo(lastDeath.pos) < 320 // ~1.5 min walk: there before the items vanish
       },
       run: async () => {
-        recoveryTries++
         const target = lastDeath.pos
         const me = bot.entity.position
         const dist = me.distanceTo(target)
         console.log(`[bot] Going back for my things where I died (${Math.round(dist)} blocks away)`)
         if (dist > 3) {
-          if (dist > 40) {
-            const leg = me.plus(target.minus(me).normalize().scaled(40))
-            await bot.pathfinder.goto(new GoalNearXZ(leg.x, leg.z, 3))
+          if (Math.hypot(target.x - me.x, target.z - me.z) > 24) {
+            await s.walkToward(target, 32) // long way: short legs (these don't count as tries)
             return
           }
+          recoveryTries++
           await bot.pathfinder.goto(new GoalNear(target.x, target.y, target.z, 1))
         }
         const before = bot.inventory.items().length
@@ -527,12 +523,21 @@ function createBrain (bot, s, house, village = null) {
       const enemy = s.nearestHostile(10)
       if (!enemy) return
       console.log(`[brain] ${enemy.name} nearby! Dropping "${current}"`)
+      if (enemy.name === 'creeper' && enemy.position.distanceTo(bot.entity.position) < 8) {
+        // A creeper blows up 1.5 s after it gets within 3 blocks: start running right now, before the brain
+        // has even picked its next goal (it used to stand still that long and got blown up).
+        interrupted = true
+        if (bot.collectBlock.cancelTask) bot.collectBlock.cancelTask().catch(() => {})
+        bot.stopDigging()
+        bot.pathfinder.setGoal(new GoalInvert(new GoalFollow(enemy, 12)), true)
+        return
+      }
     }
     interrupted = true
     bot.pathfinder.setGoal(null)
     if (bot.collectBlock.cancelTask) bot.collectBlock.cancelTask().catch(() => {})
     bot.stopDigging()
-  }, 500)
+  }, 250)
 
   async function loop () {
     while (running) {

@@ -660,7 +660,8 @@ function createSkills (bot) {
       .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))
     let checked = 0
     for (const e of hostiles) {
-      if (RANGED.includes(e.name) || isProvoked(e)) return e
+      // Archers, and creepers (a wall between doesn't stop the blast), count whenever they're in range.
+      if (RANGED.includes(e.name) || e.name === 'creeper' || isProvoked(e)) return e
       if (checked++ >= 3) return e // don't spend too long searching paths
       if (canReach(e)) return e
     }
@@ -987,7 +988,10 @@ function createSkills (bot) {
     sheltered = true
     console.log('[bot] Sheltered, waiting for morning')
     try {
-      while (isNight() && bot.food >= 6 && bot.health > 6 && !needsAir()) await sleep(1000)
+      // Air can run low in the hole without the bot counting as "in water" (seen: 20 -> 6 one night): get out
+      // before it drowns. (Only when nearly out: the reading jumps around, it once said 302.)
+      while (isNight() && bot.food >= 6 && bot.health > 6 && !needsAir() && !(bot.oxygenLevel <= 2)) await sleep(1000)
+      if (bot.oxygenLevel <= 2) console.log(`[bot] Running out of air in my shelter (${bot.oxygenLevel}/20), climbing out`)
     } finally {
       sheltered = false
     }

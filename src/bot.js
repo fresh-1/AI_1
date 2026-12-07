@@ -97,6 +97,7 @@ bot.once('spawn', () => {
   // The path-finder thinks for up to 40 ms of every 50 ms tick by default, which made the bot stutter
   // (on top of everything else it does). 20 ms keeps its movement smooth; long walks are split into short legs.
   bot.pathfinder.tickTimeout = 20
+  useRightTool()
 
   const skills = createSkills(bot)
   village = createVillage(bot, skills)
@@ -306,6 +307,59 @@ function useGentlePath (goal) {
 // When time runs out the bot gives up on that trip and the brain picks what to do next.
 const WALK_TIMEOUT_MS = 45000
 const COLLECT_TIMEOUT_MS = 90000
+// ---------- the right tool for every block ----------
+// It sometimes dug with the wrong thing: dirt with its sword (that wears the sword out twice as fast),
+// a shelter with the sword it had just drawn, or whatever came first in its bag (the path-finder picks
+// the first item when several are equally fast). Now every dig first takes the best item for that block:
+// the fastest one that makes the block drop; when a tool isn't faster than a bare hand, no tool at all
+// (so pickaxes and swords don't wear out on dirt); and of equally good tools, the cheaper one.
+const TOOL_TIER = ['wooden', 'golden', 'stone', 'copper', 'iron', 'diamond', 'netherite']
+const wears = (item) => !!item && !!(item.maxDurability || bot.registry.itemsByName[item.name]?.maxDurability)
+function bestToolFor (block) {
+  const time = (item) => block.digTime(item ? item.type : null, false, false, false, [], bot.entity.effects)
+  const canHarvest = (item) => !block.harvestTools || block.canHarvest(item ? item.type : null)
+  const handTime = time(null)
+  let best = null // null = bare hand (or anything that isn't a tool)
+  let bestTime = canHarvest(null) ? handTime : Infinity
+  for (const item of bot.inventory.items()) {
+    if (!wears(item) || !canHarvest(item)) continue
+    if (item.name.endsWith('_sword') && block.name !== 'cobweb') continue // swords lose 2 durability per block: keep them for fighting
+    const left = (item.maxDurability || bot.registry.itemsByName[item.name].maxDurability) - (item.durabilityUsed || 0)
+    if (left <= 2) continue // about to break: keep it for crafting a new one rather than lose it here
+    const t = time(item)
+    const tier = (i) => TOOL_TIER.indexOf(i.name.split('_')[0])
+    if (t < bestTime || (t === bestTime && best && tier(item) < tier(best))) { best = item; bestTime = t }
+  }
+  return best
+}
+// Hold `best` (or, for a bare hand, something that doesn't wear out).
+async function holdForDigging (best) {
+  const held = bot.heldItem
+  if (best) {
+    if (!held || held.type !== best.type) await bot.equip(best, 'hand')
+    return
+  }
+  if (!wears(held)) return
+  const plain = bot.inventory.items().find((i) => !wears(i) && i.slot >= 36) || bot.inventory.items().find((i) => !wears(i))
+  if (plain) await bot.equip(plain, 'hand')
+  else if (bot.inventory.emptySlotCount() > 0) await bot.unequip('hand')
+}
+function useRightTool () {
+  const dig = bot.dig.bind(bot)
+  bot.dig = async (block, ...rest) => {
+    if (block && block.position) {
+      const before = bot.heldItem ? bot.heldItem.name : 'hand'
+      try { await holdForDigging(bestToolFor(block)) } catch (err) { /* dig with what it holds */ }
+      const now = bot.heldItem ? bot.heldItem.name : 'hand'
+      if (DEBUG && now !== before) console.log(`[debug] digging ${block.name} with ${now} (was holding ${before})`)
+    }
+    return dig(block, ...rest)
+  }
+  // The path-finder asks this before digging its way through; collectblock uses mineflayer-tool,
+  // and both end in bot.dig above, which has the last word.
+  bot.pathfinder.bestHarvestTool = (block) => bestToolFor(block)
+}
+
 function addTimeouts () {
   const goto = bot.pathfinder.goto.bind(bot.pathfinder)
   bot.pathfinder.goto = async (goal, ms = WALK_TIMEOUT_MS) => {
