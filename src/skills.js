@@ -1755,6 +1755,35 @@ function createSkills (bot) {
     if (up) bot.activateItem(true)
     else bot.deactivateItem()
   }
+  // Monsters that shoot: skeletons and their kin with bows, pillagers with crossbows.
+  const BOWS = ['skeleton', 'stray', 'bogged', 'pillager']
+  // An arrow flying at it while it isn't fighting (walking, chopping, fleeing): turn to it and block it
+  // with the shield for a moment, then carry on.
+  let blockingUntil = 0
+  bot.on('physicsTick', () => {
+    if (!bot.entity || fighting || !hasShield()) return
+    const now = Date.now()
+    if (blockingUntil) {
+      if (now < blockingUntil) return
+      blockingUntil = 0
+      shield(false)
+      return
+    }
+    const me = bot.entity.position.offset(0, 1, 0)
+    const arrow = Object.values(bot.entities).find((e) => {
+      if (!e.name || !/arrow/.test(e.name) || !e.velocity) return false
+      const to = me.minus(e.position)
+      const dist = to.norm()
+      const speed = e.velocity.norm()
+      if (dist > 10 || speed < 0.4) return false
+      return (to.x * e.velocity.x + to.y * e.velocity.y + to.z * e.velocity.z) / (dist * speed) > 0.9 // coming straight at it
+    })
+    if (!arrow) return
+    if (process.env.BOT_DEBUG) console.log(`[debug] arrow coming at me, blocking it with my shield`)
+    bot.lookAt(arrow.position, true).catch(() => {})
+    shield(true)
+    blockingUntil = now + 700
+  })
   let fighting = null
   const fightStats = { hits: 0, crits: 0 }
 
@@ -1824,6 +1853,9 @@ function createSkills (bot) {
             bot.pathfinder.setGoal(new goals.GoalFollow(target, 2), true)
             chasing = true
           }
+          // Walking up to an archer: shield up the whole way (Faze: "shield for skeletons, they have bows").
+          // It walks slower with it raised, but it walks straight at the skeleton, so the arrows hit the shield.
+          shield(BOWS.includes(target.name))
           return
         }
         if (chasing) { bot.pathfinder.setGoal(null); chasing = false }

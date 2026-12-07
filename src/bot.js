@@ -464,7 +464,8 @@ function useRightTool () {
   }
   // The path-finder asks this before digging its way through; collectblock uses mineflayer-tool,
   // and both end in bot.dig above, which has the last word.
-  bot.pathfinder.bestHarvestTool = (block) => bestToolFor(block)
+  // (The path-finder can ask about a block in a chunk that just unloaded: null. It crashed the bot once.)
+  bot.pathfinder.bestHarvestTool = (block) => (block ? bestToolFor(block) : null)
 }
 
 function addTimeouts () {
