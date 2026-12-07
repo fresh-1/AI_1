@@ -3,6 +3,7 @@
 const http = require('http')
 const Vec3 = require('vec3')
 const { describe, IMPORTANT } = require('./pretty')
+const { attachWatch } = require('./watch')
 
 const LOG_LINES = 300
 const MAP_RADIUS = 32
@@ -142,7 +143,9 @@ function startDashboard (bot, { port = 3000, brain, house, village = null, memor
 
   // ---------- web server ----------
   const clients = new Set()
+  const watch = attachWatch(bot, { brain, skills }) // the 3D "watch" screen at /view
   const server = http.createServer((req, res) => {
+    if (watch(req, res)) return
     if (req.method === 'GET' && (req.url === '/' || req.url === '/index.html')) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
       return res.end(PAGE)
@@ -250,6 +253,7 @@ const PAGE = `<!DOCTYPE html>
   <button onclick="cmd('play')">Play</button>
   <button onclick="cmd('stop')">Stop</button>
   <button onclick="cmd('come')">Come to me</button>
+  <button onclick="window.open('/view', '_blank')">📺 Watch in 3D</button>
   <span id="msg"></span>
 </header>
 <main>
@@ -391,8 +395,9 @@ function render (s) {
   const st = s.stats
   $('stats').innerHTML = '<span>Deaths</span><span>' + st.deaths + '</span><span>Fights won</span><span>' + (st.fightsWon ?? 0) +
     '</span><span>Ran away</span><span>' + (st.fled ?? 0) + '</span><span>Hits / critical</span><span>' + (st.hits ?? 0) + ' / ' + (st.crits ?? 0) + '</span>'
-  if (s.viewerPort && $('viewer').style.display === 'none') {
-    const url = 'http://' + location.hostname + ':' + s.viewerPort
+  if ($('viewer').style.display === 'none') {
+    // The bot's own 3D view (/view) when prismarine-viewer can't run (it doesn't support 26.1).
+    const url = s.viewerPort ? 'http://' + location.hostname + ':' + s.viewerPort : '/view'
     $('viewer').style.display = ''
     $('vframe').src = url
     $('vlink').innerHTML = '(<a href="' + url + '" target="_blank" style="color:#8fb8ff">open full screen</a>)'

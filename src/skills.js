@@ -207,6 +207,62 @@ function createSkills (bot) {
     }
   }
 
+  // ---------- lava reflex ----------
+  // In lava: drop everything and get out at once (it died with a netherite pickaxe: it ended up in lava
+  // and kept trying to mine diamonds while it burned, 4 health every half second).
+  const lavaAt = (p) => (bot.blockAt(p)?.name || '').includes('lava')
+  const inLava = () => !!bot.entity && (!!bot.entity.isInLava || lavaAt(bot.entity.position.floored()) ||
+    lavaAt(bot.entity.position.offset(0, 1, 0).floored()))
+  let escapingLava = false
+  bot.on('physicsTick', () => {
+    if (escapingLava || bot.health <= 0 || !inLava()) return
+    escapingLava = true
+    escapeLava().catch(() => {}).finally(() => { escapingLava = false })
+  })
+  async function escapeLava () {
+    console.log(`[bot] I'm in lava! Getting out (health ${Math.round(bot.health)})`)
+    bot.pathfinder.setGoal(null)
+    try { bot.stopDigging() } catch (err) { /* wasn't digging */ }
+    const t0 = Date.now()
+    try {
+      while (Date.now() - t0 < 6000 && bot.health > 0) {
+        bot.pathfinder.setGoal(null) // keep the brain's walking out of the way meanwhile
+        const f = bot.entity.position.floored()
+        // The nearest spot with solid ground and no lava where it would stand (the trail first: it came that way).
+        let best = null
+        let bestD = Infinity
+        const ok = (c) => {
+          const floor = bot.blockAt(c.offset(0, -1, 0)), feet = bot.blockAt(c), head = bot.blockAt(c.offset(0, 1, 0))
+          return floor && floor.boundingBox === 'block' && !floor.name.includes('lava') &&
+            feet && feet.boundingBox === 'empty' && !feet.name.includes('lava') && head && head.boundingBox === 'empty' && !head.name.includes('lava')
+        }
+        for (const t of trail.slice(-6)) {
+          if (t.distanceTo(f) < 6 && ok(t)) { const d = t.distanceTo(f); if (d < bestD) { best = t; bestD = d } }
+        }
+        if (!best) {
+          for (let dx = -4; dx <= 4; dx++) {
+            for (let dz = -4; dz <= 4; dz++) {
+              for (let dy = -1; dy <= 2; dy++) {
+                const c = f.offset(dx, dy, dz)
+                const d = Math.hypot(dx, dz) + Math.abs(dy) * 0.5
+                if (d < bestD && ok(c)) { best = c; bestD = d }
+              }
+            }
+          }
+        }
+        if (best) await bot.lookAt(best.offset(0.5, 1.2, 0.5), true)
+        bot.setControlState('forward', !!best)
+        bot.setControlState('sprint', !!best)
+        bot.setControlState('jump', true)
+        await sleep(100)
+        if (!inLava() && bot.entity.onGround) break
+      }
+    } finally {
+      bot.clearControlStates()
+    }
+    if (!inLava()) console.log(`[bot] Out of the lava (health ${Math.round(bot.health)})`)
+  }
+
   // Breadcrumbs: where it has walked lately (a point every 3+ blocks, the last ~600). After dying it goes
   // back along this trail, the way it came, instead of straight at the spot (which may be deep in a cave,
   // behind a lake or under a mountain).
@@ -463,8 +519,22 @@ function createSkills (bot) {
     }
     return false
   }
+  // Lava next to a block (or above it): mining it lets the lava run onto the bot.
+  function touchesLava (pos) {
+    for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, 2, 0], [0, -1, 0]]) {
+      if ((bot.blockAt(pos.offset(x, y, z))?.name || '').includes('lava')) return true
+    }
+    return false
+  }
+  // Something it carries makes this block drop (a pickaxe that isn't worn out, for stone and ore).
+  const canHarvestNow = (b) => !b.harvestTools ||
+    bot.inventory.items().some((i) => b.harvestTools[i.type] && usesLeft(i) > 3)
   async function collect (test, amount = 1, maxDistance = 48) {
     const me = bot.entity.position
+    // Stone or ore it can't harvest (no usable pickaxe) drops nothing however long it digs: don't try.
+    // (With no pickaxe it went to "mine stone", dug by hand for nothing and ran out of memory.)
+    const sample = bot.findBlock({ matching: (block) => block && test(block.name), maxDistance })
+    if (sample && !canHarvestNow(sample)) throw new Error(`I have no tool that can mine ${sample.name}`)
     const candidates = bot.findBlocks({
       matching: (block) => block && test(block.name),
       maxDistance,
@@ -472,7 +542,7 @@ function createSkills (bot) {
     })
       .map((p) => bot.blockAt(p))
       // Never gather from the house itself (its log corners and cobblestone used to look like the nearest wood and stone).
-      .filter((b) => b && !reserved(b.position) && !isVillageBuilt(b) && !cantReachBlock(b.position) && safeToMine(b) && !touchesWater(b.position))
+      .filter((b) => b && !reserved(b.position) && !isVillageBuilt(b) && !cantReachBlock(b.position) && safeToMine(b) && !touchesWater(b.position) && !touchesLava(b.position))
       .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me)) // findBlocks isn't strictly nearest-first
 
     let blocks
@@ -2094,6 +2164,7 @@ function createSkills (bot) {
     swimToLand,
     swimTo,
     inWater,
+    inLava,
     goToDryGround,
     setReserved,
     setVillage,

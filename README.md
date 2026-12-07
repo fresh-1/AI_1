@@ -115,7 +115,13 @@ While the bot runs, open **http://localhost:3000** in a browser on the same PC. 
 The page only works on this PC (it listens on 127.0.0.1). Change the port with `"dashboardPort"` in
 `config.json`, or turn it off with `"dashboard": false`.
 
-**3D view (not working on 26.1 yet):** [prismarine-viewer](https://github.com/PrismarineJS/prismarine-viewer)
+**Watch in 3D (works on 26.1):** open **http://localhost:3000/view**, or click **📺 Watch in 3D** on the
+dashboard. It shows the blocks around the bot as plain coloured cubes (no textures), plus the bot, players
+(blue), monsters (red), animals (green) and items (yellow). Drag to turn, right-drag to move, scroll to zoom.
+Underground it cuts away the roof so you can see into tunnels. It needs three.js: if the page stays on
+"Loading", open a terminal in the bot folder and run `npm install three@0.128` once.
+
+**Texture viewer (not working on 26.1 yet):** [prismarine-viewer](https://github.com/PrismarineJS/prismarine-viewer)
 can show what the bot sees at **http://localhost:3007** (and inside the dashboard), but its newest version
 (1.33.0) only knows Minecraft up to 1.21.4, so on 26.1 the page stays blank. It's switched off with
 `"viewer": false` in `config.json`. Once a newer prismarine-viewer supports 26.1, update it

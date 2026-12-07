@@ -30,6 +30,15 @@ bot.loadPlugin(collectBlock)
 bot.loadPlugin(pvp)
 
 let brain = null
+// Memory watch: it once ran out of memory (4 GB) in two minutes. Say what it was doing if it starts to climb.
+let memoryWarned = 0
+setInterval(() => {
+  const mb = Math.round(process.memoryUsage().heapUsed / 1048576)
+  if (mb > 1500 && Date.now() - memoryWarned > 60000) {
+    memoryWarned = Date.now()
+    console.log(`[bot] Using a lot of memory (${mb} MB) during "${brain ? brain.status() : '?'}"`)
+  }
+}, 5000).unref()
 let village = null
 let memory = null
 

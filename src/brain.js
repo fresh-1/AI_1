@@ -418,7 +418,7 @@ function createBrain (bot, s, house, village = null) {
     },
     {
       name: 'mine stone',
-      needed: () => !s.hasAny(BETTER_THAN_WOOD) && s.count('cobblestone') < 3,
+      needed: () => s.hasAny(PICKAXES) && !s.hasAny(BETTER_THAN_WOOD) && s.count('cobblestone') < 3,
       run: () => gather(isStone, 'stone')
     },
     {
