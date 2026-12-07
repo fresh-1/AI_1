@@ -1513,6 +1513,17 @@ function createSkills (bot) {
   // Fill the open spaces around the bot (4 sides at feet and head height, and above its head) with dirt,
   // cobblestone or planks, each placed against a solid block next to it.
   async function sealInPlace (feet) {
+    // Stand in the middle of the block first: half in the next block, the server refuses to put a block there.
+    // (The path-finder counts any spot in the block as there, so it steps to the middle by itself.)
+    const centre = feet.offset(0.5, 0, 0.5)
+    const off = () => Math.hypot(bot.entity.position.x - centre.x, bot.entity.position.z - centre.z)
+    for (let t = 0; t < 15 && off() > 0.15; t++) {
+      await bot.lookAt(centre.offset(0, bot.entity.height * 0.9, 0), true)
+      bot.setControlState('forward', true)
+      bot.setControlState('sneak', true) // slow: don't overshoot
+      await sleep(50)
+      bot.clearControlStates()
+    }
     const spots = []
     for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) spots.push(feet.offset(dx, 0, dz), feet.offset(dx, 1, dz))
     spots.push(feet.offset(0, 2, 0))
@@ -1542,7 +1553,38 @@ function createSkills (bot) {
       }
       if (!open) break
     }
-    if (open) console.log(`[bot] Could not close ${open} gap(s) around me; waiting here anyway`)
+    return open
+  }
+
+  // In an open cave the gaps can't all be closed (nothing to place the blocks against). Instead, dig two
+  // blocks into the cave wall (where the rock is solid all round, so the pocket opens into nothing), step
+  // in and close the way in behind it.
+  async function burrowIntoWall () {
+    const feet = bot.entity.position.floored()
+    const solidRock = (pos) => { const b = bot.blockAt(pos); return !!b && b.boundingBox === 'block' && b.diggable && quickToDig(b) && !/water|lava|sand|gravel/.test(b.name) }
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const cells = [1, 2].flatMap((k) => [feet.offset(dx * k, 0, dz * k), feet.offset(dx * k, 1, dz * k)])
+      if (!cells.every(solidRock)) continue
+      // Everything around the pocket (except the way in) must be solid too.
+      const inPocket = (pos) => cells.some((c) => c.equals(pos))
+      let ok = true
+      for (const c of cells) {
+        for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0], [0, -1, 0]]) {
+          const np = c.offset(x, y, z)
+          if (inPocket(np) || np.equals(feet) || np.equals(feet.offset(0, 1, 0))) continue
+          const nb = bot.blockAt(np)
+          if (!nb || nb.boundingBox !== 'block' || /water|lava/.test(nb.name)) { ok = false; break }
+        }
+        if (!ok) break
+      }
+      if (!ok) continue
+      console.log('[bot] This cave is too open, digging into the wall for the night')
+      for (const c of cells) await bot.dig(bot.blockAt(c), true)
+      const inside = feet.offset(dx * 2, 0, dz * 2)
+      await bot.pathfinder.goto(new goals.GoalBlock(inside.x, inside.y, inside.z), 10000)
+      return (await sealInPlace(inside)) === 0 ? inside : null
+    }
+    return null
   }
 
   // No house yet at nightfall: dig 3 blocks down, close the hole above, wait for morning, climb out.
@@ -1562,13 +1604,28 @@ function createSkills (bot) {
     const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => solid(feet.offset(dx, 1, dz))).length
     if ([2, 3, 4].some((dy) => rock(feet.offset(0, dy, 0))) && sides >= 2) {
       console.log("[bot] I'm already underground, closing myself in here for the night")
-      await sealInPlace(feet)
+      let here = feet
+      let gaps = await sealInPlace(feet)
+      if (gaps) {
+        const pocket = await burrowIntoWall().catch(() => null)
+        if (pocket) { here = pocket; gaps = 0 }
+      }
+      if (gaps) {
+        // Still open (e.g. no wall it can dig into): standing in a dark cave all night isn't safe (seen in
+        // Faze's screenshot); dig down where it stands instead, as on the surface.
+        console.log(`[bot] Could not close ${gaps} gap(s) around me, digging down instead`)
+        return await digDownShelter()
+      }
       await waitInShelter()
       say('Good morning! Back to work.')
-      const lid = bot.blockAt(feet.offset(0, 2, 0))
+      const lid = bot.blockAt(here.offset(0, 2, 0))
       if (lid && lid.diggable && lid.boundingBox === 'block') await bot.dig(lid, true).catch(() => {})
       return // (it was underground already: no climbing out, the next job walks where it needs to)
     }
+    return digDownShelter()
+  }
+
+  async function digDownShelter () {
     const start = bot.entity.position.floored()
     if (reserved(start)) throw new Error('too close to the house to dig a shelter here')
     for (let i = 1; i <= 4; i++) {
