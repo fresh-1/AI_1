@@ -7,6 +7,7 @@ const Vec3 = require('vec3')
 const { createSkills } = require('./skills')
 const { createBrain } = require('./brain')
 const { createHouseBuilder } = require('./house')
+const { createBase } = require('./base')
 const { startDashboard } = require('./dashboard')
 const { createVillage } = require('./village')
 const { createMemory } = require('./memory')
@@ -109,6 +110,8 @@ bot.once('spawn', () => {
   // (on top of everything else it does). 20 ms keeps its movement smooth; long walks are split into short legs.
   bot.pathfinder.tickTimeout = 20
   useRightTool()
+  edgeGuard()
+  suffocationGuard()
 
   const skills = createSkills(bot)
   village = createVillage(bot, skills)
@@ -122,7 +125,8 @@ bot.once('spawn', () => {
     return (bot.blockAt(block.position.offset(0, 1, 0))?.name || '').includes('water') ? 60 : 0
   })
   const house = createHouseBuilder(bot, skills, village)
-  brain = createBrain(bot, skills, house, village)
+  const base = createBase(bot, skills)
+  brain = createBrain(bot, skills, house, village, base)
   memory = createMemory(bot, skills, village)
   brain.setMemory(memory)
   if (config.dashboard !== false) {
@@ -218,12 +222,29 @@ function overlapsBlock (p, w) {
 // Our path-finder settings (also used by collectblock and pvp, see above).
 let mainMoves = null
 let gentleMoves = null
+// For when there's no path otherwise: the normal settings plus building with dirt and stone (bridges and
+// steps). Not the normal settings because placing blocks here sometimes gets refused by the server.
+let builderCache = null
+// Just getting somewhere: no building a path for these (it can go another way, or another time).
+const TRAVEL_GOALS = ['look for a village', 'go to the village', 'go back to the house', 'relaxing at home', 'pick up items', 'get unstuck']
+const BUILD_BLOCKS = ['dirt', 'cobblestone', 'cobbled_deepslate', 'andesite', 'diorite', 'granite', 'netherrack']
+function builderMoves () {
+  if (!bot.inventory.items().some((i) => BUILD_BLOCKS.includes(i.name))) return null
+  if (!builderCache) {
+    builderCache = makeMovements()
+    builderCache.scafoldingBlocks = BUILD_BLOCKS.map((n) => bot.registry.itemsByName[n]?.id).filter((id) => id !== undefined)
+  }
+  return builderCache
+}
 function makeMovements () {
   const m = new Movements(bot)
   m.canDig = true
   // Jump-and-place towers fail on Paper (the server still has the bot where the block goes),
   // so the bot got stuck under tall trees retrying them. Reach logs by walking/digging instead.
   m.allow1by1towers = false
+  // No running jumps over gaps: on a laggy server a jump that falls short ends in a fall (it died that way).
+  m.allowParkour = false
+  m.maxDropDown = 3 // a 4-block drop already hurts
   m.liquidCost = 50 // stay out of water: swimming makes the server keep pulling the bot back
   // No scaffolding: the path-finder sometimes plans a block where the bot is already standing,
   // the server refuses it ("block is still air") and the bot retried it hundreds of times.
@@ -364,10 +385,76 @@ async function holdForDigging (best) {
   const plain = bot.inventory.items().find((i) => !wears(i) && i.slot >= 36) || bot.inventory.items().find((i) => !wears(i))
   if (plain) await bot.equip(plain, 'hand')
 }
+// How far it would fall if it dug out this block, when the block is the one under its feet (0 if not).
+// Water at the bottom breaks the fall; lava or unloaded chunks count as deadly (99).
+function dropUnder (block) {
+  const me = bot.entity.position
+  const p = block.position
+  if (p.y !== Math.floor(me.y) - 1 || Math.abs(me.x - (p.x + 0.5)) >= 0.8 || Math.abs(me.z - (p.z + 0.5)) >= 0.8) return 0
+  return dropBelow(p)
+}
+// Empty blocks under this spot before something to land on (water counts, lava is 99).
+function dropBelow (p) {
+  for (let d = 1; d <= 40; d++) {
+    const b = bot.blockAt(p.offset(0, -d, 0))
+    if (!b || b.name === 'lava') return 99
+    if (b.name === 'water' || b.boundingBox === 'block') return d - 1
+  }
+  return 99
+}
+// Gravel or sand that falls onto its head suffocates it (it died that way digging a staircase up under a
+// gravel pocket): whenever a block fills its head space, dig it out at once, again and again as more falls.
+let unburying = false
+function suffocationGuard () {
+  setInterval(async () => {
+    if (unburying || !bot.entity || bot.health <= 0) return
+    const head = bot.blockAt(bot.entity.position.offset(0, 1.62, 0))
+    const feet = bot.blockAt(bot.entity.position.offset(0, 0.2, 0))
+    const stuck = [head, feet].find((b) => b && b.boundingBox === 'block' && b.diggable &&
+      /gravel|sand|concrete_powder/.test(b.name))
+    if (!stuck) return
+    unburying = true
+    try {
+      console.log(`[bot] ${stuck.name} fell on me, digging it out`)
+      bot.stopDigging()
+      await bot.dig(stuck, true)
+    } catch (err) { /* try again next time */ } finally { unburying = false }
+  }, 300)
+}
+// When something steers the bot by hand (running from a creeper, climbing out, swimming to shore) there's
+// no path-finder checking the ground ahead: it could sprint straight off a cliff or into lava. Stop at
+// the edge of a drop of more than 3 blocks. (The path-finder plans its own drops and is left alone.)
+let edgeLogged = 0
+function edgeGuard () {
+  bot.on('physicsTick', () => {
+    if (!bot.entity || !bot.controlState.forward || bot.entity.isInWater || bot.pathfinder.isMoving()) return
+    const me = bot.entity.position
+    const yaw = bot.entity.yaw
+    for (const r of [0.6, 1.2]) {
+      const p = me.offset(-Math.sin(yaw) * r, 0, -Math.cos(yaw) * r).floored()
+      const feet = bot.blockAt(p)
+      if (!feet || feet.boundingBox === 'block') return // a wall ahead, not a drop
+      const drop = feet.name === 'lava' ? 99 : dropBelow(p)
+      if (drop > 3) {
+        bot.setControlState('forward', false)
+        bot.setControlState('sprint', false)
+        if (Date.now() - edgeLogged > 3000) {
+          edgeLogged = Date.now()
+          console.log(`[bot] Stopped at the edge: ${drop >= 99 ? 'lava or a deep drop' : drop + ' blocks down'} ahead`)
+        }
+        return
+      }
+    }
+  })
+}
 function useRightTool () {
   const dig = bot.dig.bind(bot)
   bot.dig = async (block, ...rest) => {
     if (block && block.position) {
+      // Never dig out the block it is standing on when there's a long drop (or lava) under it: it once
+      // fell 30 blocks into a cave that way and died, and fell off a tree top while chopping.
+      const drop = dropUnder(block)
+      if (drop > 4) throw new Error(`digging the ${block.name} under me would drop me ${drop >= 99 ? 'into danger' : drop + ' blocks'}`)
       const before = bot.heldItem ? bot.heldItem.name : 'hand'
       try { await holdForDigging(bestToolFor(block)) } catch (err) { /* dig with what it holds */ }
       const now = bot.heldItem ? bot.heldItem.name : 'hand'
@@ -384,8 +471,39 @@ function addTimeouts () {
   const goto = bot.pathfinder.goto.bind(bot.pathfinder)
   bot.pathfinder.goto = async (goal, ms = WALK_TIMEOUT_MS) => {
     const restore = useGentlePath(goal)
+    const started = Date.now()
     try {
       return await withTimeout(goto(goal), ms, 'walking', () => bot.pathfinder.setGoal(null))
+    } catch (err) {
+      // No way there with the normal settings (Faze: "if it fails to find the path but there's still a way
+      // by placing blocks or breaking blocks, let the AI do it"): plan once more, this time also building
+      // with the dirt and stone it carries, and thinking longer.
+      // Only for jobs that matter (Faze: "if the path is just for travelling, don't care about it; but if it's
+      // the way to build the house or cut wood, something important, then build"): never while just
+      // travelling or exploring, where it can simply go another way.
+      const left = ms - (Date.now() - started)
+      if (!/no ?path|decide path|path was stopped/i.test(err.message) || left < 5000 || !builderMoves() ||
+        bot.pathfinder.movements !== mainMoves || bot.travelling || TRAVEL_GOALS.includes(bot.currentGoal)) throw err
+      console.log(`[bot] No path that way: planning again for "${bot.currentGoal}", placing and breaking blocks where needed`)
+      const think = bot.pathfinder.thinkTimeout
+      bot.pathfinder.thinkTimeout = 10000
+      bot.pathfinder.setMovements(builderMoves())
+      // Remember every block it puts down on the way, to take them away again afterwards (Faze: "if the
+      // blocks the AI placed look bad, break them once it isn't using them").
+      const place = bot.placeBlock
+      bot.placeBlock = async (ref, face, ...rest) => {
+        const r = await place.call(bot, ref, face, ...rest)
+        if (!bot.scaffoldBlocks) bot.scaffoldBlocks = []
+        bot.scaffoldBlocks.push(ref.position.plus(face))
+        return r
+      }
+      try {
+        return await withTimeout(goto(goal), left, 'walking', () => bot.pathfinder.setGoal(null))
+      } finally {
+        bot.placeBlock = place
+        bot.pathfinder.thinkTimeout = think
+        if (bot.pathfinder.movements !== mainMoves) bot.pathfinder.setMovements(mainMoves)
+      }
     } finally {
       restore()
     }

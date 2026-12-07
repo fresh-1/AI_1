@@ -19,10 +19,16 @@ const IRON_ARMOUR = [['iron_chestplate', 8], ['iron_leggings', 7], ['iron_helmet
 const STONE_OR_BETTER = ['stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
 const IRON_OR_BETTER = ['iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
 const DIAMOND_ORES = ['diamond_ore', 'deepslate_diamond_ore']
+const WANT_DIAMONDS = false // Faze doesn't want it going after diamonds
 // Jobs that keep it alive: never put aside, however often they fail.
-const NEVER_PAUSE = ['get air', 'get unstuck', 'stay safe', 'eat', 'shelter for the night', 'go home for the night', 'find food']
+// Goals that may cut in on the job it's doing; anything else waits until that job is done (Faze: "it doesn't
+// finish a goal, then just does another one for no reason").
+const URGENT = ['get air', 'get unstuck', 'stay safe', 'eat', 'get my things back', 'wear armour', 'sleep in my bed',
+  'sleep in the village', 'shelter for the night', 'go home for the night', 'go to my base for the night', 'find food']
+const NEVER_PAUSE = ['get air', 'get unstuck', 'stay safe', 'eat', 'shelter for the night', 'go home for the night',
+  'go to my base for the night', 'find food']
 
-function createBrain (bot, s, house, village = null) {
+function createBrain (bot, s, house, village = null, base = null) {
   let villageSearches = 0
   const learn = createLearning()
   s.setTuner(learn)
@@ -32,8 +38,15 @@ function createBrain (bot, s, house, village = null) {
   // Diamond ore within 16 blocks (either kind), or null.
   // Diamonds it can actually see (in a cave wall, or uncovered while digging), not ones hidden in the rock.
   const diamondIds = () => DIAMOND_ORES.map((n) => bot.registry.blocksByName[n]?.id).filter((id) => id !== undefined)
-  const diamondNear = () => bot.findBlocks({ matching: diamondIds(), maxDistance: 16, count: 20 })
-    .map((p) => bot.blockAt(p)).find((b) => b && bot.canSeeBlock(b)) || null
+  // (Cached for 3 s: the search took 40-80 ms and ran every time the brain picked a goal.)
+  let diamondCache = { t: 0, b: null }
+  function diamondNear () {
+    if (Date.now() - diamondCache.t < 3000 && (!diamondCache.b || bot.blockAt(diamondCache.b.position)?.name === diamondCache.b.name)) return diamondCache.b
+    const b = bot.findBlocks({ matching: diamondIds(), maxDistance: 16, count: 20 })
+      .map((p) => bot.blockAt(p)).find((x) => x && bot.canSeeBlock(x)) || null
+    diamondCache = { t: Date.now(), b }
+    return b
+  }
   const diamondRightHere = () => { const d = diamondNear(); return !!d && d.position.distanceTo(bot.entity.position) <= 6 }
   // Something to go for: diamonds right here, or a spot it remembers (not mined out yet) within 160 blocks.
   function diamondTarget () {
@@ -144,6 +157,11 @@ function createBrain (bot, s, house, village = null) {
     const home = house.home()
     return !!home && house.canShelter() && bot.entity.position.distanceTo(home) <= 64
   }
+  // Its underground base for the night: built, within 64 blocks, and no house to go to.
+  const baseForTonight = () => {
+    const home = base && base.home()
+    return !!home && !houseForTonight() && bot.entity.position.distanceTo(home) <= 64
+  }
   let bedTries = 0
   let bedNight = -1
   let ownBedTries = 0
@@ -173,8 +191,16 @@ function createBrain (bot, s, house, village = null) {
       needed: () => stuck,
       run: async () => {
         stuck = false
+        if (!s.inWater()) await s.clearAboveHead().catch(() => {})
         const ok = s.inWater() ? await s.swimToLand() : await s.moveAway(5)
         console.log(ok ? "[bot] I'm free." : '[bot] Still stuck, trying something else')
+        // Not moved at all after 3 tries, to the hundredth of a block: the server most likely has it somewhere
+        // else than it thinks (it stood "on" its roof for 10 minutes while the server had it in a hole: every
+        // block it placed went unanswered). Rejoining puts both back in step; it did get out after a restart.
+        const p = bot.entity.position
+        if (!ok && frozen.pos && p.distanceTo(frozen.pos) < 0.01) frozen.count++
+        else frozen = { pos: p.clone(), count: ok ? 0 : 1 }
+        if (frozen.count >= 3) resync('not moved at all in 3 tries to get unstuck')
       }
     },
     {
@@ -288,10 +314,20 @@ function createBrain (bot, s, house, village = null) {
       }
     },
     {
+      name: 'go to my base for the night',
+      needed: () => s.isNight() && bot.food >= 6 && baseForTonight() && !base.inside(),
+      run: async () => {
+        const home = base.home()
+        console.log(`[bot] Going to my underground base for the night (${Math.round(bot.entity.position.distanceTo(home))} blocks)`)
+        await bot.pathfinder.goto(new GoalNear(home.x, home.y, home.z, 1))
+      }
+    },
+    {
       name: 'sleep in my bed',
       // Its own bed in its bag and no house or village bed tonight: put it down, sleep, take it along again.
       // Sleeping keeps phantoms away (they come after 3 nights without sleep).
       needed: () => s.isNight() && bot.food >= 6 && !houseForTonight() && ownBedTries < 2 &&
+        (!baseForTonight() || base.inside()) && // at its base: sleep there
         bot.inventory.items().some((i) => i.name.endsWith('_bed')) &&
         !(village && village.center() && village.distance() <= 64 && village.findBed()),
       run: async () => {
@@ -316,6 +352,7 @@ function createBrain (bot, s, house, village = null) {
       // Near an unfinished house it keeps building instead (and never digs into the house).
       needed: () => {
         if (!s.isNight() || bot.food < 6) return false
+        if (baseForTonight()) return false // the base is safer
         const home = house.home()
         if (!home) return true
         const dist = bot.entity.position.distanceTo(home)
@@ -365,7 +402,9 @@ function createBrain (bot, s, house, village = null) {
       name: 'mine diamonds',
       // The house comes first (Faze: "when it's going to build a house it keeps finding a diamond"): until the
       // house is furnished it only takes diamonds right next to it (6 blocks), never a trip for them.
-      needed: () => s.hasAny(IRON_OR_BETTER) && s.pickaxeUsesLeft() > 3 && Date.now() > diamondPausedUntil && (!s.isNight() || s.isDark()) &&
+      // Faze: "don't need diamond at all". Off: it never goes after diamonds now (kept here, switched off,
+      // in case Faze wants it back; set WANT_DIAMONDS to true).
+      needed: () => WANT_DIAMONDS && s.hasAny(IRON_OR_BETTER) && s.pickaxeUsesLeft() > 3 && Date.now() > diamondPausedUntil && (!s.isNight() || s.isDark()) &&
         (house.isFurnished() ? !!diamondTarget() : diamondRightHere()),
       run: async () => {
         const near = diamondNear()
@@ -441,7 +480,7 @@ function createBrain (bot, s, house, village = null) {
         await s.ensureSticks(2) // sticks first: they use up planks too
         await s.ensurePlanks(3)
         await s.craft('wooden_pickaxe')
-        s.say('I made a wooden pickaxe!')
+        if (s.hasAny(PICKAXES)) s.say('I made a wooden pickaxe!') // not when the craft never arrived (it spammed chat)
       }
     },
     {
@@ -467,6 +506,18 @@ function createBrain (bot, s, house, village = null) {
         await s.craft('stone_axe')
         s.say('Stone axe ready!')
       }
+    },
+    {
+      // Faze: "after get stone tool make a temporary base underground to storage item and place to keep AI safe".
+      name: 'make an underground base',
+      needed: () => !!base && s.hasAny(BETTER_THAN_WOOD) && !base.isDone() && base.canTry() && !house.isFurnished() &&
+        !s.isNight() && (!base.exists() || bot.entity.position.distanceTo(base.progress().origin) <= 96),
+      run: () => base.step()
+    },
+    {
+      name: 'store things in my base',
+      needed: () => !!base && base.wantsToStore() && !s.isNight() && bot.entity.position.distanceTo(base.home()) <= 48,
+      run: () => base.storeThings()
     },
     {
       name: 'make a furnace',
@@ -752,11 +803,50 @@ function createBrain (bot, s, house, village = null) {
     bot.stopDigging()
   }, 250)
 
+  let frozen = { pos: null, count: 0 }
+  bot.on('outOfStep', (why) => resync(why))
+  let unanswered = 0
+  // Restart the bot program (same settings, same log files): it rejoins the server fresh.
+  function resync (why) {
+    console.log(`[bot] I seem to be out of step with the server (${why}): rejoining`)
+    try {
+      const { spawn } = require('child_process')
+      // (Started 5 s later by a small helper, once this one has let go of the server and the dashboard port.)
+      const args = process.execArgv.concat(process.argv.slice(1))
+      const helper = `setTimeout(() => require('child_process').spawn(${JSON.stringify(process.execPath)}, ${JSON.stringify(args)}, { stdio: 'inherit' }), 5000)`
+      const child = spawn(process.execPath, ['-e', helper],
+        { detached: true, stdio: ['ignore', 'inherit', 'inherit'], env: process.env, cwd: process.cwd() })
+      child.unref()
+      bot.quit('rejoining')
+      setTimeout(() => process.exit(0), 1500)
+    } catch (err) { console.log(`[bot] Couldn't rejoin: ${err.message}`) }
+  }
+  let focus = null // { name, since, limit }: the job it's sticking with
+  let recovery = null // { goal, exp, pick }: what it chose after the last failure, scored on the next try
+  const RECOVERIES = ['try again', 'go somewhere new', 'wait a bit', 'do something else']
   async function loop () {
     while (running) {
       await s.tidyInventory().catch(() => {}) // only does something when the inventory is nearly full
       moveHouseToVillage()
-      const goal = goalsList.find((g) => (NEVER_PAUSE.includes(g.name) || !learn.isPaused(g.name)) && g.needed())
+      const usable = (g) => (NEVER_PAUSE.includes(g.name) || !learn.isPaused(g.name)) && g.needed()
+      let goal = goalsList.find(usable)
+      // Stick with the job it's on while it still needs doing, unless something urgent comes up. It used to
+      // switch whenever a goal higher in the list became possible, e.g. dropping the house wood to pick up
+      // items, then for food, then for diamonds, and come back to it much later.
+      // How long to stick with one job (5, 15 or 30 minutes) it learns by itself: a job it finished scores 1,
+      // one it gave up on (time ran out) scores 0.
+      if (goal && focus && goal.name !== focus.name && !URGENT.includes(goal.name)) {
+        const f = goalsList.find((g) => g.name === focus.name)
+        const inTime = Date.now() - focus.since < focus.limit * 60000
+        if (f && inTime && usable(f)) goal = f
+        else if (f) {
+          learn.reward('minutes to stick with one job', focus.limit, f.needed() ? 0 : 1)
+          focus = null
+        }
+      }
+      if (goal && !URGENT.includes(goal.name) && (!focus || focus.name !== goal.name)) {
+        focus = { name: goal.name, since: Date.now(), limit: learn.choose('minutes to stick with one job', [5, 15, 30]) }
+      }
       if (!goal) {
         current = 'relaxing at home'
         if (!announcedDone) announcedDone = true
@@ -767,13 +857,19 @@ function createBrain (bot, s, house, village = null) {
         await sleep(3000)
         continue
       }
-      if (goal.name !== current) console.log(`[brain] New goal: ${goal.name}`)
+      if (goal.name !== current) {
+        // The job it was on is over: first take away any blocks it put down to make a path for it.
+        if (!URGENT.includes(goal.name) && bot.scaffoldBlocks && bot.scaffoldBlocks.length) await s.cleanUpScaffold().catch(() => {})
+        console.log(`[brain] New goal: ${goal.name}`)
+      }
       current = goal.name
+      bot.currentGoal = goal.name // (bot.js only builds a path for a job that matters, not for travelling)
       if (goal.name !== 'stay safe') bot.clearControlStates() // (the creeper alarm above may have left it sprinting)
       interrupted = false
       try {
         await goal.run()
         learn.recordGoal(goal.name, true)
+        if (recovery && recovery.goal === goal.name) { learn.reward(recovery.exp, recovery.pick, 1); recovery = null }
         if (!s.isNight() || goal.name !== 'stay safe') await s.lightUp().catch(() => {})
         // Between jobs, hold the weapon (not a block, food or a crafting table): it looks right and is ready.
         const held = bot.heldItem
@@ -786,17 +882,28 @@ function createBrain (bot, s, house, village = null) {
         }
         failures++
         console.log(`[brain] "${goal.name}" failed: ${err.message}`)
+        // The server not answering block placements, again and again: out of step with it, rejoin.
+        if (/did not answer the placement/.test(err.message)) { if (++unanswered >= 4) { unanswered = 0; resync('4 block placements in a row got no answer') } } else unanswered = 0
+        // Failed: let go of it, so the goals it needs first (wood, tools...) can run.
+        if (focus && focus.name === goal.name) focus = null
         learn.recordGoal(goal.name, false)
         // Out of wood for planks/sticks (e.g. after dying): go chop some instead of retrying.
         if (/no logs|materials for stick|materials for .*planks/.test(err.message)) {
           await gather(s.isLog, 'logs').catch(() => {})
           continue
         }
-        // After a few failures in a row, wander somewhere new and try again.
-        if (failures >= 3) {
-          failures = 0
-          await s.explore()
-        }
+        // What to do about a failure, it learns by itself, per kind of failure ("Took too long to decide path",
+        // "no dry ground near here"...): try again, go somewhere new, wait a bit, or leave that job for a few
+        // minutes. If the job works the next time it runs, that choice scores 1; if it fails again, 0.
+        if (recovery && recovery.goal === goal.name) learn.reward(recovery.exp, recovery.pick, 0)
+        const kind = err.message.replace(/\(.*?\)/g, '').replace(/-?\d+(\.\d+)?/g, '#').trim().slice(0, 60)
+        const exp = `when "${kind}" happens`
+        const pick = learn.choose(exp, RECOVERIES)
+        recovery = { goal: goal.name, exp, pick }
+        if (pick === 'go somewhere new') await s.explore().catch(() => {})
+        else if (pick === 'wait a bit') await sleep(10000)
+        else if (pick === 'do something else') learn.pauseGoal(goal.name, 3 * 60000)
+        failures = 0
         await sleep(1000)
       }
       await sleep(200)

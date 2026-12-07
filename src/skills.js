@@ -14,7 +14,11 @@ function createSkills (bot) {
   // The house builder marks its area: nothing is gathered or dug there, and crafting tables and
   // furnaces are never put down there.
   let reserved = () => false
-  const setReserved = (fn) => { reserved = fn }
+  let missedCrafts = 0 // crafts in a row that never showed up in the inventory
+  let lastMissed = null
+  // (The house and the underground base each add theirs.)
+  const reservers = []
+  const setReserved = (fn) => { reservers.push(fn); reserved = (p) => reservers.some((f) => f(p)) }
 
   // The nearest block of a kind within `maxDistance`, remembered for `ttl` ms. Searching all blocks
   // around takes 50-300 ms on this server and freezes the bot meanwhile, and some goals ask every loop.
@@ -110,6 +114,10 @@ function createSkills (bot) {
   // direction, so it covers new ground.
   let searchFrom = null
   async function explore (far = false) {
+    bot.travelling = true
+    try { return await exploreInner(far) } finally { bot.travelling = false }
+  }
+  async function exploreInner (far) {
     // In the water, walking legs go nowhere ("Only got 0.0 blocks that way"): swim to land instead.
     if (inWater()) { await swimToLand(); return }
     if (far && bot.health > 8) {
@@ -185,6 +193,51 @@ function createSkills (bot) {
     return null
   }
   async function walkToward (target, maxLeg = 32) {
+    bot.travelling = true
+    try { return await walkTowardInner(target, maxLeg) } finally { bot.travelling = false }
+  }
+  // A block right above its head (Faze: "it can't find the path because there's a block on his head, it
+  // happened many times"): in a 1x1 hole or under a ledge it can't jump, so every way out fails. Break it
+  // (not when it's part of the house).
+  async function clearAboveHead () {
+    const head = bot.entity.position.offset(0, 2.1, 0).floored()
+    const b = bot.blockAt(head)
+    if (!b || b.boundingBox !== 'block' || !b.diggable || reserved(head) || isVillageBuilt(b)) return false
+    const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => bot.blockAt(bot.entity.position.offset(dx, 0, dz).floored()))
+    const boxedIn = sides.filter((s) => s && s.boundingBox === 'block').length >= 2
+    if (!boxedIn && !b.name.includes('leaves')) return false
+    console.log(`[bot] ${b.name} above my head is keeping me in, breaking it`)
+    await bot.dig(b, true)
+    return true
+  }
+  // Blocks it put down to make a path for a job (see bot.js): once the job is done, it takes the ones it
+  // can still get to back (no ugly dirt towers and bridges left all over), and picks them up.
+  async function cleanUpScaffold () {
+    const list = bot.scaffoldBlocks || []
+    bot.scaffoldBlocks = []
+    let removed = 0
+    for (const p of list.sort((a, b) => b.y - a.y)) { // top ones first
+      const b = bot.blockAt(p)
+      if (!b || !SHELTER_BLOCKS.concat('cobbled_deepslate', 'netherrack').includes(b.name) || reserved(p)) continue
+      const under = bot.entity.position.offset(0, -0.5, 0).floored()
+      if (p.equals(under)) continue // it's standing on it
+      if (p.offset(0.5, 0.5, 0.5).distanceTo(bot.entity.position) > 16) continue
+      if (p.offset(0.5, 0.5, 0.5).distanceTo(bot.entity.position.offset(0, 1.62, 0)) > 4.3) {
+        bot.travelling = true // (no new building just to clean up)
+        await bot.pathfinder.goto(new goals.GoalNear(p.x, p.y, p.z, 3), 10000).catch(() => {})
+        bot.travelling = false
+      }
+      if (p.offset(0.5, 0.5, 0.5).distanceTo(bot.entity.position.offset(0, 1.62, 0)) > 4.5) continue
+      if (p.equals(bot.entity.position.offset(0, -0.5, 0).floored())) continue
+      try { await bot.dig(bot.blockAt(p), true); removed++ } catch (err) { /* leave it */ }
+    }
+    if (removed) {
+      console.log(`[bot] Took away ${removed} block${removed > 1 ? 's' : ''} I'd put down to get there`)
+      await pickUpNearbyItems().catch(() => {})
+    }
+    return removed
+  }
+  async function walkTowardInner (target, maxLeg) {
     const me = bot.entity.position
     const dx = target.x - me.x
     const dz = target.z - me.z
@@ -356,7 +409,53 @@ function createSkills (bot) {
       }
       if (openSky(bot.entity.position)) return true
     }
+    // A way up that's already there (a cave opening, a ravine side, steps of rock): walk it, without
+    // digging. (Faze: "there's a way to get up but it chose to mine the block to get up".)
+    if (await walkUpToSky()) return true
     return digUpToSky()
+  }
+
+  // Open-sky spots to stand on within 32 blocks, nearest first.
+  function skySpots () {
+    const me = bot.entity.position.floored()
+    const out = []
+    for (let r = 4; r <= 32; r += 4) {
+      for (let dx = -r; dx <= r; dx += 4) {
+        for (let dz = -r; dz <= r; dz += 4) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue
+          for (let y = me.y + 40; y > me.y - 4; y--) {
+            const ground = bot.blockAt(new Vec3(me.x + dx, y, me.z + dz))
+            if (!ground) break
+            if (ground.boundingBox !== 'block') continue
+            const feet = ground.position.offset(0, 1, 0)
+            const fb = bot.blockAt(feet)
+            const hb = bot.blockAt(feet.offset(0, 1, 0))
+            if (fb && hb && fb.boundingBox === 'empty' && hb.boundingBox === 'empty' && !/water|lava/.test(fb.name) && openSky(feet)) out.push(feet)
+            break // the top block of this column decides it
+          }
+        }
+      }
+      if (out.length >= 6) break
+    }
+    return out.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
+  }
+  async function walkUpToSky () {
+    const spots = skySpots().slice(0, 3)
+    if (spots.length === 0) return false
+    const before = bot.pathfinder.movements
+    bot.pathfinder.setMovements(noDigMoves())
+    try {
+      for (const p of spots) {
+        try {
+          console.log(`[bot] Walking up to the surface the way that's there (to ${p})`)
+          await bot.pathfinder.goto(new goals.GoalNear(p.x, p.y, p.z, 1), 30000)
+          if (openSky(bot.entity.position)) return true
+        } catch (err) { console.log(`[bot] No way up there without digging (${err.message})`) }
+      }
+    } finally {
+      bot.pathfinder.setMovements(before)
+    }
+    return openSky(bot.entity.position)
   }
 
   // Dig a staircase up (one forward, one up, each step) until it sees the sky. (Putting blocks under itself
@@ -567,12 +666,14 @@ function createSkills (bot) {
     if (dry.length > 0) candidates = dry
 
     let blocks
+    let highLogs = []
     if (candidates.length > 0 && isLog(candidates[0].name)) {
       const first = candidates.find((b) => logReachable(b.position))
       if (!first) return 0
       const tree = treeLogs(first)
       blocks = tree.filter((b) => logReachable(b.position))
-      if (blocks.length < tree.length) console.log(`[bot] Chopping a ${first.name.replace('_log', '')} tree: ${blocks.length} logs, ${tree.length - blocks.length} too high to reach`)
+      highLogs = tree.filter((b) => !logReachable(b.position))
+      if (highLogs.length) console.log(`[bot] Chopping a ${first.name.replace('_log', '')} tree: ${blocks.length} logs, ${highLogs.length} too high to reach (I'll build up to them)`)
     } else {
       const exposed = candidates.filter((b) => hasOpenSide(b.position))
       const level = exposed.filter((b) => Math.abs(b.position.y - me.y) <= 6)
@@ -613,8 +714,115 @@ function createSkills (bot) {
       for (const b of blocks) unreachable.set(key(b.position), Date.now())
       throw new Error(`I ended up in the water going for ${blocks[0].name}, leaving it for now`)
     }
+    if (highLogs.length) {
+      const more = await climbForLogs(highLogs.map((b) => b.position)).catch((err) => {
+        console.log(`[bot] Couldn't build up to the high logs: ${err.message}`)
+        return 0
+      })
+      return blocks.length + more
+    }
     return blocks.length
   }
+
+  // Logs too high to reach from the ground (Faze: "build a block up if it can't reach the wood"). It builds a
+  // little two-column staircase up the trunk: stand on the trunk column, raise the column next to it by
+  // placing dirt/stone on top (never under its own feet: the server refuses jump-and-place here), step
+  // across and up, and so on, chopping the trunk logs that are in the way as it goes. Then it chops what
+  // it can reach up there, and digs its way back down the column it stands on (picking the blocks up).
+  async function climbForLogs (positions) {
+    const stillLog = (p) => isLog(bot.blockAt(p)?.name || '')
+    const left = () => positions.filter(stillLog)
+    if (left().length === 0) return 0
+    const trunk = positions.reduce((a, b) => (b.y < a.y ? b : a)) // the lowest high log: its column
+    const blockItem = () => bot.inventory.items().find((i) => SHELTER_BLOCKS.includes(i.name))
+    if (!blockItem()) throw new Error('no dirt or stone to build with')
+    // Ground level of the trunk column: the first solid non-log block under it.
+    let g = trunk.y
+    while (g > trunk.y - 12 && (isLog(bot.blockAt(new Vec3(trunk.x, g - 1, trunk.z))?.name || '') ||
+      bot.blockAt(new Vec3(trunk.x, g - 1, trunk.z))?.boundingBox !== 'block')) g--
+    // A side cell to build the second column on: solid ground under it, room to stand.
+    const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => new Vec3(trunk.x + dx, g, trunk.z + dz))
+      .filter((c) => bot.blockAt(c.offset(0, -1, 0))?.boundingBox === 'block' && passable(bot.blockAt(c)) && passable(bot.blockAt(c.offset(0, 1, 0))) && !reserved(c))
+      .sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position))
+    if (sides.length === 0) throw new Error('no room next to the trunk')
+    const side = sides[0]
+    const T = { x: trunk.x, z: trunk.z }
+    const S = { x: side.x, z: side.z }
+    const at = (col, y) => new Vec3(col.x, y, col.z)
+    const solid = (p) => bot.blockAt(p)?.boundingBox === 'block'
+    const clearCell = async (p) => {
+      const b = bot.blockAt(p)
+      if (b && b.boundingBox === 'block' && b.diggable && !reserved(p)) await bot.dig(b, true)
+    }
+    const fill = async (p) => {
+      const b = bot.blockAt(p)
+      if (b && b.boundingBox === 'block' && !b.name.includes('leaves')) return
+      if (b && b.name.includes('leaves')) await bot.dig(b, true)
+      const item = blockItem()
+      if (!item) throw new Error('ran out of blocks to build with')
+      const ref = bot.blockAt(p.offset(0, -1, 0))
+      if (!ref || ref.boundingBox !== 'block') throw new Error(`nothing to build on at ${p}`)
+      await bot.equip(item, 'hand')
+      await bot.placeBlock(ref, new Vec3(0, 1, 0))
+    }
+    const stepOnto = async (col, feetY) => {
+      const target = new goals.GoalBlock(col.x, feetY, col.z)
+      let timer
+      try {
+        await Promise.race([
+          bot.pathfinder.goto(target),
+          new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('couldn\'t step up')), 6000) })
+        ])
+      } catch (err) { bot.pathfinder.setGoal(null) } finally { clearTimeout(timer) }
+      return Math.abs(bot.entity.position.y - feetY) < 0.6 && Math.floor(bot.entity.position.x) === col.x && Math.floor(bot.entity.position.z) === col.z
+    }
+    const reachTop = () => bot.entity.position.y + 1.62 + 4
+    console.log(`[bot] Building up to the high logs at ${trunk.x}, ${trunk.z}`)
+    climbingTree = true
+    try {
+    // Start: stand on the side cell at ground level, then go up onto the trunk column.
+    if (!await stepOnto(S, g)) throw new Error('couldn\'t get next to the trunk')
+    let on = S
+    let feet = g
+    let steps = 0
+    while (steps < 10 && left().some((p) => p.y + 0.5 > reachTop())) {
+      const next = on === S ? T : S
+      // Raise the other column so its top is at our feet level, then clear room above it, then step over.
+      for (let y = g; y <= feet; y++) if (!solid(at(next, y))) await fill(at(next, y))
+      await clearCell(at(next, feet + 1))
+      await clearCell(at(next, feet + 2))
+      if (!await stepOnto(next, feet + 1)) throw new Error('couldn\'t step up onto my blocks')
+      on = next
+      feet++
+      steps++
+    }
+    // Chop everything left that it can reach from up here.
+    let chopped = 0
+    for (const p of left().sort((a, b) => a.y - b.y)) {
+      if (p.offset(0.5, 0.5, 0.5).distanceTo(bot.entity.position.offset(0, 1.62, 0)) > 4.5) continue
+      try { await bot.dig(bot.blockAt(p), true); chopped++ } catch (err) { /* leave it */ }
+    }
+    // Down again: dig out the block under its feet one at a time (falls 1 block each, no damage).
+    for (let i = 0; i < 16 && Math.floor(bot.entity.position.y) > g; i++) {
+      const below = bot.blockAt(bot.entity.position.offset(0, -0.5, 0).floored())
+      if (!below || below.boundingBox !== 'block' || !below.diggable) break
+      await bot.dig(below, true).catch(() => {})
+      for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(50)
+      await sleep(150)
+    }
+    // And the other column it built, as far as it can reach from the ground.
+    const other = on === S ? T : S
+    for (let y = feet; y >= g; y--) {
+      const b = bot.blockAt(at(other, y))
+      if (b && SHELTER_BLOCKS.includes(b.name) && b.position.offset(0.5, 0.5, 0.5).distanceTo(bot.entity.position.offset(0, 1.62, 0)) <= 4.5) await bot.dig(b, true).catch(() => {})
+    }
+    console.log(`[bot] Built up and chopped ${chopped} high log${chopped === 1 ? '' : 's'}`)
+    return chopped
+    } finally {
+      climbingTree = false
+    }
+  }
+  let climbingTree = false // (the block-in-the-way reflex leaves its steps alone meanwhile)
   const unreachable = new Map() // "x,y,z" -> when it failed
   const key = (p) => `${p.x},${p.y},${p.z}`
   function cantReachBlock (pos) {
@@ -752,6 +960,8 @@ function createSkills (bot) {
       noDig.canDig = false
       noDig.scafoldingBlocks = []
       noDig.allow1by1towers = false
+      noDig.allowParkour = false // the same moves the bot really walks with
+      noDig.maxDropDown = 3
       noDig.liquidCost = 50
     }
     return noDig
@@ -892,6 +1102,13 @@ function createSkills (bot) {
     // arrived yet. Failing the goal over it made things worse: it threw away crafts that did work.)
     for (let t = 0; t < 40 && count(name) <= before; t++) await sleep(100)
     console.log(`[bot] Crafted ${name} x${times}${count(name) <= before ? ' (not in my bag yet)' : ''}`)
+    // The same craft never arriving 3 times running means the server and the bot disagree about the
+    // inventory (after dying it once "crafted" 56 wooden pickaxes that never came): rejoin fresh.
+    if (count(name) <= before) {
+      missedCrafts = lastMissed === name ? missedCrafts + 1 : 1
+      lastMissed = name
+      if (missedCrafts >= 3) { missedCrafts = 0; bot.emit('outOfStep', `crafted ${name} 3 times and it never arrived`) }
+    } else missedCrafts = 0
   }
 
   async function ensurePlanks (needed) {
@@ -1503,11 +1720,31 @@ function createSkills (bot) {
   //   left and right between hits, which makes skeletons miss;
   // - it chases with the path-finder when the target runs off, and gives up below `minHealth`.
   // Spacing adapted from Mindcraft's defendSelf (MIT licence); timing as in mineflayer-pvp (MIT licence).
-  const ATTACK_SPEED = { sword: 1.6, axe: 0.9, pickaxe: 1.2, shovel: 1.0, hoe: 1.0, trident: 1.1 }
+  // Attack speed (hits per second at full strength) of what it holds. Anything that isn't a weapon or
+  // tool, and an empty hand, recharges at 4 a second.
+  function attackSpeed (name) {
+    if (!name) return 4
+    if (name.endsWith('_sword')) return 1.6
+    if (name.endsWith('_axe')) {
+      if (name.startsWith('wooden') || name.startsWith('stone')) return 0.8
+      if (name.startsWith('iron')) return 0.9
+      return 1.0 // golden, diamond, netherite
+    }
+    if (name.endsWith('_pickaxe')) return 1.2
+    if (name.endsWith('_shovel')) return 1.0
+    if (name.endsWith('_hoe')) {
+      if (name.startsWith('wooden') || name.startsWith('golden')) return 1.0
+      if (name.startsWith('stone')) return 2.0
+      if (name.startsWith('iron')) return 3.0
+      return 4.0
+    }
+    if (name === 'trident') return 1.1
+    if (name === 'mace') return 0.6
+    return 4
+  }
   function cooldownTicks () {
     const name = bot.heldItem ? bot.heldItem.name : ''
-    const kind = Object.keys(ATTACK_SPEED).find((k) => name.endsWith(k))
-    return Math.ceil(20 / (kind ? ATTACK_SPEED[kind] : 4)) + 1 // + 1 tick so it's surely charged
+    return Math.ceil(20 / attackSpeed(name)) + 1 // + 1 tick so it's surely charged
   }
   const hasShield = () => wornIn(45)?.name === 'shield'
   let shieldRaised = false
@@ -1535,14 +1772,18 @@ function createSkills (bot) {
     let strafeUntil = 0
     let hits = 0
     let crits = 0
+    let hurtAt = -100 // the tick it was last hit
+    let heldName = bot.heldItem ? bot.heldItem.name : null
     await new Promise((resolve) => {
       let finished = false
+      const onHurt = (entity) => { if (entity === bot.entity) hurtAt = tick }
       const done = () => {
         if (finished) return
         finished = true
         clearTimeout(guard)
         bot.removeListener('death', done)
         bot.removeListener('physicsTick', onTick)
+        bot.removeListener('entityHurt', onHurt)
         bot.clearControlStates()
         shield(false)
         if (chasing) bot.pathfinder.setGoal(null)
@@ -1553,6 +1794,25 @@ function createSkills (bot) {
         if (fighting !== target || !target.isValid || Date.now() - start > maxMs || bot.health <= minHealth) return done()
         // Something else (digging, building, auto-tool) can swap what it holds: put the weapon back.
         if (tick % 10 === 0) equipBestWeapon().catch(() => {})
+        // A different item in its hand starts charging from zero again.
+        const nowHeld = bot.heldItem ? bot.heldItem.name : null
+        if (nowHeld !== heldName) { heldName = nowHeld; lastHit = tick; jumpedAt = -1 }
+        // Several monsters: turn to the one that is hitting it, instead of letting it hit freely.
+        if (!animal && tick % 5 === 0) {
+          const here = bot.entity.position
+          const justHit = tick - hurtAt < 10
+          const near = Object.values(bot.entities).filter((e) => e !== target && e !== bot.entity && e.type === 'hostile' &&
+            !NEUTRAL.includes(e.name) && e.isValid !== false && e.position.distanceTo(here) < 3.5)
+            .sort((a, b) => a.position.distanceTo(here) - b.position.distanceTo(here))
+          const closest = near[0]
+          const far = target.position.distanceTo(here)
+          if (closest && ((justHit && far > 3.5) || (closest.position.distanceTo(here) < 2.2 && far > 4))) {
+            console.log(`[bot] Switching to the ${closest.name} that is attacking me`)
+            target = closest
+            fighting = target
+            jumpedAt = -1
+          }
+        }
         const me = bot.entity.position
         const d = Math.hypot(target.position.x - me.x, target.position.z - me.z)
         const dy = target.position.y - me.y
@@ -1582,19 +1842,24 @@ function createSkills (bot) {
         bot.setControlState('right', !almost && strafe === 'right')
         // Shield up while waiting, down just before striking.
         shield(!animal && !almost)
-        if (!charged) return
-        // A critical hit needs it to be falling: jump first (if there's room above and it's on firm ground).
+        // A critical hit needs it to be falling when the weapon is charged: it jumps ~6 ticks before the
+        // charge is full, so it is coming down just as it can strike (sprinting stops a crit, so no sprint).
         const head = bot.blockAt(me.offset(0, 2.2, 0))
         const canJump = !animal && !bot.entity.isInWater && !bot.entity.isInLava && head && head.boundingBox === 'empty'
-        if (canJump && jumpedAt < 0 && bot.entity.onGround) {
+        const sinceHit = tick - lastHit
+        if (canJump && jumpedAt < 0 && bot.entity.onGround && sinceHit >= cooldownTicks() - 6) {
+          bot.setControlState('sprint', false)
           bot.setControlState('jump', true)
           jumpedAt = tick
           return
         }
+        if (jumpedAt >= 0) bot.setControlState('jump', false)
+        if (!charged) return
+        // Landed again before it could strike: start over with the next jump.
+        if (jumpedAt >= 0 && bot.entity.onGround && tick - jumpedAt > 2) jumpedAt = -1
         if (jumpedAt >= 0) {
-          bot.setControlState('jump', false)
           const falling = !bot.entity.onGround && bot.entity.velocity.y < -0.08
-          if (!falling && tick - jumpedAt < 10) return
+          if (!falling && tick - jumpedAt < 12) return
         } else {
           bot.setControlState('sprint', true) // no crit: a sprinting hit knocks it back further
         }
@@ -1607,6 +1872,7 @@ function createSkills (bot) {
         bot.setControlState('sprint', false)
       }
       bot.on('physicsTick', onTick)
+      bot.on('entityHurt', onHurt)
       bot.once('death', done)
       const guard = setTimeout(done, maxMs + 2000) // in case the game ticks stop (e.g. disconnected)
     })
@@ -2236,12 +2502,14 @@ function createSkills (bot) {
   // ---------- smelting ----------
   // Use any furnace within 32 blocks; otherwise put one down and leave it there for the next batch
   // (it used to break it after every batch and put it down again for the next one).
+  const placedFurnaces = new Set() // furnaces it put down itself (it takes those with it again)
   async function getFurnace () {
     let furnace = findNear('furnace', 32, 2000)
     if (!furnace) {
       if (count('furnace') === 0) await craft('furnace')
       furnace = await placeBlockNearby('furnace')
       nearCache.clear()
+      if (furnace) placedFurnaces.add(furnace.position.toString())
     }
     if (bot.entity.position.distanceTo(furnace.position) > 3) await goNear(furnace.position, 2)
     return furnace
@@ -2284,6 +2552,26 @@ function createSkills (bot) {
     } finally {
       furnace.close()
     }
+    await pickUpFurnace(block).catch(() => {})
+  }
+
+  // A furnace it put down itself goes back in its bag (the one at its house or base stays).
+  async function pickUpFurnace (block) {
+    const key = block.position.toString()
+    if (!placedFurnaces.has(key)) return false
+    const here = bot.blockAt(block.position)
+    if (!here || here.name !== 'furnace') { placedFurnaces.delete(key); return false }
+    if (bot.entity.position.distanceTo(here.position) > 4) await goNear(here.position, 2)
+    const tool = bot.pathfinder.bestHarvestTool(here)
+    if (!tool) return false // no pickaxe: it would break without dropping, so leave it
+    await bot.equip(tool, 'hand')
+    await bot.dig(here, true)
+    placedFurnaces.delete(key)
+    nearCache.clear()
+    await sleep(2300)
+    await pickUpNearbyItems()
+    console.log('[bot] Picked my furnace back up to take it with me')
+    return true
   }
 
   // ---------- its own bed ----------
@@ -2415,7 +2703,9 @@ function createSkills (bot) {
     nightShelter,
     huntForFood,
     foodStock,
-    animalNear
+    animalNear,
+    cleanUpScaffold,
+    clearAboveHead
   }
 }
 

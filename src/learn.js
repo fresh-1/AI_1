@@ -110,6 +110,7 @@ function createLearning () {
     save()
   }
   const isPaused = (name) => (pausedUntil[name] || 0) > Date.now()
+  const pauseGoal = (name, ms) => { pausedUntil[name] = Math.max(pausedUntil[name] || 0, Date.now() + ms) }
 
   // ---------- experiments: try and compare ----------
   const TRIES_EACH = 3 // every option gets this many tries before it starts picking the best
@@ -164,6 +165,7 @@ function createLearning () {
     deathZone,
     recordGoal,
     isPaused,
+    pauseGoal,
     choose,
     reward,
     summary: () => ({

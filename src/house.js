@@ -1,46 +1,56 @@
-// House builder: picks a flat spot, then builds a furnished 7x7 house (v2).
+// House builder: picks a flat spot, then builds a furnished 7x9 house (v4), the "basic house in 9 layers"
+// from the video Faze sent (youtube.com/shorts/iL4s_vUAGwc):
 //
-//   Floor:    cobblestone
-//   Corners:  logs (4 high), all of one kind of wood
-//   Walls:    one row of cobblestone, then planks of the same wood, with glass pane windows
-//             (2 high at the front and sides)
-//   Door:     wooden door on the front, a cobblestone path and a torch on each side
-//   Roof:     stepped: 9x9 planks hanging over the walls, then 7x7 (cobblestone corners), 5x5 and 3x3
-//   Inside:   torches, crafting table, furnace, chest, bed (if it has wool)
+//   1 Foundation: 7 wide x 9 deep; a ring of cobblestone with a planks floor inside, sitting in the ground
+//                 (cobblestone filled in under any low corner, so it never floats)
+//   2-4 Walls:    planks, logs up the corners, glass pane windows 2 high on every side
+//   5 Beams:      a ring of logs on top of the walls with a planks ceiling inside, and stairs all along
+//                 both long sides hanging over the edge (the eaves)
+//   6-8 Roof:     rows of stairs, each one block in and one block up, from both sides
+//   9 Ridge:      a row of slabs along the top
+//   The front and back are closed with planks under the roof (a window in the back one).
+//   Door:         wooden door in the middle of the front, a cobblestone path and a torch on each side
+//   Inside:       torches, crafting table, furnace, chest, bed (if it has wool)
+// All the wood (logs, planks, stairs, slabs) is one kind.
 const fs = require('fs')
 const path = require('path')
 const Vec3 = require('vec3')
 const { goals } = require('mineflayer-pathfinder')
 const { sleep } = require('./skills')
 
-const SIZE = 7 // outside width of the walls
-const WALL_HEIGHT = 4
+const W = 7 // width (x), the front with the door is at z = 0
+const L = 9 // depth (z)
+const WALL_HEIGHT = 4 // walls y 1-3, the log ring and ceiling at y 4
 const SAVE_FILE = path.join(__dirname, '..', 'house.json')
-const VERSION = 2 // houses saved by an older version get renovated to this design
+const VERSION = 4 // houses saved by an older version get renovated to this design
 
-// Material types in the blueprint. "log" and "planks" mean the house's own kind of wood.
-const MATERIAL = { LOG: 'log', PLANKS: 'planks', STONE: 'cobblestone', GLASS: 'glass_pane' }
+// Material types in the blueprint. Logs, planks, stairs and slabs are the house's own kind of wood.
+const MATERIAL = { LOG: 'log', PLANKS: 'planks', STAIRS: 'stairs', SLAB: 'slab', STONE: 'cobblestone', GLASS: 'glass_pane' }
+const WOODEN = [MATERIAL.LOG, MATERIAL.PLANKS, MATERIAL.STAIRS, MATERIAL.SLAB]
 
 const WINDOWS = [
-  [1, 2, 0], [5, 2, 0], [1, 3, 0], [5, 3, 0], // front, either side of the door, 2 high
-  [2, 2, 6], [3, 2, 6], [4, 2, 6], // back
-  [0, 2, 3], [6, 2, 3], [0, 3, 3], [6, 3, 3] // sides, 2 high
+  [1, 2, 0], [5, 2, 0], [1, 3, 0], [5, 3, 0], // front, either side of the door
+  [0, 2, 2], [0, 3, 2], [0, 2, 6], [0, 3, 6], // left side
+  [6, 2, 2], [6, 3, 2], [6, 2, 6], [6, 3, 6], // right side
+  [3, 2, 8], [3, 3, 8], // back
+  [3, 5, 8] // back gable
 ]
 const PANES_PER_CRAFT = 16 // 6 glass -> 16 glass panes
 const DOOR = [3, 1, 0] // bottom half; the top half is [3, 2, 0]
 const PATH = [[3, -1, -1], [3, -1, -2], [3, -1, -3]] // cobblestone path from the door, in the ground
 
-// Blocks that go inside after the shell is built: [x, y, z, item, wallDirection for torches]
+// Blocks that go inside after the shell is built: [x, y, z, item]
 const FURNITURE = [
-  [1, 1, 5, 'crafting_table'],
-  [2, 1, 5, 'furnace'],
-  [5, 1, 5, 'chest']
+  [1, 1, 7, 'crafting_table'],
+  [2, 1, 7, 'furnace'],
+  [5, 1, 7, 'chest']
 ]
+const CHEST = FURNITURE.find((f) => f[3] === 'chest')
 const TORCHES = [
   // [x, y, z, dx, dz] - torch position and the direction of the wall it hangs on
-  [3, 3, 5, 0, 1],
-  [1, 3, 3, -1, 0],
-  [5, 3, 3, 1, 0],
+  [2, 3, 7, 0, 1], // (not on the back window)
+  [1, 3, 4, -1, 0],
+  [5, 3, 4, 1, 0],
   [3, 3, 1, 0, -1]
 ]
 const OUTSIDE_TORCHES = [[2, 2, -1, 0, 1], [4, 2, -1, 0, 1]] // either side of the door
@@ -48,39 +58,46 @@ const BED = [1, 1, 2] // bed foot; head goes toward +z (the bot stands at z=1 fa
 
 function blueprint () {
   const blocks = []
-  const add = (x, y, z, material) => blocks.push({ offset: new Vec3(x, y, z), material })
+  const add = (x, y, z, material, facing) => blocks.push({ offset: new Vec3(x, y, z), material, facing })
   const isWindow = (x, y, z) => WINDOWS.some(([a, b, c]) => a === x && b === y && c === z)
   const isDoor = (x, y, z) => x === DOOR[0] && z === DOOR[2] && (y === 1 || y === 2)
-  const last = SIZE - 1
+  const lastX = W - 1
+  const lastZ = L - 1
+  const edge = (x, z) => x === 0 || z === 0 || x === lastX || z === lastZ
 
-  for (let x = 0; x < SIZE; x++) for (let z = 0; z < SIZE; z++) add(x, 0, z, MATERIAL.STONE)
-
-  for (let y = 1; y <= WALL_HEIGHT; y++) {
-    for (let x = 0; x < SIZE; x++) {
-      for (let z = 0; z < SIZE; z++) {
-        const onEdge = x === 0 || z === 0 || x === last || z === last
-        if (!onEdge || isDoor(x, y, z)) continue
-        const corner = (x === 0 || x === last) && (z === 0 || z === last)
-        if (corner) add(x, y, z, MATERIAL.LOG)
-        else if (isWindow(x, y, z)) add(x, y, z, MATERIAL.GLASS)
-        else add(x, y, z, y === 1 ? MATERIAL.STONE : MATERIAL.PLANKS)
+  // 1: foundation
+  for (let x = 0; x < W; x++) for (let z = 0; z < L; z++) add(x, 0, z, edge(x, z) ? MATERIAL.STONE : MATERIAL.PLANKS)
+  // 2-4: walls, logs up the corners
+  for (let y = 1; y < WALL_HEIGHT; y++) {
+    for (let x = 0; x < W; x++) {
+      for (let z = 0; z < L; z++) {
+        if (!edge(x, z) || isDoor(x, y, z)) continue
+        const corner = (x === 0 || x === lastX) && (z === 0 || z === lastZ)
+        add(x, y, z, corner ? MATERIAL.LOG : isWindow(x, y, z) ? MATERIAL.GLASS : MATERIAL.PLANKS)
       }
     }
   }
-
-  // Stepped roof. Each layer is solid so the one above has something to be placed against.
-  const roof = (y, from, to, cornerMaterial) => {
-    for (let x = from; x <= to; x++) {
-      for (let z = from; z <= to; z++) {
-        const corner = (x === from || x === to) && (z === from || z === to)
-        add(x, y, z, corner && cornerMaterial ? cornerMaterial : MATERIAL.PLANKS)
-      }
+  // 5: the log ring (beams) and a planks ceiling inside it; it stands on that to build the roof
+  for (let x = 0; x < W; x++) for (let z = 0; z < L; z++) add(x, WALL_HEIGHT, z, edge(x, z) ? MATERIAL.LOG : MATERIAL.PLANKS)
+  // 5-9: the roof. Row k of stairs sits at x = k-1 (left) and lastX-k+1 (right), at y = WALL_HEIGHT + k,
+  // from the front overhang to the back one; the left ones face east (+x), the right ones west, so they
+  // climb toward the middle. Under the roof, solid planks (so every stair has something to sit on, and
+  // the front and back are closed). On top, a row of slabs.
+  const mid = Math.floor(W / 2)
+  for (let k = 0; k <= mid; k++) {
+    const y = WALL_HEIGHT + k
+    for (let z = -1; z <= L; z++) {
+      add(k - 1, y, z, MATERIAL.STAIRS, 'east')
+      add(lastX - k + 1, y, z, MATERIAL.STAIRS, 'west')
     }
   }
-  roof(WALL_HEIGHT + 1, -1, SIZE) // 9x9, hangs over the walls
-  roof(WALL_HEIGHT + 2, 0, last, MATERIAL.STONE) // 7x7 with cobblestone corners
-  roof(WALL_HEIGHT + 3, 1, last - 1) // 5x5
-  roof(WALL_HEIGHT + 4, 2, last - 2) // 3x3
+  for (let y = WALL_HEIGHT + 1; y < WALL_HEIGHT + mid; y++) {
+    const k = y - WALL_HEIGHT // stairs of row k are at x = k-1 and lastX-k+1: fill between them
+    for (let x = k; x <= lastX - k; x++) {
+      for (let z = 0; z < L; z++) add(x, y, z, isWindow(x, y, z) ? MATERIAL.GLASS : MATERIAL.PLANKS)
+    }
+  }
+  for (let z = -1; z <= L; z++) add(mid, WALL_HEIGHT + mid, z, MATERIAL.SLAB)
 
   for (const [x, y, z] of PATH) add(x, y, z, MATERIAL.STONE)
   return blocks
@@ -155,12 +172,19 @@ function createHouseBuilder (bot, s, village = null) {
     console.log(`[house] Building with ${site.wood} wood`)
     saveSite()
   }
-  const woodName = (material) => `${site.wood}_${material === MATERIAL.LOG ? 'log' : 'planks'}`
+  const woodName = (material) => `${site.wood}_${material}` // log, planks, stairs or slab
 
-  function matches (block, material) {
+  function matches (block, material, facing) {
     if (!block) return false
-    if (material === MATERIAL.LOG || material === MATERIAL.PLANKS) return block.name === woodName(material)
-    return block.name === material
+    if (!WOODEN.includes(material)) return block.name === material
+    if (block.name !== woodName(material)) return false
+    if (material === MATERIAL.STAIRS || material === MATERIAL.SLAB) {
+      // Stairs the wrong way round, or upside down, get dug out and put back right.
+      const p = block.getProperties ? block.getProperties() : {}
+      if (facing && p.facing && p.facing !== facing) return false
+      if ((p.half && p.half !== 'bottom') || (p.type && p.type !== 'bottom')) return false
+    }
+    return true
   }
 
   function isOpen (block) {
@@ -168,9 +192,55 @@ function createHouseBuilder (bot, s, village = null) {
   }
 
   function targets () {
-    return BLUEPRINT
+    return foundation().concat(BLUEPRINT
       .filter((b) => !(b.material === MATERIAL.GLASS && windowsOpen))
-      .map((b) => ({ pos: site.origin.plus(b.offset), material: b.material }))
+      .map((b) => ({ pos: site.origin.plus(b.offset), material: b.material, facing: b.facing })))
+  }
+  // Under the floor: on ground that dips by a block it looked like it was floating (Faze). Fill any gap
+  // under the floor and its walls with cobblestone, down to solid ground (at most 3 deep).
+  function foundation () {
+    const out = []
+    for (let x = 0; x < W; x++) {
+      for (let z = 0; z < L; z++) {
+        for (let y = -1; y >= -3; y--) {
+          const pos = site.origin.offset(x, y, z)
+          const b = bot.blockAt(pos)
+          if (!b || (b.boundingBox === 'block' && !b.name.includes('leaves') && !isLog(b.name))) break
+          out.push({ pos, material: MATERIAL.STONE })
+        }
+      }
+    }
+    return out
+  }
+  // Trees right next to the house (in the walls' or roof's way, or growing through it) look wrong (Faze):
+  // logs within 2 blocks of the walls, up to above the roof, that aren't part of the house.
+  const blueprintKeys = new Set(BLUEPRINT.map((b) => `${b.offset.x},${b.offset.y},${b.offset.z}`))
+  function treeLogsByHouse () {
+    if (!site) return []
+    const out = []
+    for (let x = -3; x <= W + 2; x++) {
+      for (let z = -3; z <= L + 2; z++) {
+        for (let y = -1; y <= WALL_HEIGHT + 8; y++) {
+          if (blueprintKeys.has(`${x},${y},${z}`)) continue
+          const b = bot.blockAt(site.origin.offset(x, y, z))
+          if (b && isLog(b.name)) out.push(b)
+        }
+      }
+    }
+    return out
+  }
+  async function clearTrees () {
+    const logs = treeLogsByHouse()
+    if (logs.length === 0) return false
+    console.log(`[house] Cutting down the tree next to my house (${logs.length} logs)`)
+    const keys = new Set(logs.map((b) => key(b.position)))
+    const got = await s.collect((n) => isLog(n), Math.min(8, logs.length), 32, (b) => keys.has(key(b.position)))
+    if (got === 0) {
+      // Out of reach from the ground (above the roof): leave it, so it doesn't try forever.
+      for (const b of logs) failedSpots.set('tree:' + key(b.position), 9)
+      return false
+    }
+    return true
   }
 
   // Blueprint positions that don't have the right block yet.
@@ -178,14 +248,19 @@ function createHouseBuilder (bot, s, village = null) {
     if (!site) return BLUEPRINT.map((b) => ({ pos: null, material: b.material }))
     return targets().filter((t) => {
       const block = bot.blockAt(t.pos)
-      return block && !matches(block, t.material)
+      return block && !matches(block, t.material, t.facing)
     })
   }
 
   // How many of each material we still need to place.
   function remainingNeeds () {
-    const needs = { log: 0, planks: 0, cobblestone: 0, glass_pane: 0, glass: 0 }
+    const needs = { log: 0, planks: 0, stairs: 0, slab: 0, cobblestone: 0, glass_pane: 0, glass: 0 }
     for (const t of missing()) needs[t.material]++
+    // Stairs come 4 from 6 planks, slabs 6 from 3: count them as planks.
+    if (site && site.wood) {
+      needs.planks += Math.ceil(Math.max(0, needs.stairs - s.count(woodName(MATERIAL.STAIRS))) / 4) * 6
+      needs.planks += Math.ceil(Math.max(0, needs.slab - s.count(woodName(MATERIAL.SLAB))) / 6) * 3
+    }
     if (windowsOpen) needs.glass_pane = 0
     // Panes come 16 at a time from 6 glass.
     const panesToCraft = Math.max(0, needs.glass_pane - s.count('glass_pane'))
@@ -193,19 +268,35 @@ function createHouseBuilder (bot, s, village = null) {
     return needs
   }
 
-  // Logs the house wants: its own wood if any grows nearby, otherwise any log (to swap for planks later).
+  // Logs the house wants. Any kind of wood will do, but one kind for the whole house (Faze: "he can use any
+  // type of wood but he has to use the same type for a house"). Before any wood is built in, the house takes
+  // the kind that grows here when its own doesn't (it used to chop spruce for a birch house, which never
+  // counted). Once wood is in the walls it only ever gathers that kind, searching further if it must.
+  let woodBuiltCache = { t: 0, v: null }
+  const woodBuilt = () => {
+    if (!site) return null
+    if (Date.now() - woodBuiltCache.t > 10000) woodBuiltCache = { t: Date.now(), v: woodAlreadyUsed() }
+    return woodBuiltCache.v
+  }
   function logTest () {
     if (!site || !site.wood) return isLog
     const own = `${site.wood}_log`
-    const nearby = s.findNear(own, 48, 15000)
-    return nearby ? (name) => name === own : isLog
+    if (s.findNear(own, 48, 15000) || woodBuilt()) return (name) => name === own
+    const here = bot.findBlock({ matching: (b) => isLog(b.name), maxDistance: 48 })
+    if (here && woodOf(here.name) !== site.wood && s.count(own) + s.count(`${site.wood}_planks`) / 4 < 4) {
+      console.log(`[house] No ${site.wood} trees here and nothing built yet: the house will be ${woodOf(here.name)} wood`)
+      site.wood = woodOf(here.name)
+      saveSite()
+    }
+    const now = `${site.wood}_log`
+    return (name) => name === now
   }
 
   // Keep the house area clear of crafting tables, furnaces and scaffolding.
   function isReserved (pos) {
     if (!site) return false
     const o = pos.minus(site.origin)
-    return o.x >= -2 && o.x <= SIZE + 1 && o.z >= -4 && o.z <= SIZE + 1 && o.y >= -1 && o.y <= WALL_HEIGHT + 5
+    return o.x >= -2 && o.x <= W + 1 && o.z >= -4 && o.z <= L + 1 && o.y >= -1 && o.y <= WALL_HEIGHT + 5
   }
   if (s.setReserved) s.setReserved(isReserved)
 
@@ -220,8 +311,8 @@ function createHouseBuilder (bot, s, village = null) {
 
   function scoreSite (x0, z0, startY) {
     const heights = []
-    for (let x = 0; x < SIZE; x++) {
-      for (let z = 0; z < SIZE; z++) {
+    for (let x = 0; x < W; x++) {
+      for (let z = 0; z < L; z++) {
         const g = groundHeight(x0 + x, z0 + z, startY)
         if (!g) return null
         if (['water', 'lava'].includes(g.block.name)) return null
@@ -232,16 +323,25 @@ function createHouseBuilder (bot, s, village = null) {
     }
     const top = Math.max(...heights)
     if (top - Math.min(...heights) > 1) return null
-    const y0 = top + 1
+    const y0 = top // the floor replaces the top layer of ground (sits in it, not on it)
     let obstacles = 0
-    for (let x = -1; x <= SIZE; x++) {
-      for (let z = -1; z <= SIZE; z++) {
+    for (let x = -1; x <= W; x++) {
+      for (let z = -1; z <= L; z++) {
         for (let y = 1; y <= WALL_HEIGHT + 2; y++) {
           if (!isOpen(bot.blockAt(new Vec3(x0 + x, y0 + y, z0 + z)))) obstacles++
         }
       }
     }
     if (obstacles > 12) return null
+    // No trees right by the house (within 2 blocks of its walls): a tree growing next to or through it
+    // looked wrong. Leaves are fine, they get cleared or fall off.
+    for (let x = -2; x <= W + 1; x++) {
+      for (let z = -2; z <= L + 1; z++) {
+        for (let y = 0; y <= WALL_HEIGHT + 6; y++) {
+          if (isLog(bot.blockAt(new Vec3(x0 + x, y0 + y, z0 + z))?.name || '')) return null
+        }
+      }
+    }
     return { origin: new Vec3(x0, y0, z0), obstacles }
   }
 
@@ -249,10 +349,10 @@ function createHouseBuilder (bot, s, village = null) {
   function nearVillageOk (origin) {
     const c = village && village.center()
     if (!c) return true
-    const d = Math.hypot(origin.x + SIZE / 2 - c.x, origin.z + SIZE / 2 - c.z)
+    const d = Math.hypot(origin.x + W / 2 - c.x, origin.z + L / 2 - c.z)
     if (d < 16 || d > 64) return false
-    for (let x = -1; x <= SIZE; x++) {
-      for (let z = -1; z <= SIZE; z++) {
+    for (let x = -1; x <= W; x++) {
+      for (let z = -1; z <= L; z++) {
         const g = bot.blockAt(new Vec3(origin.x + x, origin.y - 1, origin.z + z))
         if (g && /dirt_path|farmland|bell|composter|hay_block/.test(g.name)) return false
       }
@@ -278,7 +378,7 @@ function createHouseBuilder (bot, s, village = null) {
   // ---------- placing ----------
   function itemFor (material) {
     const items = bot.inventory.items()
-    if (material === MATERIAL.LOG || material === MATERIAL.PLANKS) return items.find((i) => i.name === woodName(material))
+    if (WOODEN.includes(material)) return items.find((i) => i.name === woodName(material))
     return items.find((i) => i.name === material)
   }
 
@@ -288,28 +388,38 @@ function createHouseBuilder (bot, s, village = null) {
       await s.craft(woodName(MATERIAL.PLANKS))
       item = itemFor(material)
     }
+    if (!item && (material === MATERIAL.STAIRS || material === MATERIAL.SLAB)) {
+      const planksNeeded = material === MATERIAL.STAIRS ? 6 : 3
+      if (s.count(woodName(MATERIAL.PLANKS)) < planksNeeded && s.count(woodName(MATERIAL.LOG)) > 0) {
+        await s.craft(woodName(MATERIAL.PLANKS), Math.min(2, s.count(woodName(MATERIAL.LOG))))
+      }
+      if (s.count(woodName(MATERIAL.PLANKS)) >= planksNeeded) await s.craft(woodName(material))
+      item = itemFor(material)
+    }
     if (!item && material === MATERIAL.GLASS && s.count('glass') >= 6) {
       await s.craft('glass_pane')
       item = itemFor(material)
     }
-    if (!item && (material === MATERIAL.LOG || material === MATERIAL.PLANKS)) {
+    if (!item && WOODEN.includes(material)) {
       // None of the house's wood left and none growing nearby, but plenty of another kind: switch to that.
       const other = mostWood()
       const ownNearby = s.findNear(`${site.wood}_log`, 48, 15000)
-      if (other !== site.wood && !ownNearby && s.count((n) => n === `${other}_log`) >= 8) {
+      // (Only while no wood is built in yet: one kind of wood for the whole house.)
+      if (other !== site.wood && !ownNearby && !woodBuilt() && s.count((n) => n === `${other}_log`) >= 8) {
         console.log(`[house] No ${site.wood} wood around, switching the house to ${other}`)
         site.wood = other
         saveSite()
         return ensureItem(material)
       }
     }
-    if (!item) throw new Error(`I need more ${material === MATERIAL.LOG || material === MATERIAL.PLANKS ? woodName(material) : material} to keep building`)
+    if (!item) throw new Error(`I need more ${WOODEN.includes(material) ? woodName(material === MATERIAL.LOG ? MATERIAL.LOG : MATERIAL.PLANKS) : material} to keep building`)
     return item
   }
 
   // Find a solid neighbour we can place against.
-  function reference (pos) {
-    const dirs = [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+  function reference (pos, noAbove = false) {
+    // (Stairs and slabs never against the block above: that puts them in upside down.)
+    const dirs = noAbove ? [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] : [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
     for (const [dx, dy, dz] of dirs) {
       const ref = bot.blockAt(pos.offset(dx, dy, dz))
       if (ref && ref.boundingBox === 'block') return { ref, face: new Vec3(-dx, -dy, -dz) }
@@ -317,19 +427,28 @@ function createHouseBuilder (bot, s, village = null) {
     return null
   }
 
-  async function placeAt (pos, itemOrMaterial, refOverride) {
+  const YAW = { north: 0, west: Math.PI / 2, south: Math.PI, east: -Math.PI / 2 }
+  async function placeAt (pos, itemOrMaterial, refOverride, facing) {
     const target = bot.blockAt(pos)
     // Clear anything in the spot, also flowers and grass: some (like wildflowers) can't be built over.
     if (target && !target.name.endsWith('air') && target.name !== 'water') {
       await goNear(pos)
       await bot.dig(target)
     }
-    const r = refOverride || reference(pos)
+    const shaped = itemOrMaterial === MATERIAL.STAIRS || itemOrMaterial === MATERIAL.SLAB
+    const r = refOverride || reference(pos, shaped)
     if (!r) throw new Error('nothing to place against')
     await bot.pathfinder.goto(new goals.GoalPlaceBlock(pos, bot.world, { range: 4.5 }))
     await s.makeRoomToPlace(pos) // never stand in the spot (the server refuses the block)
     const item = typeof itemOrMaterial === 'string' ? await ensureItem(itemOrMaterial) : itemOrMaterial
     await bot.equip(item, 'hand')
+    if (shaped) {
+      // Stairs face the way the player looks: turn that way first, then place without looking at the
+      // spot (that would turn it again), clicking the lower half so they sit the right way up.
+      if (facing) await bot.look(YAW[facing], 0, true)
+      await bot._placeBlockWithOptions(r.ref, r.face, { half: 'bottom', forceLook: 'ignore', swingArm: 'right' })
+      return
+    }
     await bot.placeBlock(r.ref, r.face)
   }
 
@@ -338,10 +457,11 @@ function createHouseBuilder (bot, s, village = null) {
   }
 
   // Clear anything inside the house that would be in the way.
+  const treesGivenUp = () => [...failedSpots.keys()].some((k) => k.startsWith('tree:'))
   async function clearInside () {
-    for (let y = 1; y <= WALL_HEIGHT; y++) {
-      for (let x = 1; x < SIZE - 1; x++) {
-        for (let z = 1; z < SIZE - 1; z++) {
+    for (let y = 1; y < WALL_HEIGHT; y++) {
+      for (let x = 1; x < W - 1; x++) {
+        for (let z = 1; z < L - 1; z++) {
           const block = bot.blockAt(site.origin.offset(x, y, z))
           if (block && !isOpen(block) && !isFurniture(block)) {
             await goNear(block.position)
@@ -369,8 +489,8 @@ function createHouseBuilder (bot, s, village = null) {
   }
 
   // The upper roof layers are too high to reach from the ground: build a pillar next to the house,
-  // climb it and step onto the overhanging roof. (The path-finder digs the pillar away on the way down.)
-  const ROOF_TOP = WALL_HEIGHT + 2 // standing height on top of the first roof layer, relative to the floor
+  // climb it and step over the eaves onto the ceiling. (The path-finder digs the pillar away on the way down.)
+  const ROOF_TOP = WALL_HEIGHT + 1 // standing height on top of the ceiling, relative to the floor
   const onRoof = () => bot.entity.position.y >= site.origin.y + ROOF_TOP - 0.1
   async function climbToRoof () {
     const x = site.origin.x - 2
@@ -382,7 +502,45 @@ function createHouseBuilder (bot, s, village = null) {
     const levels = site.origin.y + ROOF_TOP - feetY
     console.log(`[house] Climbing onto the roof (${levels} blocks up)`)
     await s.pillarUp(levels)
-    await bot.pathfinder.goto(new goals.GoalBlock(x + 1, site.origin.y + ROOF_TOP, z))
+    await bot.pathfinder.goto(new goals.GoalNear(site.origin.x + 3, site.origin.y + ROOF_TOP + 1, site.origin.z + 4, 4))
+  }
+
+  // Blocks of an older design that aren't part of this one (the old roof above the new one, the old back
+  // wall now inside...): planks, logs, glass panes and cobblestone in the house's space that aren't in the
+  // blueprint. Leaving them looked like junk stuck to the house.
+  function leftovers () {
+    const out = []
+    for (let x = -1; x <= W; x++) {
+      for (let z = -1; z <= L; z++) {
+        for (let y = 1; y <= WALL_HEIGHT + 6; y++) {
+          if (blueprintKeys.has(`${x},${y},${z}`)) continue
+          if (x === DOOR[0] && z === DOOR[2] && y <= 2) continue
+          const b = bot.blockAt(site.origin.offset(x, y, z))
+          if (!b || (failedSpots.get(key(b.position)) || 0) >= 3) continue
+          if (isLog(b.name) || isPlanks(b.name) || b.name === 'glass_pane' || b.name === 'cobblestone' ||
+            /_(stairs|slab)$/.test(b.name)) out.push(b)
+        }
+      }
+    }
+    return out
+  }
+  // Dig one: one in reach right now, or (with `any`) the nearest one, climbing onto the roof if it's up there.
+  async function clearLeftover (any) {
+    const eye = bot.entity.position.offset(0, 1.62, 0)
+    const left = leftovers().sort((a, b) => eye.distanceTo(a.position) - eye.distanceTo(b.position))
+    const b = left[0]
+    if (!b || (!any && eye.distanceTo(b.position.offset(0.5, 0.5, 0.5)) > 4.3)) return false
+    console.log(`[house] Taking away the old ${b.name} at ${b.position} (not part of the new design)`)
+    try {
+      if (b.position.y - site.origin.y >= ROOF_TOP && !onRoof()) await climbToRoof()
+      await goNear(b.position)
+      await bot.dig(b)
+      failedSpots.delete(key(b.position))
+    } catch (err) {
+      failedSpots.set(key(b.position), (failedSpots.get(key(b.position)) || 0) + 1)
+      throw err
+    }
+    return true
   }
 
   function isFurniture (block) {
@@ -397,7 +555,7 @@ function createHouseBuilder (bot, s, village = null) {
     moves.exclusionAreasBreak.push((block) => {
       if (!site) return 0
       const o = block.position.minus(site.origin)
-      const inBox = o.x >= -1 && o.x <= SIZE && o.z >= -1 && o.z <= SIZE && o.y >= 0 && o.y <= WALL_HEIGHT + 4
+      const inBox = o.x >= -1 && o.x <= W && o.z >= -1 && o.z <= L && o.y >= 0 && o.y <= WALL_HEIGHT + 4
       if (!inBox) return 0
       if (block.name.endsWith('_door')) return 0 // it may walk through the door
       return 100 // never break house blocks
@@ -405,7 +563,7 @@ function createHouseBuilder (bot, s, village = null) {
     moves.exclusionAreasPlace.push((block) => {
       if (!site) return 0
       const o = block.position.minus(site.origin)
-      const inside = o.x >= 1 && o.x <= SIZE - 2 && o.z >= 1 && o.z <= SIZE - 2 && o.y >= 1 && o.y <= WALL_HEIGHT
+      const inside = o.x >= 1 && o.x <= W - 2 && o.z >= 1 && o.z <= L - 2 && o.y >= 1 && o.y < WALL_HEIGHT
       return inside ? 100 : 0 // don't leave scaffolding blocks inside
     })
   }
@@ -442,8 +600,11 @@ function createHouseBuilder (bot, s, village = null) {
 
     if (await clearInside()) return
     if (await clearDoorway()) return
+    if (!treesGivenUp() && await clearTrees()) return
 
+    if (await clearLeftover(false)) return
     const todo = missing().filter((t) => (failedSpots.get(key(t.pos)) || 0) < 3)
+    if (todo.length === 0 && await clearLeftover(true)) return
     if (todo.length === 0) {
       site.finished = true
       saveSite()
@@ -454,14 +615,14 @@ function createHouseBuilder (bot, s, village = null) {
     // Build bottom-up, always picking a block that has something to place against.
     const me = bot.entity.position
     const next = todo
-      .filter((t) => reference(t.pos))
+      .filter((t) => reference(t.pos, t.material === MATERIAL.STAIRS || t.material === MATERIAL.SLAB))
       .sort((a, b) => (a.pos.y - b.pos.y) || (a.pos.distanceTo(me) - b.pos.distanceTo(me)))[0]
     if (!next) throw new Error('no block I can reach to place next')
 
     if (next.pos.y - site.origin.y >= ROOF_TOP && !onRoof()) await climbToRoof()
 
     try {
-      await placeAt(next.pos, next.material)
+      await placeAt(next.pos, next.material, null, next.facing)
       failedSpots.delete(key(next.pos))
     } catch (err) {
       if (err.message.startsWith('I need more')) throw err
@@ -560,7 +721,7 @@ function createHouseBuilder (bot, s, village = null) {
 
   // Put spare building materials in the chest, keeping tools, food and torches.
   async function storeLoot () {
-    const chestBlock = bot.blockAt(site.origin.offset(5, 1, 5))
+    const chestBlock = bot.blockAt(site.origin.offset(CHEST[0], CHEST[1], CHEST[2]))
     if (!chestBlock || chestBlock.name !== 'chest' || site.lootStored) return
     const keep = (name) => name.includes('pickaxe') || name.includes('sword') || name.includes('axe') ||
       name.includes('shovel') || name === 'torch' || name.endsWith('_bed') || name.endsWith('_door') ||
@@ -588,7 +749,7 @@ function createHouseBuilder (bot, s, village = null) {
     canShelter: () => {
       if (!site) return false
       return BLUEPRINT.every((b) => {
-        if (b.offset.y < 1 || b.offset.y > WALL_HEIGHT + 1 || b.material === MATERIAL.GLASS) return true
+        if (b.offset.y < 1 || b.offset.y > WALL_HEIGHT || b.material === MATERIAL.GLASS) return true
         const block = bot.blockAt(site.origin.plus(b.offset))
         return !!block && !isOpen(block) // too far away to see it: doesn't count
       })
@@ -601,7 +762,7 @@ function createHouseBuilder (bot, s, village = null) {
       for (const t of all) {
         const block = bot.blockAt(t.pos)
         if (!block) { miss = null; break }
-        if (!matches(block, t.material)) miss++
+        if (!matches(block, t.material, t.facing)) miss++
       }
       return { origin: site.origin, version: VERSION, wood: site.wood, total: all.length, missing: miss, finished: !!site.finished, furnished: !!site.furnished }
     },
