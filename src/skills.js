@@ -1224,6 +1224,41 @@ function createSkills (bot) {
     }
   }
 
+  // Fill the open spaces around the bot (4 sides at feet and head height, and above its head) with dirt,
+  // cobblestone or planks, each placed against a solid block next to it.
+  async function sealInPlace (feet) {
+    const spots = []
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) spots.push(feet.offset(dx, 0, dz), feet.offset(dx, 1, dz))
+    spots.push(feet.offset(0, 2, 0))
+    const faces = [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+    let open = 0
+    for (let round = 0; round < 2; round++) { // a second round: some spots only have support after the first
+      open = 0
+      for (const spot of spots) {
+        const here = bot.blockAt(spot)
+        if (!here || here.boundingBox === 'block') continue
+        open++
+        const item = bot.inventory.items().find((i) => SHELTER_BLOCKS.includes(i.name))
+        if (!item) break
+        for (const [x, y, z] of faces) {
+          const ref = bot.blockAt(spot.offset(x, y, z))
+          if (!ref || ref.boundingBox !== 'block') continue
+          try {
+            await bot.equip(item, 'hand')
+            await bot.lookAt(spot.offset(0.5, 0.5, 0.5), true)
+            await bot.placeBlock(ref, new Vec3(-x, -y, -z))
+            open--
+            break
+          } catch (err) {
+            if (bot.blockAt(spot)?.boundingBox === 'block') { open--; break }
+          }
+        }
+      }
+      if (!open) break
+    }
+    if (open) console.log(`[bot] Could not close ${open} gap(s) around me; waiting here anyway`)
+  }
+
   // No house yet at nightfall: dig 3 blocks down, close the hole above, wait for morning, climb out.
   async function nightShelter () {
     if (!bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name))) {
@@ -1233,15 +1268,19 @@ function createSkills (bot) {
     }
     bot.pathfinder.setGoal(null)
     for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(100) // don't measure mid-jump
-    // Already walled in (e.g. still in last night's hole after a restart): just stay here.
+    // Already underground (e.g. rejoined in last night's hole, or in a cave): don't dig any deeper. Close any
+    // open side and the top with blocks where it stands, and wait for morning there.
     const feet = bot.entity.position.floored()
-    const solid = (dx, dy, dz) => bot.blockAt(feet.offset(dx, dy, dz))?.boundingBox === 'block'
-    if (solid(0, 2, 0) && [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dz]) => solid(dx, 0, dz) && solid(dx, 1, dz))) {
-      console.log("[bot] I'm already walled in here, waiting for morning")
+    const solid = (pos) => bot.blockAt(pos)?.boundingBox === 'block'
+    const rock = (pos) => solid(pos) && !/leaves|log|wood/.test(bot.blockAt(pos).name) // not a tree overhead
+    const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => solid(feet.offset(dx, 1, dz))).length
+    if ([2, 3, 4].some((dy) => rock(feet.offset(0, dy, 0))) && sides >= 2) {
+      console.log("[bot] I'm already underground, closing myself in here for the night")
+      await sealInPlace(feet)
       await waitInShelter()
       say('Good morning! Back to work.')
       const lid = bot.blockAt(feet.offset(0, 2, 0))
-      if (lid && lid.diggable) await bot.dig(lid, true).catch(() => {})
+      if (lid && lid.diggable && lid.boundingBox === 'block') await bot.dig(lid, true).catch(() => {})
       await bot.pathfinder.goto(new goals.GoalNear(feet.x + 3, feet.y + 3, feet.z, 1)).catch(() => {})
       return
     }
