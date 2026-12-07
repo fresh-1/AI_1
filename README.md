@@ -39,6 +39,21 @@ It also watches for monsters 16 blocks away and drops what it's doing if one get
 
 If it can't find something nearby, it wanders off to explore, and turns around when a river or cliff blocks the way. You can watch what it's thinking in the terminal window.
 
+### Ideas borrowed from Mindcraft
+
+Some survival tricks are adapted from [Mindcraft](https://github.com/mindcraft-bots/mindcraft) (MIT licence):
+
+- **Unstuck**: if it's trying to walk but moves less than 2 blocks in 20 seconds, it steps away and plans again
+- **Gentle paths**: for short walks it first looks for a way around obstacles, and only digs through when there's none; it never digs through glass or doors
+- **Doors**: it opens a wooden door or gate it walks into, and closes it behind itself
+- **Only real threats**: it ignores monsters that can't get to it (behind walls, in caves below); archers always count
+- **Fighting**: it closes in to about 3 blocks and steps back when a monster gets right on top of it; it runs from danger in whatever direction works
+- **Picks things up**: loot after a fight, and drops lying nearby (saplings, apples, logs) when it can walk to them
+- **Safe mining**: it doesn't dig blocks next to water or lava or under sand and gravel
+- **Placing blocks**: it steps out of the way if it's standing where a block goes
+- **Gets its things back**: after dying it walks back for its items if it died close by in the last few minutes (not in lava, deep water or the void)
+- **Torches**: in dark places it puts down a spare torch (keeping enough for the house)
+
 ## What you need
 
 - A Minecraft Java server, version **26.1** (Paper works well), running on your PC. Ours is on port **25566**.
@@ -69,6 +84,28 @@ If it can't find something nearby, it wanders off to explore, and turns around w
 3. A player called **AIBot** joins, says hi, and starts playing on its own after a few seconds.
 
 To stop the bot, press `Ctrl + C` in the terminal.
+
+## Watch it from outside the game
+
+While the bot runs, open **http://localhost:3000** in a browser on the same PC. The page updates every second:
+
+- health, food and air bars, what it's doing right now, position, dimension, time of day and what it's holding
+- its whole inventory
+- the house: where it is, blocks placed out of the total, and whether it's finished and furnished
+- deaths, fights won and times it ran away
+- a map of the 64 × 64 blocks around it (red dot = the bot, pink square = the house)
+- a live log of what it's thinking
+- buttons: **Play**, **Stop** and **Come to me** (walks to the nearest player)
+
+The page only works on this PC (it listens on 127.0.0.1). Change the port with `"dashboardPort"` in
+`config.json`, or turn it off with `"dashboard": false`.
+
+**3D view (not working on 26.1 yet):** [prismarine-viewer](https://github.com/PrismarineJS/prismarine-viewer)
+can show what the bot sees at **http://localhost:3007** (and inside the dashboard), but its newest version
+(1.33.0) only knows Minecraft up to 1.21.4, so on 26.1 the page stays blank. It's switched off with
+`"viewer": false` in `config.json`. Once a newer prismarine-viewer supports 26.1, update it
+(`npm install prismarine-viewer@latest`) and set `"viewer": true`; the bot checks the version itself and says
+in the log if it's still not supported.
 
 ## Talk to the bot (type in Minecraft chat)
 

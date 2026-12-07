@@ -312,6 +312,7 @@ function createHouseBuilder (bot, s) {
     const r = refOverride || reference(pos)
     if (!r) throw new Error('nothing to place against')
     await bot.pathfinder.goto(new goals.GoalPlaceBlock(pos, bot.world, { range: 4.5 }))
+    await s.makeRoomToPlace(pos) // never stand in the spot (the server refuses the block)
     const item = typeof itemOrMaterial === 'string' ? await ensureItem(itemOrMaterial) : itemOrMaterial
     await bot.equip(item, 'hand')
     await bot.placeBlock(r.ref, r.face)
@@ -564,6 +565,18 @@ function createHouseBuilder (bot, s) {
         const block = bot.blockAt(site.origin.plus(b.offset))
         return !!block && !isOpen(block) // too far away to see it: doesn't count
       })
+    },
+    // For the dashboard: how far the house is (missing = null when it's too far away to see).
+    progress: () => {
+      if (!site) return null
+      const all = targets()
+      let miss = 0
+      for (const t of all) {
+        const block = bot.blockAt(t.pos)
+        if (!block) { miss = null; break }
+        if (!matches(block, t.material)) miss++
+      }
+      return { origin: site.origin, version: VERSION, wood: site.wood, total: all.length, missing: miss, finished: !!site.finished, furnished: !!site.furnished }
     },
     buildStep,
     furnishStep,

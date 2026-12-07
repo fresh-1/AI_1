@@ -1,7 +1,7 @@
 // Skills: small, reusable actions the brain can choose from.
 // Each skill does one short piece of work and returns, so the brain can
 // re-check for danger or hunger often.
-const { goals } = require('mineflayer-pathfinder')
+const { goals, Movements } = require('mineflayer-pathfinder')
 const Vec3 = require('vec3')
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -64,15 +64,22 @@ function createSkills (bot) {
 
   async function explore () {
     heading += (Math.random() - 0.5) * (Math.PI / 3)
-    const dist = 32 + Math.random() * 32
+    // Badly hurt: short trips, and no jumping down more than 2 blocks (a fall or a lava pool would kill it).
+    const careful = bot.health <= 8
+    const dist = careful ? 16 + Math.random() * 8 : 32 + Math.random() * 32
     const p = bot.entity.position.clone()
     for (let tries = 0; tries < 4 && waterAlong(p, heading, dist) > 0.5; tries++) turnAround()
     const target = p.offset(Math.cos(heading) * dist, 0, Math.sin(heading) * dist)
-    console.log(`[bot] Exploring to find resources... (at ${p.floored()}, heading for ${target.floored()})`)
+    console.log(`[bot] Exploring to find resources${careful ? " (carefully, I'm hurt)" : ''}... (at ${p.floored()}, heading for ${target.floored()})`)
+    const moves = bot.pathfinder.movements
+    const oldDrop = moves.maxDropDown
+    if (careful) moves.maxDropDown = 2
     try {
       await bot.pathfinder.goto(new goals.GoalNearXZ(target.x, target.z, 3))
     } catch (err) {
       // Couldn't reach that spot (checked below).
+    } finally {
+      moves.maxDropDown = oldDrop
     }
     const moved = bot.entity.position.distanceTo(p)
     if (moved < 4) {
@@ -94,8 +101,7 @@ function createSkills (bot) {
     })
       .map((p) => bot.blockAt(p))
       // Never gather from the house itself (its log corners and cobblestone used to look like the nearest wood and stone).
-      // (Sand mostly lies by water, so for sand only water on top counts.)
-      .filter((b) => b && !reserved(b.position) && !(b.name.includes('sand') ? waterAbove(b.position) : nextToWater(b.position)))
+      .filter((b) => b && !reserved(b.position) && safeToMine(b))
       .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me)) // findBlocks isn't strictly nearest-first
 
     let blocks
@@ -139,11 +145,16 @@ function createSkills (bot) {
     return out.sort((a, b) => a.position.y - b.position.y)
   }
 
-  // Blocks in or beside water (river banks, lake beds): mining those leaves the bot swimming.
-  const nextToWater = (pos) => [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1]]
-    .some(([dx, dy, dz]) => (bot.blockAt(pos.offset(dx, dy, dz))?.name || '').includes('water'))
-
+  // Only blocks the path-finder itself would break: not beside water or lava (that floods the hole and
+  // leaves the bot swimming), not under sand or gravel (it falls on the bot), not glass, doors or the
+  // house (adapted from Mindcraft's collectBlock, which uses movements.safeToBreak, MIT licence).
+  // Sand mostly lies by water, so for sand only water on top counts.
   const waterAbove = (pos) => (bot.blockAt(pos.offset(0, 1, 0))?.name || '').includes('water')
+  function safeToMine (b) {
+    if (b.name.includes('sand') && !b.name.includes('stone')) return !waterAbove(b.position)
+    const moves = bot.pathfinder.movements
+    return moves ? moves.safeToBreak(b) : true
+  }
 
   const hasOpenSide = (pos) => [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
     .some(([dx, dy, dz]) => {
@@ -167,14 +178,94 @@ function createSkills (bot) {
     return false
   }
 
+  // ---------- picking up items ----------
+  // Drops lying around (logs that fell, saplings and apples from leaves, loot from mobs).
+  // Adapted from Mindcraft's item_collecting mode and pickupNearbyItems (MIT licence): an item counts once
+  // it has lain for 2 s (so it has landed), the bot can walk to it without digging, and it has free slots.
+  const itemSeen = new Map() // entity id -> first time seen
+  const itemGaveUp = new Set() // entity ids it couldn't reach
+  function droppedName (e) {
+    try { return e.getDroppedItem()?.name || null } catch (err) { return null }
+  }
+  function isWanted (e) {
+    const name = droppedName(e)
+    if (!name) return true
+    if (name in JUNK) return count(name) < JUNK[name] // don't pick the junk it threw away back up
+    return true
+  }
+  function itemToPickUp (range = 8) {
+    if (bot.inventory.emptySlotCount() <= 1) return null
+    const now = Date.now()
+    const items = Object.values(bot.entities)
+      .filter((e) => e.name === 'item' && e.isValid !== false && !itemGaveUp.has(e.id) &&
+        e.position.distanceTo(bot.entity.position) < range && !reserved(e.position.floored()) && isWanted(e))
+      .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))
+    for (const e of items) {
+      if (!itemSeen.has(e.id)) itemSeen.set(e.id, now)
+      if (now - itemSeen.get(e.id) < 2000) continue
+      if (canReach(e)) return e
+      itemGaveUp.add(e.id)
+    }
+    if (itemSeen.size > 200) itemSeen.clear()
+    return null
+  }
+
   async function pickUpNearbyItems () {
-    const drop = bot.nearestEntity((e) =>
-      e.name === 'item' && e.position.distanceTo(bot.entity.position) < 8)
-    if (!drop) return
+    let picked = 0
+    const before = bot.inventory.items().reduce((n, i) => n + i.count, 0)
+    for (let i = 0; i < 8; i++) {
+      const drop = Object.values(bot.entities)
+        .filter((e) => e.name === 'item' && !itemGaveUp.has(e.id) && e.position.distanceTo(bot.entity.position) < 8 && isWanted(e))
+        .sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))[0]
+      if (!drop || bot.inventory.emptySlotCount() === 0) break
+      const prev = bot.pathfinder.movements
+      bot.pathfinder.setMovements(noDigMoves())
+      try {
+        await bot.pathfinder.goto(new goals.GoalNear(drop.position.x, drop.position.y, drop.position.z, 0.8), 8000)
+        await sleep(250)
+      } catch (err) {
+        // couldn't get there (or it was picked up / despawned on the way)
+      } finally {
+        bot.pathfinder.setMovements(prev)
+      }
+      if (drop.isValid !== false && bot.entities[drop.id]) itemGaveUp.add(drop.id) // still lying there: unreachable
+      else picked++
+    }
+    const gained = bot.inventory.items().reduce((n, i) => n + i.count, 0) - before
+    if (gained > 0) console.log(`[bot] Picked up ${gained} items`)
+    return picked
+  }
+
+  // ---------- can it walk there? ----------
+  // A short path search without digging or placing blocks (adapted from Mindcraft's world.isClearPath, MIT licence).
+  // Used so the bot ignores monsters behind walls or in caves under it, and items it can't get to.
+  // Results are cached for 3 s per entity; each search runs at most 60 ms.
+  let noDig = null
+  function noDigMoves () {
+    if (!noDig) {
+      noDig = new Movements(bot)
+      noDig.canDig = false
+      noDig.scafoldingBlocks = []
+      noDig.allow1by1towers = false
+      noDig.liquidCost = 50
+    }
+    return noDig
+  }
+  const reachCache = new Map() // entity id -> { t, ok }
+  function canReach (e, maxMs = 60) {
+    const d = e.position.distanceTo(bot.entity.position)
+    if (d < 2.5) return true
+    const c = reachCache.get(e.id)
+    if (c && Date.now() - c.t < 3000) return c.ok
+    let ok = false
     try {
-      await bot.pathfinder.goto(new goals.GoalBlock(
-        Math.floor(drop.position.x), Math.floor(drop.position.y), Math.floor(drop.position.z)))
-    } catch (err) { /* item may have despawned or been picked up */ }
+      const goal = new goals.GoalNear(e.position.x, e.position.y, e.position.z, 1.5)
+      const result = bot.pathfinder.getPathFromTo(noDigMoves(), bot.entity.position, goal, { timeout: maxMs }).next().value.result
+      ok = result.status === 'success'
+    } catch (err) { ok = true } // when in doubt, assume it can
+    if (reachCache.size > 100) reachCache.clear()
+    reachCache.set(e.id, { t: Date.now(), ok })
+    return ok
   }
 
   // ---------- crafting ----------
@@ -268,8 +359,12 @@ function createSkills (bot) {
       recipe = bot.recipesFor(item.id, null, 1, table)[0]
     }
     if (!recipe) throw new Error(`missing materials for ${name}`)
+    const before = count(name)
     try {
       await bot.craft(recipe, times, table)
+      // The inventory update can arrive a moment after crafting: wait for it, or the brain thinks the
+      // item is still missing and crafts another (it once made 3 stone pickaxes in a row).
+      for (let t = 0; t < 15 && count(name) <= before; t++) await sleep(100)
     } finally {
       if (table) await pickUpTemporary('crafting_table')
     }
@@ -340,7 +435,7 @@ function createSkills (bot) {
     const good = all.filter((i) => !COOKS_INTO[i.name] && !BAD_FOOD.includes(i.name))
     if (good.length > 0) return good
     const raw = all.filter((i) => COOKS_INTO[i.name] && !BAD_FOOD.includes(i.name))
-    if (raw.length > 0 && (bot.food < 6 || bot.health <= 10)) return raw // hurt: health only comes back when fed
+    if (raw.length > 0 && (bot.food < 6 || bot.health <= 14)) return raw // hurt: health only comes back when fed
     if (bot.food < 3) return all
     return []
   }
@@ -388,10 +483,22 @@ function createSkills (bot) {
     if (t) provoked.delete(e.id)
     return false
   }
+  const RANGED = ['skeleton', 'stray', 'bogged', 'pillager', 'witch', 'blaze', 'ghast']
+  // The nearest monster within `range`. Only ones that can actually get to the bot count (no monsters behind
+  // walls, across ravines or in caves below); archers count whenever they're in range.
   function nearestHostile (range = 8) {
-    return bot.nearestEntity((e) =>
-      ((e.type === 'hostile' && !NEUTRAL.includes(e.name)) || isProvoked(e)) &&
-      e.position.distanceTo(bot.entity.position) < range)
+    const me = bot.entity.position
+    const hostiles = Object.values(bot.entities)
+      .filter((e) => e !== bot.entity && ((e.type === 'hostile' && !NEUTRAL.includes(e.name)) || isProvoked(e)) &&
+        e.position.distanceTo(me) < range)
+      .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))
+    let checked = 0
+    for (const e of hostiles) {
+      if (RANGED.includes(e.name) || isProvoked(e)) return e
+      if (checked++ >= 3) return e // don't spend too long searching paths
+      if (canReach(e)) return e
+    }
+    return null
   }
 
   // ---------- climbing ----------
@@ -511,30 +618,139 @@ function createSkills (bot) {
     }
   }
 
-  async function fight (target, maxMs = 15000) {
+  // Fight spacing adapted from Mindcraft's defendSelf (MIT licence): close in to about 3 blocks (in reach),
+  // and step back when the monster gets right on top of the bot (≤ 1.6 blocks), checked every 0.5 s.
+  bot.pvp.followRange = 3
+  // minHealth: it gives up below this (animals don't hit back, so hunting goes on even when hurt).
+  async function fight (target, maxMs = 15000, minHealth = 6) {
     await equipBestWeapon()
     console.log(`[bot] Attacking ${target.name} with ${bot.heldItem ? bot.heldItem.name : 'my fists'}`)
     bot.pvp.attack(target)
     const start = Date.now()
     let lastCheck = 0
-    while (target.isValid && Date.now() - start < maxMs && bot.health > 6) {
-      // Something else (digging, building, auto-tool) can swap what the bot holds: put the weapon back.
+    let backingOff = 0
+    while (target.isValid && Date.now() - start < maxMs && bot.health > minHealth) {
       if (Date.now() - lastCheck > 500) {
         lastCheck = Date.now()
+        // Something else (digging, building, auto-tool) can swap what the bot holds: put the weapon back.
         await equipBestWeapon().catch(() => {})
+        const d = target.position.distanceTo(bot.entity.position)
+        if (backingOff) {
+          backingOff = 0
+          bot.pathfinder.setGoal(new goals.GoalFollow(target, bot.pvp.followRange), true)
+        } else if (d <= 1.6 && target.name !== 'slime') {
+          backingOff = 1
+          bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(target, 2.5)), true)
+        }
       }
       await sleep(100)
     }
     bot.pvp.stop()
+    if (!target.isValid) {
+      await sleep(600) // let the loot drop
+      await pickUpNearbyItems()
+    }
   }
 
-  async function flee (from, distance = 24) {
-    const away = bot.entity.position.minus(from.position)
-    away.y = 0
-    const target = bot.entity.position.plus(away.normalize().scaled(distance))
+  // ---------- getting unstuck ----------
+  // Walk to any spot at least `distance` blocks away (Mindcraft's moveAway, MIT licence).
+  async function moveAway (distance = 5) {
+    const p = bot.entity.position.clone()
     try {
-      await bot.pathfinder.goto(new goals.GoalNearXZ(target.x, target.z, 3)) // the path-finder sprints
-    } catch (err) { /* keep going, brain will re-check */ }
+      await bot.pathfinder.goto(new goals.GoalInvert(new goals.GoalNear(p.x, p.y, p.z, distance)), 12000)
+    } catch (err) { /* checked below */ }
+    const moved = bot.entity.position.distanceTo(p)
+    if (moved >= 2) return true
+    // Still boxed in: dig out the blocks in front of its feet and head in a random direction, then step there.
+    const [dx, dz] = [[1, 0], [-1, 0], [0, 1], [0, -1]][Math.floor(Math.random() * 4)]
+    const feet = p.floored()
+    for (const dy of [1, 0]) {
+      const b = bot.blockAt(feet.offset(dx, dy, dz))
+      if (b && b.boundingBox === 'block' && b.diggable && !reserved(b.position) && safeToMine(b)) await bot.dig(b, true).catch(() => {})
+    }
+    try { await bot.pathfinder.goto(new goals.GoalBlock(feet.x + dx, feet.y, feet.z + dz), 5000) } catch (err) { }
+    return bot.entity.position.distanceTo(p) >= 1
+  }
+
+  // ---------- placing blocks ----------
+  // Before placing a block at `pos`: step back if the bot is (nearly) standing in that spot (the server refuses
+  // a block that overlaps the player) and walk closer if it is out of reach.
+  // Adapted from Mindcraft's placeBlock (MIT licence).
+  async function makeRoomToPlace (pos) {
+    const me = bot.entity.position
+    const w = (bot.physics.playerHalfWidth || 0.3) + 0.1
+    const overlaps = pos.x < me.x + w && pos.x + 1 > me.x - w && pos.z < me.z + w && pos.z + 1 > me.z - w &&
+      pos.y < me.y + 1.9 && pos.y + 1 > me.y - 0.1
+    if (overlaps) {
+      console.log(`[bot] Stepping out of the way to place a block at ${pos}`)
+      await bot.pathfinder.goto(new goals.GoalInvert(new goals.GoalNear(pos.x, pos.y, pos.z, 2)), 8000).catch(() => {})
+    }
+    const eye = bot.entity.position.offset(0, 1.62, 0)
+    if (eye.distanceTo(pos.offset(0.5, 0.5, 0.5)) > 4.5) {
+      await bot.pathfinder.goto(new goals.GoalNear(pos.x, pos.y, pos.z, 3)).catch(() => {})
+    }
+  }
+
+  // ---------- torches ----------
+  // Put a torch down in dark places (caves, tunnels, at night), when it has torches to spare and none is
+  // within 6 blocks; at most one every 5 s. Adapted from Mindcraft's torch_placing mode (MIT licence).
+  let lastTorch = 0
+  let torchReserve = () => 0
+  const setTorchReserve = (fn) => { torchReserve = fn }
+  // Mineflayer reports light level 0 everywhere on this server (even at noon), so "dark" means
+  // "underground": rock or dirt overhead within 24 blocks (tree leaves and logs don't count).
+  function isDark () {
+    const head = bot.entity.position.floored().offset(0, 2, 0)
+    for (let dy = 0; dy < 24; dy++) {
+      const b = bot.blockAt(head.offset(0, dy, 0))
+      if (!b) return false
+      if (b.boundingBox !== 'block' || b.name.includes('leaves') || isLog(b.name)) continue
+      return true
+    }
+    return false
+  }
+  async function lightUp () {
+    if (Date.now() - lastTorch < 5000) return false
+    if (count('torch') <= torchReserve()) return false
+    if (bot.entity.isInWater || !bot.entity.onGround) return false
+    const feet = bot.entity.position.floored()
+    const here = bot.blockAt(feet)
+    const below = bot.blockAt(feet.offset(0, -1, 0))
+    if (!here || (here.name !== 'air' && here.name !== 'cave_air')) return false
+    if (!below || below.boundingBox !== 'block' || below.name.includes('leaves') || reserved(feet)) return false
+    if (!isDark()) return false
+    const torchIds = ['torch', 'wall_torch'].map((n) => reg().blocksByName[n]?.id).filter((id) => id !== undefined)
+    if (bot.findBlock({ matching: torchIds, maxDistance: 6 })) return false
+    lastTorch = Date.now()
+    try {
+      await bot.equip(bot.inventory.items().find((i) => i.name === 'torch'), 'hand')
+      await bot.placeBlock(below, new Vec3(0, 1, 0))
+      console.log(`[bot] Placed a torch at ${feet} (dark here)`)
+      return true
+    } catch (err) {
+      return false
+    }
+  }
+
+  // Run until the monster is `distance` blocks away, any direction that works (not a fixed spot, which may
+  // have no path, e.g. in a cave). Adapted from Mindcraft's avoidEnemies (MIT licence): an inverted follow
+  // goal, re-checked every 0.5 s, hitting back if it still gets within 3 blocks.
+  async function flee (from, distance = 24) {
+    const start = Date.now()
+    bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(from, distance + 1)), true) // the path-finder sprints
+    try {
+      while (from.isValid && Date.now() - start < 20000) {
+        await sleep(500)
+        const d = from.position.distanceTo(bot.entity.position)
+        if (d > distance) break
+        if (d < 3 && from.name !== 'creeper') {
+          await equipBestWeapon().catch(() => {})
+          bot.attack(from)
+        }
+      }
+    } finally {
+      bot.pathfinder.setGoal(null)
+    }
   }
 
   // ---------- night shelter ----------
@@ -617,10 +833,10 @@ function createSkills (bot) {
 
   async function huntForFood () {
     const animal = bot.nearestEntity((e) =>
-      FOOD_ANIMALS.includes(e.name) && e.position.distanceTo(bot.entity.position) < 32)
+      FOOD_ANIMALS.includes(e.name) && e.position.distanceTo(bot.entity.position) < (bot.health <= 14 ? 48 : 32))
     if (!animal) return false
     await ensureWeapon()
-    await fight(animal, 20000)
+    await fight(animal, 20000, 0)
     await sleep(500)
     await pickUpNearbyItems()
     return true
@@ -680,7 +896,7 @@ function createSkills (bot) {
       e.name === 'sheep' && e.position.distanceTo(bot.entity.position) < 48)
     if (!sheep) return false
     await ensureWeapon()
-    await fight(sheep, 20000)
+    await fight(sheep, 20000, 0)
     await sleep(500)
     await pickUpNearbyItems()
     return true
@@ -718,6 +934,11 @@ function createSkills (bot) {
     setReserved,
     pillarUp,
     tidyInventory,
+    itemToPickUp,
+    moveAway,
+    makeRoomToPlace,
+    lightUp,
+    setTorchReserve,
     nightShelter,
     huntForFood
   }

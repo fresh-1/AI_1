@@ -30,12 +30,47 @@ function createBrain (bot, s, house) {
   let sandSearches = 0
   let woolHunts = 0
   let cookPausedUntil = 0
+  let stuck = false
+  s.setTorchReserve(() => house.isFurnished() ? 0 : TORCHES_WANTED) // torches for the house come first
+
+  // Where it last died: it goes back for its things if that's close and recent (dropped items vanish
+  // after 5 minutes). Mindcraft remembers this as last_death_position.
+  let lastDeath = null
+  let homeLegFails = 0 // "go back to the house" legs in a row whose path took too long to plan
+  let recoveryTries = 0
+  bot.on('death', () => {
+    const p = bot.entity.position.clone()
+    const at = (dy) => bot.blockAt(p.offset(0, dy, 0).floored())?.name || ''
+    let waterDepth = 0
+    for (let dy = 1; dy >= -4; dy--) if (at(dy).includes('water')) waterDepth++
+    let why = null
+    if (bot.entity.isInLava || at(0).includes('lava') || at(-1).includes('lava')) why = 'lava'
+    else if (p.y < (bot.game.minY ?? -64) + 2) why = 'the void'
+    else if (waterDepth >= 4) why = 'deep water'
+    if (why) {
+      lastDeath = null
+      console.log(`[brain] Died in ${why}, my things are gone`)
+    } else {
+      lastDeath = { pos: p, time: Date.now() }
+      recoveryTries = 0
+    }
+  })
 
   const goalsList = [
     {
       name: 'get air', // drowning beats everything else
       needed: () => s.needsAir(),
       run: () => s.getAir()
+    },
+    {
+      // Hasn't got anywhere for 20 s while trying to walk: step away and plan again.
+      name: 'get unstuck',
+      needed: () => stuck,
+      run: async () => {
+        stuck = false
+        const ok = await s.moveAway(5)
+        console.log(ok ? "[bot] I'm free." : '[bot] Still stuck, trying something else')
+      }
     },
     {
       name: 'stay safe',
@@ -62,9 +97,38 @@ function createBrain (bot, s, house) {
     },
     {
       name: 'eat',
-      // Eat when hungry, and also to heal up after a fight (health only regenerates with a full stomach).
-      needed: () => s.hasFood() && (bot.food < 14 || (bot.health < 16 && bot.food < 20)),
+      // Eat when hungry, and also to heal: health only comes back by itself with food at 18 or more,
+      // so when hurt it eats until it's full.
+      needed: () => s.hasFood() && (bot.food < 14 || (bot.health < 18 && bot.food < 20)),
       run: () => s.eat()
+    },
+    {
+      name: 'get my things back',
+      needed: () => {
+        if (!lastDeath) return false
+        const age = Date.now() - lastDeath.time
+        if (age > 4.5 * 60000 || recoveryTries >= 6) { lastDeath = null; return false }
+        return bot.entity.position.distanceTo(lastDeath.pos) < 120
+      },
+      run: async () => {
+        recoveryTries++
+        const target = lastDeath.pos
+        const me = bot.entity.position
+        const dist = me.distanceTo(target)
+        console.log(`[bot] Going back for my things where I died (${Math.round(dist)} blocks away)`)
+        if (dist > 3) {
+          if (dist > 40) {
+            const leg = me.plus(target.minus(me).normalize().scaled(40))
+            await bot.pathfinder.goto(new GoalNearXZ(leg.x, leg.z, 3))
+            return
+          }
+          await bot.pathfinder.goto(new GoalNear(target.x, target.y, target.z, 1))
+        }
+        const before = bot.inventory.items().length
+        await s.pickUpNearbyItems()
+        console.log(`[bot] Got my things back (${bot.inventory.items().length - before} more kinds of items)`)
+        lastDeath = null
+      }
     },
     {
       name: 'cook food',
@@ -107,8 +171,14 @@ function createBrain (bot, s, house) {
       }
     },
     {
+      name: 'pick up items',
+      needed: () => !!s.itemToPickUp(),
+      run: () => s.pickUpNearbyItems()
+    },
+    {
       name: 'find food',
-      needed: () => bot.food < 10 && !s.hasFood() && !s.rawFood(),
+      // Hungry, or hurt with nothing to eat (it can't heal without food): go hunting.
+      needed: () => (bot.food < 10 || (bot.health <= 14 && bot.food < 18)) && !s.hasFood() && !s.rawFood(),
       run: async () => { if (!await s.huntForFood()) await s.explore() }
     },
     {
@@ -120,8 +190,8 @@ function createBrain (bot, s, house) {
       name: 'make a wooden pickaxe',
       needed: () => !s.hasAny(PICKAXES),
       run: async () => {
+        await s.ensureSticks(2) // sticks first: they use up planks too
         await s.ensurePlanks(3)
-        await s.ensureSticks(2)
         await s.craft('wooden_pickaxe')
         s.say('I made a wooden pickaxe!')
       }
@@ -180,10 +250,21 @@ function createBrain (bot, s, house) {
         const me = bot.entity.position
         const toHome = home.minus(me)
         toHome.y = 0
-        const leg = Math.min(48, toHome.norm())
-        const target = me.plus(toHome.normalize().scaled(leg))
+        // When planning a leg takes too long (water, cliffs), try shorter legs, a bit to the side.
+        const leg = Math.min(48 / 2 ** Math.min(homeLegFails, 2), toHome.norm())
+        const dir = toHome.normalize()
+        const turn = homeLegFails === 0 ? 0 : (Math.random() - 0.5) * (Math.PI / 2)
+        const target = me.offset(
+          (dir.x * Math.cos(turn) - dir.z * Math.sin(turn)) * leg, 0,
+          (dir.x * Math.sin(turn) + dir.z * Math.cos(turn)) * leg)
         console.log(`[bot] Heading back to my house (${Math.round(me.distanceTo(home))} blocks away)`)
-        await bot.pathfinder.goto(new GoalNearXZ(target.x, target.z, 4))
+        try {
+          await bot.pathfinder.goto(new GoalNearXZ(target.x, target.z, 4))
+          homeLegFails = 0
+        } catch (err) {
+          homeLegFails++
+          throw err
+        }
       }
     },
     {
@@ -224,7 +305,8 @@ function createBrain (bot, s, house) {
     },
     {
       name: 'make torches',
-      needed: () => !house.isFurnished() && s.count('torch') < TORCHES_WANTED,
+      // A few more than the house needs, for dark caves on the way.
+      needed: () => !house.isFurnished() && s.count('torch') < TORCHES_WANTED + 4,
       run: async () => {
         if (s.count('coal') + s.count('charcoal') === 0) {
           const log = bot.inventory.items().find((i) => s.isLog(i.name))
@@ -271,12 +353,38 @@ function createBrain (bot, s, house) {
   let failures = 0
   let interrupted = false
 
+  // Unstuck watchdog (adapted from Mindcraft's unstuck mode, MIT licence): while the bot is trying to walk
+  // somewhere, if it moves less than 2 blocks in 20 s and isn't digging its way through, it is stuck.
+  const watch = { pos: null, dig: null, since: 0 }
+  setInterval(() => {
+    if (!running || !bot.entity) return
+    const dig = bot.targetDigBlock ? bot.targetDigBlock.position.toString() : null
+    if (!bot.pathfinder.goal || s.isSheltered() || current === 'get unstuck' || bot.pvp.target) { // (fighting stays put on purpose)
+      watch.pos = null
+      return
+    }
+    if (!watch.pos || bot.entity.position.distanceTo(watch.pos) >= 2 || dig !== watch.dig) {
+      watch.pos = bot.entity.position.clone()
+      watch.dig = dig
+      watch.since = Date.now()
+      return
+    }
+    if (Date.now() - watch.since > 20000 && !stuck) {
+      console.log(`[brain] I'm stuck (moved less than 2 blocks in 20 s during "${current}")`)
+      stuck = true
+      watch.pos = null
+    }
+  }, 1000)
+
   // A monster within 10 blocks interrupts whatever the bot is busy with (walking, chopping...),
   // so the brain can deal with it right away instead of finishing the task first.
+  // (Running out of air or being stuck interrupts it too.)
   setInterval(() => {
     if (!running || !bot.entity || interrupted || current === 'get air') return
     if (s.needsAir()) {
       console.log(`[brain] Low on air! Dropping "${current}"`)
+    } else if (stuck && current !== 'get unstuck') {
+      console.log(`[brain] Dropping "${current}" to get unstuck`)
     } else {
       if (s.isSheltered() || current === 'stay safe' || current === 'eat') return
       const enemy = s.nearestHostile(10)
@@ -308,6 +416,7 @@ function createBrain (bot, s, house) {
       interrupted = false
       try {
         await goal.run()
+        if (!s.isNight() || goal.name !== 'stay safe') await s.lightUp().catch(() => {})
         failures = 0
       } catch (err) {
         if (interrupted) { // a monster showed up mid-task; not a real failure
@@ -347,6 +456,7 @@ function createBrain (bot, s, house) {
       if (bot.collectBlock.cancelTask) bot.collectBlock.cancelTask().catch(() => {})
     },
     isRunning: () => running,
+    stats: () => ({ fightsWon, fled }),
     status: () => current
   }
 }

@@ -7,6 +7,7 @@ const Vec3 = require('vec3')
 const { createSkills } = require('./skills')
 const { createBrain } = require('./brain')
 const { createHouseBuilder } = require('./house')
+const { startDashboard } = require('./dashboard')
 const config = { ...require('../config.json') }
 // Optional overrides for testing, e.g. BOT_PORT=25566 npm start
 if (process.env.BOT_PORT) config.port = Number(process.env.BOT_PORT)
@@ -65,33 +66,101 @@ bot.once('spawn', () => {
     }
   })
 
-  const moves = new Movements(bot)
-  moves.canDig = true
-  // Jump-and-place towers fail on Paper (the server still has the bot where the block goes),
-  // so the bot got stuck under tall trees retrying them. Reach logs by walking/digging instead.
-  moves.allow1by1towers = false
-  moves.liquidCost = 50 // stay out of water: swimming makes the server keep pulling the bot back
-  // No scaffolding: the path-finder sometimes plans a block where the bot is already standing,
-  // the server refuses it ("block is still air") and the bot retried it hundreds of times.
-  // Without blocks to place, it walks around or digs through instead.
-  moves.scafoldingBlocks = []
+  const moves = makeMovements()
   bot.pathfinder.setMovements(moves)
+  // A gentler copy for short walks: digging costs 10x, so it walks around things instead of
+  // tunnelling through them. Shares the house protection (exclusion areas) with `moves`.
+  mainMoves = moves
+  gentleMoves = makeMovements()
+  gentleMoves.digCost = 10
+  gentleMoves.exclusionAreasBreak = moves.exclusionAreasBreak
+  gentleMoves.exclusionAreasPlace = moves.exclusionAreasPlace
+  gentleMoves.exclusionAreasStep = moves.exclusionAreasStep
+  startDoorHelper()
   // collectblock swaps in its own default movements (1x1 towers on, no water penalty) on every
   // gathering trip, which undid the settings above. That is why the bot kept trying to pillar up
   // (the server refuses a block placed where the bot still stands: "block is still air") and
   // walked into deep water. Make it use ours.
   bot.collectBlock.movements = moves
   bot.pvp.movements = moves // mineflayer-pvp does the same thing whenever the bot fights or hunts
+  // mineflayer-pvp listens to the old 'physicTick' event, which Mineflayer says it may remove.
+  // Drive it from 'physicsTick' instead (Mindcraft patches the same thing). Done here, after the plugins are loaded.
+  if (bot.listenerCount('physicTick') > 0) {
+    bot.removeAllListeners('physicTick')
+    bot.on('physicsTick', () => bot.pvp.update())
+  }
   addTimeouts()
 
   const skills = createSkills(bot)
   const house = createHouseBuilder(bot, skills)
   brain = createBrain(bot, skills, house)
+  if (config.dashboard !== false) {
+    const viewerPort = startViewer()
+    startDashboard(bot, {
+      port: config.dashboardPort || 3000,
+      brain,
+      house,
+      viewerPort,
+      runCommand: (cmd, who) => commands[cmd](who)
+    })
+  }
 
   console.log(`[bot] Joined ${config.host}:${config.port} as ${bot.username}`)
   bot.chat(`Hi! I'm ${bot.username}. I'll play on my own. Say "help" for commands.`)
   if (config.autoPlay !== false) setTimeout(() => brain.start(), 3000)
 })
+
+// 3D view of what the bot sees, in the browser (prismarine-viewer, optional: `npm install prismarine-viewer`).
+// Turn it off with "viewer": false in config.json.
+function startViewer () {
+  if (config.viewer === false) return null
+  let viewer
+  let supported
+  // prismarine-viewer also loads its headless (video) renderer, which needs the native 'canvas' package.
+  // The browser view doesn't use it on our side, so hand it an empty stand-in while loading.
+  const Module = require('module')
+  const load = Module._load
+  Module._load = function (request, ...rest) {
+    if (request === 'canvas') return { createCanvas: () => { throw new Error('canvas is not installed') } }
+    return load.call(this, request, ...rest)
+  }
+  try {
+    const pv = require('prismarine-viewer')
+    viewer = pv.mineflayer
+    supported = pv.supportedVersions
+  } catch (err) {
+    const notInstalled = err.code === 'MODULE_NOT_FOUND' && err.message.includes("'prismarine-viewer'")
+    const why = notInstalled ? 'prismarine-viewer is not installed' : err.message.split('\n')[0]
+    console.log(`[bot] 3D view is off (${why})`)
+    return null
+  } finally {
+    Module._load = load
+  }
+  // The browser page only draws Minecraft versions it ships textures for (1.21.4 at most in 1.33.0);
+  // on newer versions it stays blank ("null is not supported").
+  const major = (v) => String(v).split('.').slice(0, 2).join('.')
+  if (supported && !supported.some((v) => major(v) === major(bot.version))) {
+    console.log(`[bot] 3D view is off: it doesn't support Minecraft ${bot.version} yet (newest: ${supported[supported.length - 1]})`)
+    return null
+  }
+  const port = config.viewerPort || 3007
+  // It listens on every network address; keep it on this PC only, like the dashboard.
+  const http = require('http')
+  const listen = http.Server.prototype.listen
+  http.Server.prototype.listen = function (p, ...rest) {
+    return typeof p === 'number' && typeof rest[0] === 'function' ? listen.call(this, p, '127.0.0.1', ...rest) : listen.call(this, p, ...rest)
+  }
+  try {
+    viewer(bot, { port, firstPerson: config.viewerFirstPerson !== false, viewDistance: 4 })
+    console.log(`[bot] 3D view at http://localhost:${port}`)
+    return port
+  } catch (err) {
+    console.log(`[bot] 3D view could not start: ${err.message}`)
+    return null
+  } finally {
+    http.Server.prototype.listen = listen
+  }
+}
 
 // Would a bot of half-width `w` standing at `p` overlap any solid block?
 function overlapsBlock (p, w) {
@@ -112,14 +181,121 @@ function overlapsBlock (p, w) {
   return false
 }
 
+// Our path-finder settings (also used by collectblock and pvp, see above).
+let mainMoves = null
+let gentleMoves = null
+function makeMovements () {
+  const m = new Movements(bot)
+  m.canDig = true
+  // Jump-and-place towers fail on Paper (the server still has the bot where the block goes),
+  // so the bot got stuck under tall trees retrying them. Reach logs by walking/digging instead.
+  m.allow1by1towers = false
+  m.liquidCost = 50 // stay out of water: swimming makes the server keep pulling the bot back
+  // No scaffolding: the path-finder sometimes plans a block where the bot is already standing,
+  // the server refuses it ("block is still air") and the bot retried it hundreds of times.
+  // Without blocks to place, it walks around or digs through instead.
+  m.scafoldingBlocks = []
+  // Never dig through windows or doors (its own house's windows are glass panes).
+  for (const b of bot.registry.blocksArray) {
+    if (b.name.endsWith('glass') || b.name.endsWith('glass_pane') || isWoodDoor(b.name) || b.name === 'iron_door') m.blocksCantBreak.add(b.id)
+  }
+  // Wooden doors count as passable: the door helper below opens them when the bot walks into one.
+  // (The path-finder's own door opening is off by default, it "causes issues".)
+  const getBlock = m.getBlock.bind(m)
+  m.getBlock = (pos, dx, dy, dz) => {
+    const b = getBlock(pos, dx, dy, dz)
+    if (b && b.name && isWoodDoor(b.name)) { b.safe = true; b.physical = false }
+    return b
+  }
+  return m
+}
+const isWoodDoor = (name) => (name.endsWith('_door') || name.endsWith('_fence_gate')) && !name.startsWith('iron')
+
+// Doors (adapted from Mindcraft's startDoorInterval, MIT licence): when the bot is walking but hasn't
+// moved for a moment, open a closed wooden door or gate it is standing against. Close the doors it
+// opened once it has walked through (so monsters stay out of the house).
+function startDoorHelper () {
+  let last = bot.entity.position.clone()
+  let stillSince = Date.now()
+  const opened = new Map() // "x,y,z" -> position
+  const isOpenDoor = (b) => b && isWoodDoor(b.name) && b.getProperties().open === true
+  setInterval(() => {
+    if (!bot.entity) return
+    const pos = bot.entity.position
+    for (const [k, p] of opened) {
+      const d = pos.distanceTo(p.offset(0.5, 0.5, 0.5))
+      if (d > 6) { opened.delete(k); continue }
+      if (d > 2.5 && d < 4.5) {
+        const door = bot.blockAt(p)
+        if (isOpenDoor(door)) bot.activateBlock(door).catch(() => {})
+        opened.delete(k)
+      }
+    }
+    if (pos.distanceTo(last) > 0.1 || !bot.pathfinder.isMoving()) {
+      last = pos.clone()
+      stillSince = Date.now()
+      return
+    }
+    if (Date.now() - stillSince < 600) return
+    stillSince = Date.now()
+    for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      for (const dy of [0, 1]) {
+        const b = bot.blockAt(pos.offset(dx, dy, dz))
+        if (b && isWoodDoor(b.name) && !isOpenDoor(b)) {
+          // A door is two blocks high: remember the bottom half.
+          const bottom = b.getProperties().half === 'upper' ? b.position.offset(0, -1, 0) : b.position
+          console.log(`[bot] Opening the ${b.name.replace(/_/g, ' ')}`)
+          bot.activateBlock(b).catch(() => {})
+          opened.set(`${bottom.x},${bottom.y},${bottom.z}`, bottom)
+          return
+        }
+      }
+    }
+  }, 200)
+}
+
+// Where a goal is, if it is a fixed spot (GoalNear, GoalBlock, GoalNearXZ, GoalPlaceBlock...).
+function goalSpot (goal) {
+  if (!goal || goal.entity || goal.goal || goal.goals) return null // following an entity, inverted or combined goals
+  if (goal.pos) return goal.pos
+  if (typeof goal.x === 'number' && typeof goal.z === 'number') return { x: goal.x, y: goal.y ?? bot.entity.position.y, z: goal.z }
+  return null
+}
+
+// Short walks try a path without (much) digging first, and only dig through when there's no other way
+// (adapted from Mindcraft's goToGoal, MIT licence). The trial runs for at most 150 ms.
+// It uses getPathFromTo, which, unlike getPathTo, doesn't disturb a path the bot is already following.
+const DEBUG = !!process.env.BOT_DEBUG
+function useGentlePath (goal) {
+  const spot = goalSpot(goal)
+  const current = bot.pathfinder.movements
+  if (!spot || !gentleMoves || current !== mainMoves) return () => {} // only instead of our normal settings
+  const dist = Math.hypot(spot.x - bot.entity.position.x, spot.z - bot.entity.position.z)
+  if (dist > 40) return () => {}
+  let result = null
+  try {
+    result = bot.pathfinder.getPathFromTo(gentleMoves, bot.entity.position, goal, { timeout: 150 }).next().value.result
+  } catch (err) { return () => {} }
+  if (!result || result.status !== 'success') return () => {}
+  if (DEBUG) console.log(`[debug] walking without digging (${Math.round(dist)} blocks, ${result.path.length} steps)`)
+  bot.pathfinder.setMovements(gentleMoves)
+  return () => { if (bot.pathfinder.movements === gentleMoves) bot.pathfinder.setMovements(current) }
+}
+
 // Never let one walk or one gathering trip hang forever (e.g. stuck in water or on a ledge).
 // When time runs out the bot gives up on that trip and the brain picks what to do next.
 const WALK_TIMEOUT_MS = 45000
 const COLLECT_TIMEOUT_MS = 90000
 function addTimeouts () {
   const goto = bot.pathfinder.goto.bind(bot.pathfinder)
-  bot.pathfinder.goto = (goal) => withTimeout(goto(goal), WALK_TIMEOUT_MS, 'walking',
-    () => bot.pathfinder.setGoal(null))
+  bot.pathfinder.goto = async (goal, ms = WALK_TIMEOUT_MS) => {
+    const restore = useGentlePath(goal)
+    try {
+      return await withTimeout(goto(goal), ms, 'walking', () => bot.pathfinder.setGoal(null))
+    } finally {
+      restore()
+    }
+  }
   const collect = bot.collectBlock.collect.bind(bot.collectBlock)
   bot.collectBlock.collect = (target, options, cb) => withTimeout(collect(target, options, cb), COLLECT_TIMEOUT_MS,
     'gathering', () => { bot.collectBlock.cancelTask().catch(() => {}); bot.pathfinder.setGoal(null) })
