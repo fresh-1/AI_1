@@ -110,6 +110,8 @@ function createSkills (bot) {
   // direction, so it covers new ground.
   let searchFrom = null
   async function explore (far = false) {
+    // In the water, walking legs go nowhere ("Only got 0.0 blocks that way"): swim to land instead.
+    if (inWater()) { await swimToLand(); return }
     if (far && bot.health > 8) {
       const p = bot.entity.position.clone()
       // Keep heading away from where the search started (it used to drift round in a big circle and
@@ -1247,11 +1249,38 @@ function createSkills (bot) {
     return true
   }
 
+  // Out at sea with no land within 32 blocks (it came up from an underwater cave into the ocean at night,
+  // then floated in one spot for an hour: "no dry ground near here" over and over). Look further for land
+  // and swim there; with none in sight, keep swimming the same way, 40 blocks at a time, until it finds some.
+  let seaHeading = null
+  async function swimToFarLand () {
+    const surf = waterSurfaceY()
+    let land = null
+    for (const r of [64, 96]) {
+      land = (surf !== null && findLand(r, false, false, surf)) || findLand(r)
+      if (land) break
+    }
+    if (land) {
+      const spot = land.position.offset(0, 1, 0)
+      console.log(`[bot] Land at ${spot}, ${Math.round(bot.entity.position.distanceTo(spot))} blocks away: swimming there`)
+      seaHeading = null
+      for (let leg = 0; leg < 6 && inWater(); leg++) {
+        if (await swimTo(spot.offset(0.5, 0, 0.5), { maxMs: 20000 })) break
+      }
+      return stillOut()
+    }
+    if (seaHeading === null) seaHeading = Math.random() * Math.PI * 2
+    const target = bot.entity.position.offset(Math.cos(seaHeading) * 40, 0, Math.sin(seaHeading) * 40)
+    console.log(`[bot] No land in sight, swimming on towards ${target.floored()}`)
+    await swimTo(target, { maxMs: 25000, range: 3 })
+    return stillOut()
+  }
+
   async function swimToLand () {
     // A low shore first (one it can climb straight out onto), any land otherwise.
     const surf = waterSurfaceY()
     const land = (surf !== null && findLand(32, false, false, surf)) || findLand(32)
-    if (!land) return false
+    if (!land) return swimToFarLand()
     const spot = land.position.offset(0, 1, 0)
     console.log(`[bot] Swimming to land at ${spot}`)
     if (await swimTo(spot.offset(0.5, 0, 0.5), { maxMs: 15000 }) && await stillOut()) { await fillSmallPool().catch(() => {}); return true }
@@ -1332,7 +1361,7 @@ function createSkills (bot) {
 
   // Before digging a night shelter: get to dry ground well away from water (it tried 30 times in a river).
   async function goToDryGround () {
-    if (bot.entity.isInWater) await swimToLand()
+    if (inWater() && !await swimToLand()) throw new Error('still at sea, swimming to find land')
     const spot = findLand(24, true, true)
     if (!spot) throw new Error('no dry ground near here')
     console.log(`[bot] Going to dry ground at ${spot.position.offset(0, 1, 0)} for my shelter`)
