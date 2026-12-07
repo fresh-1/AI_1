@@ -198,6 +198,8 @@ function createSkills (bot) {
     const got = await collect((n) => ores.includes(n), 3, 32)
     if (got > 0) return got
     const p = bot.entity.position
+    // A cave nearby is the easy way down: ore shows on its walls. Go into it first.
+    if (await enterCave(label)) return 0
     if (p.y > deepY + 4) {
       const target = Math.max(deepY, Math.floor(p.y) - 12)
       console.log(`[bot] No ${label} in sight, digging down to y ${target}`)
@@ -213,6 +215,29 @@ function createSkills (bot) {
     if (bot.entity.position.distanceTo(before) < 3) tunnelHeading += Math.PI / 2
     return 0
   }
+  // Caves: open underground air (the game marks it "cave_air") at least 6 blocks below the bot.
+  // Each cave spot is visited once; returns true if it walked into one.
+  const cavesVisited = []
+  let lastCaveLook = 0
+  async function enterCave (label) {
+    if (Date.now() - lastCaveLook < 20000) return false // the search is slow-ish: not every round
+    lastCaveLook = Date.now()
+    const me = bot.entity.position
+    const caveAir = reg().blocksByName.cave_air?.id
+    if (caveAir === undefined) return false
+    const spots = bot.findBlocks({ matching: caveAir, maxDistance: 40, count: 60 })
+      .filter((p) => p.y < me.y - 6 && !cavesVisited.some((v) => v.distanceTo(p) < 16))
+      .filter((p) => (bot.blockAt(p.offset(0, -1, 0))?.boundingBox === 'block'))
+      .sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
+    const cave = spots[0]
+    if (!cave) return false
+    cavesVisited.push(cave)
+    console.log(`[bot] Found a cave at ${cave}, going in to look for ${label}`)
+    const before = bot.entity.position.clone()
+    await bot.pathfinder.goto(new goals.GoalNear(cave.x, cave.y, cave.z, 2), 40000).catch(() => {})
+    return bot.entity.position.distanceTo(before) > 4
+  }
+
   async function mineIron () {
     const got = await mineOre(IRON_ORES, 'iron', 16)
     // Coal for the furnace on the way, when it's right there.
@@ -222,7 +247,7 @@ function createSkills (bot) {
   const mineCoal = () => mineOre(COAL_ORES, 'coal', 48)
 
   // ---------- armour ----------
-  const ARMOR_SLOTS = { _helmet: ['head', 5], _chestplate: ['torso', 6], _leggings: ['legs', 7], _boots: ['feet', 8] }
+  const ARMOR_SLOTS = { _helmet: ['head', 5], _chestplate: ['torso', 6], _leggings: ['legs', 7], _boots: ['feet', 8], shield: ['off-hand', 45] }
   const ARMOR_RANK = ['leather', 'golden', 'chainmail', 'iron', 'diamond', 'netherite']
   // How many armour pieces of iron or better it's wearing.
   const ironArmorWorn = () => [5, 6, 7, 8].filter((s) => wornIn(s) && armorRank(wornIn(s).name) >= 3).length
@@ -236,6 +261,7 @@ function createSkills (bot) {
       if (!s) return false
       const worn = wornIn(s[1])
       if (!worn) return true
+      if (i.name === 'shield') return worn.name !== 'shield' || (!goodCondition(worn) && goodCondition(i))
       return armorRank(i.name) > armorRank(worn.name) ||
         (armorRank(i.name) === armorRank(worn.name) && !goodCondition(worn) && goodCondition(i))
     })
@@ -255,7 +281,7 @@ function createSkills (bot) {
   // Has it got this item (in good condition), in its bag or on it? A nearly broken one doesn't count,
   // so it makes a new one before the old one breaks.
   const hasGear = (name) => bot.inventory.items().some((i) => i.name === name && goodCondition(i)) ||
-    [5, 6, 7, 8].some((s) => wornIn(s)?.name === name && goodCondition(wornIn(s)))
+    [5, 6, 7, 8, 45].some((s) => wornIn(s)?.name === name && goodCondition(wornIn(s)))
 
   // ---------- gathering ----------
   // Collect up to `amount` blocks whose name passes `test`. Returns how many it found.
@@ -801,9 +827,10 @@ function createSkills (bot) {
     await bot.pathfinder.goto(new goals.GoalBlock(spot.position.x, spot.position.y + 1, spot.position.z), 20000)
   }
 
-  // Best weapon first: swords, then axes. With neither, fight with an empty hand (never with a block).
-  const WEAPONS = ['netherite_sword', 'diamond_sword', 'iron_sword', 'stone_sword', 'wooden_sword',
-    'netherite_axe', 'diamond_axe', 'iron_axe', 'stone_axe', 'wooden_axe']
+  // Best weapon first: axes (they hit hardest with a full swing, which fight() always waits for), then swords.
+  // With neither, fight with an empty hand (never with a block).
+  const WEAPONS = ['netherite_axe', 'diamond_axe', 'iron_axe', 'stone_axe',
+    'netherite_sword', 'diamond_sword', 'iron_sword', 'stone_sword', 'wooden_axe', 'wooden_sword']
   const bestWeapon = () => {
     for (const name of WEAPONS) {
       const weapon = bot.inventory.items().find((i) => i.name === name)
@@ -821,58 +848,161 @@ function createSkills (bot) {
     }
   }
 
-  // No sword or axe at all (e.g. lost them when it died)? Make a sword: stone if it has cobblestone, else wood.
+  // No axe or sword at all (e.g. lost them when it died)? Make an axe: stone if it has cobblestone, else wood.
   async function ensureWeapon () {
     if (bestWeapon()) return true
     try {
-      if (count('cobblestone') >= 1) {
-        await ensureSticks(1)
-        await craft('stone_sword')
+      if (count('cobblestone') >= 3) {
+        await ensureSticks(2)
+        await craft('stone_axe')
       } else {
-        await ensureSticks(1)
-        await ensurePlanks(2)
-        await craft('wooden_sword')
+        await ensureSticks(2)
+        await ensurePlanks(3)
+        await craft('wooden_axe')
       }
-      say('Made myself a sword.')
+      say('Made myself an axe to fight with.')
       return true
     } catch (err) {
-      console.log(`[bot] Couldn't make a sword (${err.message}), I'll fight with my fists`)
+      console.log(`[bot] Couldn't make an axe (${err.message}), I'll fight with my fists`)
       return false
     }
   }
 
-  // Fight spacing adapted from Mindcraft's defendSelf (MIT licence): close in to about 3 blocks (in reach),
-  // and step back when the monster gets right on top of the bot (≤ 1.6 blocks), checked every 0.5 s.
-  bot.pvp.followRange = 3
-  // minHealth: it gives up below this (animals don't hit back, so hunting goes on even when hurt).
+  // ---------- combat ----------
+  // Its own fight loop, run every game tick (20 a second), instead of mineflayer-pvp's "follow and click":
+  // - full-strength hits only: it waits until the weapon has charged up again (a sword takes 0.6 s,
+  //   an axe ~1.2 s; hitting earlier does as little as 20% damage);
+  // - critical hits: when the weapon is charged it jumps and strikes on the way down (+50% damage);
+  //   under a low ceiling or in water it sprint-hits instead, knocking the monster back;
+  // - a shield in its other hand goes up while the weapon recharges (blocks arrows and hits) and comes
+  //   down just before each strike;
+  // - footwork: it keeps 2.5-3 blocks away (inside its reach, just outside a zombie's) and side-steps
+  //   left and right between hits, which makes skeletons miss;
+  // - it chases with the path-finder when the target runs off, and gives up below `minHealth`.
+  // Spacing adapted from Mindcraft's defendSelf (MIT licence); timing as in mineflayer-pvp (MIT licence).
+  const ATTACK_SPEED = { sword: 1.6, axe: 0.9, pickaxe: 1.2, shovel: 1.0, hoe: 1.0, trident: 1.1 }
+  function cooldownTicks () {
+    const name = bot.heldItem ? bot.heldItem.name : ''
+    const kind = Object.keys(ATTACK_SPEED).find((k) => name.endsWith(k))
+    return Math.ceil(20 / (kind ? ATTACK_SPEED[kind] : 4)) + 1 // + 1 tick so it's surely charged
+  }
+  const hasShield = () => wornIn(45)?.name === 'shield'
+  let shieldRaised = false
+  function shield (up) {
+    if (!hasShield()) up = false
+    if (up === shieldRaised) return
+    shieldRaised = up
+    if (up) bot.activateItem(true)
+    else bot.deactivateItem()
+  }
+  let fighting = null
+  const fightStats = { hits: 0, crits: 0 }
+
   async function fight (target, maxMs = 15000, minHealth = 6) {
     await equipBestWeapon()
-    console.log(`[bot] Attacking ${target.name} with ${bot.heldItem ? bot.heldItem.name : 'my fists'}`)
-    bot.pvp.attack(target)
+    console.log(`[bot] Attacking ${target.name} with ${bot.heldItem ? bot.heldItem.name : 'my fists'}${hasShield() ? ' and my shield' : ''}`)
+    fighting = target
     const start = Date.now()
-    let lastCheck = 0
-    let backingOff = 0
-    while (target.isValid && Date.now() - start < maxMs && bot.health > minHealth) {
-      if (Date.now() - lastCheck > 500) {
-        lastCheck = Date.now()
-        // Something else (digging, building, auto-tool) can swap what the bot holds: put the weapon back.
-        await equipBestWeapon().catch(() => {})
-        const d = target.position.distanceTo(bot.entity.position)
-        if (backingOff) {
-          backingOff = 0
-          bot.pathfinder.setGoal(new goals.GoalFollow(target, bot.pvp.followRange), true)
-        } else if (d <= 1.6 && target.name !== 'slime') {
-          backingOff = 1
-          bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(target, 2.5)), true)
-        }
+    const animal = minHealth === 0
+    let tick = 0
+    let lastHit = -100
+    let jumpedAt = -1
+    let chasing = false
+    let strafe = null
+    let strafeUntil = 0
+    let hits = 0
+    let crits = 0
+    await new Promise((resolve) => {
+      let finished = false
+      const done = () => {
+        if (finished) return
+        finished = true
+        clearTimeout(guard)
+        bot.removeListener('death', done)
+        bot.removeListener('physicsTick', onTick)
+        bot.clearControlStates()
+        shield(false)
+        if (chasing) bot.pathfinder.setGoal(null)
+        resolve()
       }
-      await sleep(100)
-    }
-    bot.pvp.stop()
+      const onTick = () => {
+        tick++
+        if (fighting !== target || !target.isValid || Date.now() - start > maxMs || bot.health <= minHealth) return done()
+        // Something else (digging, building, auto-tool) can swap what it holds: put the weapon back.
+        if (tick % 10 === 0) equipBestWeapon().catch(() => {})
+        const me = bot.entity.position
+        const d = Math.hypot(target.position.x - me.x, target.position.z - me.z)
+        const dy = target.position.y - me.y
+        // Out of reach: chase it with the path-finder.
+        if (d > 3.4 || Math.abs(dy) > 2.5) {
+          if (!chasing) {
+            bot.clearControlStates()
+            shield(false)
+            bot.pathfinder.setGoal(new goals.GoalFollow(target, 2), true)
+            chasing = true
+          }
+          return
+        }
+        if (chasing) { bot.pathfinder.setGoal(null); chasing = false }
+        bot.lookAt(target.position.offset(0, target.height * 0.8, 0), true).catch(() => {})
+        const charged = tick - lastHit >= cooldownTicks()
+        const almost = tick - lastHit >= cooldownTicks() - 3
+        // Keep its distance: close in beyond 3 blocks, back off within 1.8 (slimes split, chase those).
+        bot.setControlState('forward', d > 2.9)
+        bot.setControlState('back', d < 1.8 && target.name !== 'slime' && !animal)
+        // Side-step while the weapon recharges.
+        if (!animal && !almost && tick >= strafeUntil) {
+          strafe = [null, 'left', 'right'][Math.floor(Math.random() * 3)]
+          strafeUntil = tick + 8 + Math.floor(Math.random() * 12)
+        }
+        bot.setControlState('left', !almost && strafe === 'left')
+        bot.setControlState('right', !almost && strafe === 'right')
+        // Shield up while waiting, down just before striking.
+        shield(!animal && !almost)
+        if (!charged) return
+        // A critical hit needs it to be falling: jump first (if there's room above and it's on firm ground).
+        const head = bot.blockAt(me.offset(0, 2.2, 0))
+        const canJump = !animal && !bot.entity.isInWater && !bot.entity.isInLava && head && head.boundingBox === 'empty'
+        if (canJump && jumpedAt < 0 && bot.entity.onGround) {
+          bot.setControlState('jump', true)
+          jumpedAt = tick
+          return
+        }
+        if (jumpedAt >= 0) {
+          bot.setControlState('jump', false)
+          const falling = !bot.entity.onGround && bot.entity.velocity.y < -0.08
+          if (!falling && tick - jumpedAt < 10) return
+        } else {
+          bot.setControlState('sprint', true) // no crit: a sprinting hit knocks it back further
+        }
+        const crit = jumpedAt >= 0 && !bot.entity.onGround && bot.entity.velocity.y < 0
+        bot.attack(target)
+        hits++
+        if (crit) crits++
+        lastHit = tick
+        jumpedAt = -1
+        bot.setControlState('sprint', false)
+      }
+      bot.on('physicsTick', onTick)
+      bot.once('death', done)
+      const guard = setTimeout(done, maxMs + 2000) // in case the game ticks stop (e.g. disconnected)
+    })
+    if (fighting === target) fighting = null
+    fightStats.hits += hits
+    fightStats.crits += crits
+    if (hits > 0 && !animal) console.log(`[bot] ${hits} hits on the ${target.name}, ${crits} of them critical`)
     if (!target.isValid) {
       await sleep(600) // let the loot drop
       await pickUpNearbyItems()
     }
+  }
+  const stopFighting = () => { fighting = null }
+
+  // Several monsters at once (within `range`): too many to take on without good armour.
+  function hostilesAround (range = 10) {
+    const me = bot.entity.position
+    return Object.values(bot.entities).filter((e) => e !== bot.entity && e.type === 'hostile' &&
+      !NEUTRAL.includes(e.name) && e.position.distanceTo(me) < range).length
   }
 
   // ---------- getting unstuck ----------
@@ -966,7 +1096,15 @@ function createSkills (bot) {
         await sleep(500)
         const d = from.position.distanceTo(bot.entity.position)
         if (d > distance) break
-        if (d < 3 && from.name !== 'creeper') {
+        if (d < 3 && from.name === 'creeper' && hasShield()) {
+          // Too close to outrun it: face it behind the shield (blocks the blast).
+          bot.pathfinder.setGoal(null)
+          await bot.lookAt(from.position.offset(0, 1, 0), true).catch(() => {})
+          shield(true)
+          await sleep(1800)
+          shield(false)
+          bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(from, distance + 1)), true)
+        } else if (d < 3 && from.name !== 'creeper') {
           await equipBestWeapon().catch(() => {})
           bot.attack(from)
         }
@@ -1222,6 +1360,10 @@ function createSkills (bot) {
     hasGear,
     ironArmorWorn,
     sleepInOwnBed,
+    stopFighting,
+    isFighting: () => !!fighting,
+    hostilesAround,
+    fightStats: () => ({ ...fightStats }),
     pillarUp,
     tidyInventory,
     itemToPickUp,

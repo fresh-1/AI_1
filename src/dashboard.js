@@ -327,7 +327,7 @@ function render (s) {
   }
   const st = s.stats
   $('stats').innerHTML = '<span>Deaths</span><span>' + st.deaths + '</span><span>Fights won</span><span>' + (st.fightsWon ?? 0) +
-    '</span><span>Ran away</span><span>' + (st.fled ?? 0) + '</span>'
+    '</span><span>Ran away</span><span>' + (st.fled ?? 0) + '</span><span>Hits / critical</span><span>' + (st.hits ?? 0) + ' / ' + (st.crits ?? 0) + '</span>'
   if (s.viewerPort && $('viewer').style.display === 'none') {
     const url = 'http://' + location.hostname + ':' + s.viewerPort
     $('viewer').style.display = ''

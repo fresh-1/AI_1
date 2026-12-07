@@ -9,11 +9,11 @@ const BETTER_THAN_WOOD = PICKAXES.slice(1)
 const isStone = (name) => name === 'stone' || name === 'cobblestone'
 const isSand = (name) => name === 'sand' || name === 'red_sand'
 const TORCHES_WANTED = 6 // 4 inside, 2 by the door
-// Full iron gear, in the order it makes it (iron ingots each takes). Better (diamond) gear counts too.
-const IRON_GEAR = [
-  ['iron_pickaxe', 3], ['iron_sword', 2], ['iron_chestplate', 8], ['iron_leggings', 7],
-  ['iron_helmet', 5], ['iron_boots', 4], ['iron_axe', 3]
-]
+// Iron gear, in the order it makes it (iron ingots each takes). Better (diamond) gear counts too.
+// Faze's way to play: first iron tools and a shield (step 3), then the house (step 4), then the armour.
+// No sword at first: an axe hits harder (it waits for a full swing, see fight() in skills.js).
+const IRON_TOOLS = [['iron_pickaxe', 3], ['shield', 1], ['iron_axe', 3]]
+const IRON_ARMOUR = [['iron_chestplate', 8], ['iron_leggings', 7], ['iron_helmet', 5], ['iron_boots', 4]]
 const STONE_OR_BETTER = ['stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
 
 function createBrain (bot, s, house, village = null) {
@@ -62,10 +62,10 @@ function createBrain (bot, s, house, village = null) {
   })
 
   // ---------- iron gear ----------
-  const gearMissing = () => IRON_GEAR.filter(([name]) =>
+  const gearMissing = (list) => list.filter(([name]) =>
     !s.hasGear(name) && !s.hasGear(name.replace('iron', 'diamond')) && !s.hasGear(name.replace('iron', 'netherite')))
   // Iron ingots still needed for all the missing gear, minus the ingots it already has.
-  const ironNeeded = () => Math.max(0, gearMissing().reduce((n, [, iron]) => n + iron, 0) - s.count('iron_ingot'))
+  const ironNeeded = (list) => Math.max(0, gearMissing(list).reduce((n, [, iron]) => n + iron, 0) - s.count('iron_ingot'))
 
   // ---------- the village ----------
   // A house counts as "at the village" when it's within 160 blocks of it (or there's no village).
@@ -135,8 +135,11 @@ function createBrain (bot, s, house, village = null) {
         // back (85 of last night's 226 escapes), so it charges them when it can reach them.
         const minHealth = !s.hasWeapon() ? 20 : s.ironArmorWorn() >= 2 ? 8 : 12
         // Pillagers come in groups with crossbows: only with iron armour on.
+        // Three or more monsters at once: only with (nearly) full iron armour on.
+        const crowd = s.hostilesAround(10)
         const canFight = bot.health >= minHealth && enemy.name !== 'creeper' &&
-          !(enemy.name === 'pillager' && s.ironArmorWorn() < 2)
+          !(enemy.name === 'pillager' && s.ironArmorWorn() < 2) && !(crowd >= 3 && s.ironArmorWorn() < 3)
+        if (crowd >= 3 && !canFight) console.log(`[bot] ${crowd} monsters around me, too many to fight`)
         if (!canFight && s.isNight() && enemy.name !== 'creeper' && dist > 3 && !bot.entity.isInWater) {
           // At night, outrunning monsters rarely works (it died 25 times last night): dig in instead.
           console.log(`[bot] ${enemy.name} nearby at night and I'm too weak to fight (health ${Math.round(bot.health)}): digging in`)
@@ -317,16 +320,6 @@ function createBrain (bot, s, house, village = null) {
       }
     },
     {
-      name: 'make a stone sword',
-      needed: () => !s.hasAny(['stone_sword', 'iron_sword', 'diamond_sword']),
-      run: async () => {
-        if (s.count('cobblestone') < 2) return gather(isStone, 'stone')
-        await s.ensureSticks(1)
-        await s.craft('stone_sword')
-        s.say('Stone sword ready!')
-      }
-    },
-    {
       name: 'make a stone axe',
       needed: () => !s.hasAny(['stone_axe', 'iron_axe', 'diamond_axe']),
       run: async () => {
@@ -348,14 +341,47 @@ function createBrain (bot, s, house, village = null) {
       }
     },
     {
+      name: 'make iron tools',
+      needed: () => gearMissing(IRON_TOOLS).some(([, iron]) => s.count('iron_ingot') >= iron),
+      run: async () => {
+        const [name] = gearMissing(IRON_TOOLS).find(([, iron]) => s.count('iron_ingot') >= iron)
+        if (/pickaxe|sword|axe/.test(name)) await s.ensureSticks(2)
+        if (name === 'shield') await s.ensurePlanks(6)
+        await s.craft(name)
+        s.say(name === 'shield' ? 'I made a shield!' : `I made an ${name.replace('_', ' ')}!`)
+        await s.wearArmor()
+        if (gearMissing(IRON_TOOLS).length === 0) s.say('I have an iron pickaxe, an iron axe and a shield now!')
+      }
+    },
+    {
+      name: 'smelt iron for tools',
+      // Smelt in batches of up to 16, once it has all the raw iron it needs (or 8 of it).
+      needed: () => gearMissing(IRON_TOOLS).length > 0 && s.count('raw_iron') > 0 &&
+        s.count('raw_iron') >= Math.min(8, ironNeeded(IRON_TOOLS)),
+      run: () => s.smelt('raw_iron', Math.min(16, s.count('raw_iron'), ironNeeded(IRON_TOOLS)))
+    },
+    {
+      name: 'mine iron for tools',
+      // Caves first (iron shows on their walls), otherwise it digs down.
+      needed: () => gearMissing(IRON_TOOLS).length > 0 && s.hasAny(STONE_OR_BETTER) && ironNeeded(IRON_TOOLS) > s.count('raw_iron'),
+      run: () => s.mineIron()
+    },
+    {
       // No village known yet: go looking for one (it spots villagers and bells by itself), in long trips
       // that turn a little each time. After 40 trips (~1200 blocks) without one it gives up and lives at its house.
       name: 'look for a village',
       needed: () => !!village && !village.center() && villageSearches < 40 && s.hasAny(STONE_OR_BETTER),
       run: async () => {
-        villageSearches++
-        console.log(`[bot] Looking for a village (trip ${villageSearches}/40)`)
-        await s.explore(true)
+        console.log(`[bot] Looking for a village (trip ${villageSearches + 1}/40)`)
+        if (bot.entity.isInWater) await s.swimToLand()
+        const from = bot.entity.position.clone()
+        try {
+          await s.explore(true)
+        } finally {
+          // Only trips that got somewhere count (in water it once used up all 40 in a few seconds).
+          if (bot.entity.position.distanceTo(from) >= 8) villageSearches++
+          else await sleep(1500)
+        }
         if (villageSearches >= 40 && !village.center()) s.say("I couldn't find a village, I'll stay at my house.")
       }
     },
@@ -377,30 +403,6 @@ function createBrain (bot, s, house, village = null) {
         console.log(`[bot] Heading back to my house (${Math.round(bot.entity.position.distanceTo(home))} blocks away)`)
         await s.walkToward(home, 32)
       }
-    },
-    {
-      name: 'make iron gear',
-      needed: () => gearMissing().some(([, iron]) => s.count('iron_ingot') >= iron),
-      run: async () => {
-        const [name] = gearMissing().find(([, iron]) => s.count('iron_ingot') >= iron)
-        if (/pickaxe|sword|axe/.test(name)) await s.ensureSticks(2)
-        await s.craft(name)
-        s.say(`I made an ${name.replace('_', ' ')}!`)
-        await s.wearArmor()
-        if (gearMissing().length === 0) s.say('I have full iron gear now!')
-      }
-    },
-    {
-      name: 'smelt iron',
-      // Smelt in batches of up to 16, once it has all the raw iron it needs (or 8 of it).
-      needed: () => gearMissing().length > 0 && s.count('raw_iron') > 0 &&
-        s.count('raw_iron') >= Math.min(8, ironNeeded()),
-      run: () => s.smelt('raw_iron', Math.min(16, s.count('raw_iron'), ironNeeded()))
-    },
-    {
-      name: 'mine iron',
-      needed: () => gearMissing().length > 0 && s.hasAny(STONE_OR_BETTER) && ironNeeded() > s.count('raw_iron'),
-      run: () => s.mineIron()
     },
     {
       name: 'gather wood for the house',
@@ -478,6 +480,32 @@ function createBrain (bot, s, house, village = null) {
       name: 'furnish the house',
       needed: () => !house.isFurnished(),
       run: () => house.furnishStep()
+    },
+    {
+      name: 'make iron armour',
+      needed: () => gearMissing(IRON_ARMOUR).some(([, iron]) => s.count('iron_ingot') >= iron),
+      run: async () => {
+        const [name] = gearMissing(IRON_ARMOUR).find(([, iron]) => s.count('iron_ingot') >= iron)
+        if (/pickaxe|sword|axe/.test(name)) await s.ensureSticks(2)
+        if (name === 'shield') await s.ensurePlanks(6)
+        await s.craft(name)
+        s.say(name === 'shield' ? 'I made a shield!' : `I made an ${name.replace('_', ' ')}!`)
+        await s.wearArmor()
+        if (gearMissing(IRON_ARMOUR).length === 0) s.say('I have full iron armour now!')
+      }
+    },
+    {
+      name: 'smelt iron for armour',
+      // Smelt in batches of up to 16, once it has all the raw iron it needs (or 8 of it).
+      needed: () => gearMissing(IRON_ARMOUR).length > 0 && s.count('raw_iron') > 0 &&
+        s.count('raw_iron') >= Math.min(8, ironNeeded(IRON_ARMOUR)),
+      run: () => s.smelt('raw_iron', Math.min(16, s.count('raw_iron'), ironNeeded(IRON_ARMOUR)))
+    },
+    {
+      name: 'mine iron for armour',
+      // Caves first (iron shows on their walls), otherwise it digs down.
+      needed: () => gearMissing(IRON_ARMOUR).length > 0 && s.hasAny(STONE_OR_BETTER) && ironNeeded(IRON_ARMOUR) > s.count('raw_iron'),
+      run: () => s.mineIron()
     }
   ]
 
@@ -505,7 +533,7 @@ function createBrain (bot, s, house, village = null) {
     // Floating in water without getting anywhere counts too, goal or not (it floated in a river all night,
     // every walk failing straight away so the path-finder never had a goal).
     const adrift = bot.entity.isInWater && current !== 'get air'
-    if ((!bot.pathfinder.goal && !adrift) || s.isSheltered() || current === 'get unstuck' || bot.pvp.target) { // (fighting stays put on purpose)
+    if ((!bot.pathfinder.goal && !adrift) || s.isSheltered() || current === 'get unstuck' || s.isFighting()) { // (fighting stays put on purpose)
       watch.pos = null
       return
     }
@@ -547,6 +575,7 @@ function createBrain (bot, s, house, village = null) {
       }
     }
     interrupted = true
+    s.stopFighting() // e.g. hunting a cow when a zombie turns up
     bot.pathfinder.setGoal(null)
     if (bot.collectBlock.cancelTask) bot.collectBlock.cancelTask().catch(() => {})
     bot.stopDigging()
@@ -609,6 +638,7 @@ function createBrain (bot, s, house, village = null) {
       current = 'paused'
       bot.pathfinder.setGoal(null)
       bot.pvp.stop()
+      s.stopFighting()
       if (bot.collectBlock.cancelTask) bot.collectBlock.cancelTask().catch(() => {})
     },
     isRunning: () => running,
@@ -618,7 +648,7 @@ function createBrain (bot, s, house, village = null) {
       try { todo = !!g.needed() } catch (err) { }
       return { name: g.name, todo, current: g.name === current }
     }),
-    stats: () => ({ fightsWon, fled }),
+    stats: () => ({ fightsWon, fled, ...s.fightStats() }),
     status: () => current
   }
 }
