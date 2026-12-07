@@ -421,6 +421,12 @@ function createHouseBuilder (bot, s, village = null) {
         await s.walkToward(village.center(), 32)
         return
       }
+      // Deep under the village (in a cave): climb out first, the house goes on the surface.
+      if (village && village.center() && bot.entity.position.y < village.center().y - 8) {
+        console.log(`[house] I'm underground (y ${Math.floor(bot.entity.position.y)}), going up to build my house`)
+        await s.toSurface()
+        return
+      }
       const found = chooseSite()
       if (!found) {
         s.say("This area is too bumpy for a house. I'll look somewhere flatter.")

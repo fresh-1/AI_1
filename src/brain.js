@@ -34,6 +34,7 @@ function createBrain (bot, s, house, village = null) {
   const diamondIds = () => DIAMOND_ORES.map((n) => bot.registry.blocksByName[n]?.id).filter((id) => id !== undefined)
   const diamondNear = () => bot.findBlocks({ matching: diamondIds(), maxDistance: 16, count: 20 })
     .map((p) => bot.blockAt(p)).find((b) => b && bot.canSeeBlock(b)) || null
+  const diamondRightHere = () => { const d = diamondNear(); return !!d && d.position.distanceTo(bot.entity.position) <= 6 }
   // Something to go for: diamonds right here, or a spot it remembers (not mined out yet) within 160 blocks.
   function diamondTarget () {
     const near = diamondNear()
@@ -362,7 +363,10 @@ function createBrain (bot, s, house, village = null) {
       // Diamonds come first once it has an iron pickaxe: ones it sees close by, or ones it noticed before
       // (memory.json) within 160 blocks. It used to see them and walk on.
       name: 'mine diamonds',
-      needed: () => s.hasAny(IRON_OR_BETTER) && s.pickaxeUsesLeft() > 3 && Date.now() > diamondPausedUntil && (!s.isNight() || s.isDark()) && !!diamondTarget(),
+      // The house comes first (Faze: "when it's going to build a house it keeps finding a diamond"): until the
+      // house is furnished it only takes diamonds right next to it (6 blocks), never a trip for them.
+      needed: () => s.hasAny(IRON_OR_BETTER) && s.pickaxeUsesLeft() > 3 && Date.now() > diamondPausedUntil && (!s.isNight() || s.isDark()) &&
+        (house.isFurnished() ? !!diamondTarget() : diamondRightHere()),
       run: async () => {
         const near = diamondNear()
         if (near) {

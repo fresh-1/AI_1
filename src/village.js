@@ -47,7 +47,9 @@ function createVillage (bot, s) {
   }
   setInterval(look, 5000)
 
-  const distance = () => (center && bot.entity ? bot.entity.position.distanceTo(center) : Infinity)
+  // Across the ground only: straight under the village (y 20, after dying in a cave) it counted the 47 blocks
+  // of rock above as distance, "walked" towards it without moving and said so 30 times in a row.
+  const distance = () => (center && bot.entity ? Math.hypot(bot.entity.position.x - center.x, bot.entity.position.z - center.z) : Infinity)
 
   // A free bed in the village, closest first (remembered for 10 s: the search is slow).
   let bedCache = { t: 0, bed: null }
