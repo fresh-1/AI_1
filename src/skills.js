@@ -2263,19 +2263,36 @@ function createSkills (bot) {
   // working meanwhile: it mines a tunnel from the shelter (see nightTunnel).
   // Hurt is a reason to stay in, not to leave (Faze's list #1: it climbed out at night with 4 health 63 times
   // and died). It only leaves for air, or when it's hungry with nothing to eat (to go and find food).
-  const shelterOk = () => isNight() && (bot.food >= 6 || hasFood()) && !needsAir() && !(airLevel() <= 2)
+  // Faze: stay in until the sun is fully up (time 0, not 23300, when it climbed out into the last monsters),
+  // and only open up when no monster is within 8 blocks (walls or not: they're waiting right outside).
+  // After sunrise it waits for monsters to burn or wander off. With a weapon it gives up waiting after 10
+  // minutes and goes out to fight; without one it waits until they're gone (a husk killed it in the test
+  // when it opened up after 3 minutes). Hunger still lets it out (see shelterOk).
+  const beforeSunrise = () => bot.time.timeOfDay >= 12600 // from sunset until the day counter rolls over to 0
+  const monsterWithin = (range) => Object.values(bot.entities).some((e) => e !== bot.entity && e.type === 'hostile' &&
+    !NEUTRAL.includes(e.name) && e.position.distanceTo(bot.entity.position) < range)
+  let sunUpSince = 0
+  function stayInForNow () {
+    if (beforeSunrise()) { sunUpSince = 0; return true }
+    if (!monsterWithin(8)) return false
+    if (!sunUpSince) { sunUpSince = Date.now(); console.log('[bot] The sun is up but a monster is right outside, waiting a bit') }
+    return !bestWeapon() || Date.now() - sunUpSince < 10 * 60000
+  }
+  const shelterOk = () => stayInForNow() && (bot.food >= 6 || hasFood()) && !needsAir() && !(airLevel() <= 2)
   // Eat inside the shelter: when hungry, and when hurt (health only comes back with food at 18 or more).
   async function eatInShelter () {
     if (hasFood() && (bot.food < 14 || (bot.health < 18 && bot.food < 20))) await eat().catch(() => {})
   }
   async function waitInShelter () {
     sheltered = true
+    sunUpSince = 0
     try {
       // Air can run low in the hole without the bot counting as "in water" (seen: 20 -> 6 one night): get out
       // before it drowns. (Only when nearly out: the reading jumps around, it once said 302.)
       if (shelterOk()) await nightTunnel().catch((err) => console.log(`[bot] Stopped night mining: ${err.message}`))
       while (shelterOk()) { await eatInShelter(); await sleep(1000) }
-      if (isNight()) console.log(`[bot] Leaving my shelter at night: food ${bot.food}, health ${Math.round(bot.health)}, air ${airLevel()}${needsAir() ? ' (needs air)' : ''}`)
+      if (!beforeSunrise()) console.log(`[bot] Sun is fully up (time ${bot.time.timeOfDay}), ${monsterWithin(8) ? 'monster still near but I waited long enough' : 'no monster within 8 blocks'}: opening my shelter`)
+      if (beforeSunrise()) console.log(`[bot] Leaving my shelter at night: food ${bot.food}, health ${Math.round(bot.health)}, air ${airLevel()}${needsAir() ? ' (needs air)' : ''}`)
       if (airLevel() <= 2) console.log(`[bot] Running out of air in my shelter (${airLevel()}/20), climbing out`)
     } finally {
       sheltered = false
@@ -2346,7 +2363,11 @@ function createSkills (bot) {
       await eatInShelter()
       if (pickaxeUsesLeft() <= TUNNEL_SPARE_USES) { console.log('[bot] My pickaxe is nearly worn out, stopping the tunnel'); break }
       const enemy = nearestHostile(4)
-      if (enemy) { await fight(enemy, 15000).catch(() => {}); continue }
+      if (enemy) {
+        // No sword or axe: never start a fight at night (Faze), stop digging and stay shut in where it is.
+        if (!bestWeapon()) { console.log(`[bot] ${enemy.name} near my tunnel and I have no weapon: stopping and staying shut in`); break }
+        await fight(enemy, 15000).catch(() => {}); continue
+      }
       const feet = bot.entity.position.floored()
       const [dx, dz] = dirs[0]
       const down = feet.y > 20
@@ -2412,7 +2433,7 @@ function createSkills (bot) {
     spots.push(feet.offset(0, 2, 0))
     const faces = [[0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
     let open = 0
-    for (let round = 0; round < 2; round++) { // a second round: some spots only have support after the first
+    for (let round = 0; round < 3; round++) { // more rounds: in an open cave the head-height blocks need the feet ones first, the roof needs those
       open = 0
       for (const spot of spots) {
         const here = bot.blockAt(spot)
@@ -2508,6 +2529,61 @@ function createSkills (bot) {
     return digDownShelter()
   }
 
+  // Badly hurt underground with nothing to eat (Faze: it kept exploring caves at 2 hearts and died): close
+  // itself in right where it stands and rest. Health only comes back by itself with the food bar at 18+, so
+  // it waits until it's at 16 health; if it can't heal (hungry), it waits until no monster is within 16 blocks
+  // (at least 30 s), then comes out to go and find food. At night it stays in until morning, as in a shelter.
+  async function restUnderground () {
+    bot.pathfinder.setGoal(null)
+    for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(100)
+    if (!bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name))) {
+      await collect((n) => n === 'stone' || n === 'deepslate' || n === 'dirt', 3, 6).catch(() => {})
+    }
+    console.log(`[bot] Badly hurt underground (health ${Math.round(bot.health)}, food ${bot.food}, nothing to eat): walling myself in here to rest`)
+    let here = bot.entity.position.floored()
+    let gaps = await sealInPlace(here)
+    if (gaps) {
+      const pocket = await burrowIntoWall().catch(() => null)
+      if (pocket) { here = pocket; gaps = 0 }
+    }
+    if (gaps) {
+      // Too open to wall in (nothing to put the blocks against): dig 2 blocks straight down where it stands
+      // (if the ground is solid and dry) and close the top; the rock all round is the wall.
+      const feet = bot.entity.position.floored()
+      const below = [1, 2, 3].map((i) => bot.blockAt(feet.offset(0, -i, 0)))
+      if (below.every((b) => !unsafeBelow(b)) && !below.slice(0, 2).some((b) => /sand|gravel/.test(b.name))) {
+        console.log(`[bot] Could not close ${gaps} gap(s) around me, digging down 2 blocks to rest instead`)
+        for (const b of below.slice(0, 2)) { await bot.dig(b, true); await sleep(600) }
+        for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(100)
+        here = bot.entity.position.floored()
+        gaps = await sealInPlace(here)
+      }
+    }
+    if (gaps) throw new Error(`could not wall myself in (${gaps} gaps)`)
+    say("I'm badly hurt, resting here behind a wall.")
+    const start = Date.now()
+    const startHealth = bot.health
+    sheltered = true
+    try {
+      const airOk = () => !needsAir() && airLevel() > 2
+      const canHeal = () => bot.food >= 18 || hasFood()
+      while (airOk() && Date.now() - start < 8 * 60000) {
+        await eatInShelter()
+        if (beforeSunrise() || isNight()) { await sleep(1000); continue } // night: stay in like a shelter
+        if (canHeal() && bot.health < 16) { await sleep(1000); continue }
+        if (Date.now() - start < 30000 || monsterWithin(16)) { await sleep(1000); continue }
+        break
+      }
+      console.log(`[bot] Done resting: health ${Math.round(startHealth)} -> ${Math.round(bot.health)} in ${Math.round((Date.now() - start) / 1000)} s${monsterWithin(8) ? ' (a monster is still near)' : ''}`)
+    } finally {
+      sheltered = false
+    }
+    const lid = bot.blockAt(here.offset(0, 2, 0))
+    if (lid && lid.diggable && lid.boundingBox === 'block' && airOkAbove(here)) await bot.dig(lid, true).catch(() => {})
+  }
+  // Only open the roof if there's no water or lava right above it.
+  const airOkAbove = (here) => !/water|lava/.test(bot.blockAt(here.offset(0, 3, 0))?.name || '')
+
   async function digDownShelter () {
     const start = bot.entity.position.floored()
     if (reserved(start)) throw new Error('too close to the house to dig a shelter here')
@@ -2527,7 +2603,7 @@ function createSkills (bot) {
         }
       }
     }
-    say("It's getting dark, I'm digging a shelter for the night.")
+    say(isNight() ? "It's getting dark, I'm digging a shelter for the night." : "Monsters about, I'm digging in until they're gone.")
     await bot.pathfinder.goto(new goals.GoalBlock(start.x, start.y, start.z)) // stand in the middle of the block
     for (let i = 1; i <= 3; i++) {
       await bot.dig(bot.blockAt(start.offset(0, -i, 0)), true)
@@ -2732,6 +2808,8 @@ function createSkills (bot) {
     hasWeapon: () => !!bestWeapon(),
     isNight,
     isSheltered: () => sheltered,
+    restUnderground,
+    monsterWithin,
     needsAir,
     airLevel,
     getAir,

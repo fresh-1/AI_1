@@ -23,9 +23,9 @@ const WANT_DIAMONDS = false // Faze doesn't want it going after diamonds
 // Jobs that keep it alive: never put aside, however often they fail.
 // Goals that may cut in on the job it's doing; anything else waits until that job is done (Faze: "it doesn't
 // finish a goal, then just does another one for no reason").
-const URGENT = ['get air', 'get unstuck', 'stay safe', 'eat', 'get my things back', 'wear armour', 'sleep in my bed',
+const URGENT = ['get air', 'get unstuck', 'stay safe', 'eat', 'rest underground', 'get my things back', 'wear armour', 'sleep in my bed',
   'sleep in the village', 'shelter for the night', 'go home for the night', 'go to my base for the night', 'find food']
-const NEVER_PAUSE = ['get air', 'get unstuck', 'stay safe', 'eat', 'shelter for the night', 'go home for the night',
+const NEVER_PAUSE = ['get air', 'get unstuck', 'stay safe', 'eat', 'rest underground', 'shelter for the night', 'go home for the night',
   'go to my base for the night', 'find food']
 
 function createBrain (bot, s, house, village = null, base = null) {
@@ -73,6 +73,8 @@ function createBrain (bot, s, house, village = null, base = null) {
     return n.log + n.planks / 4 + 12
   }
   const DANGER_RANGE = 16
+  // Night and dawn: from sunset (12000) until the sun is well up (1000).
+  const darkHours = () => bot.time.timeOfDay >= 12000 || bot.time.timeOfDay < 1000
   let fightsWon = 0
   let fled = 0
   // Failed tries to reach the underground base, counted per night.
@@ -88,6 +90,7 @@ function createBrain (bot, s, house, village = null, base = null) {
   let huntMisses = 0
   let huntPausedUntil = 0
   let stuck = false
+  let restPausedUntil = 0
   s.setTorchReserve(() => house.isFurnished() ? 0 : TORCHES_WANTED) // torches for the house come first
 
   // Where it last died: it goes back for its things if that's close and recent (dropped items vanish
@@ -185,6 +188,38 @@ function createBrain (bot, s, house, village = null, base = null) {
     while (bot.isSleeping && running) await sleep(1000)
   }
 
+  function recoveryFailed (why) {
+    if (!lastDeath) return
+    lastDeath.fails = (lastDeath.fails || 0) + 1
+    console.log(`[bot] Couldn't get to my things (${why}), try ${lastDeath.fails}/3`)
+    if (lastDeath.fails >= 3) {
+      console.log(`[bot] Giving up on my things at ${lastDeath.pos.floored()}`)
+      lastDeath = null
+    }
+  }
+  async function recoverStep (target, me, dist) {
+    if (Math.abs(dist - (lastDeath.said || 0)) > 4) { // (not every step: it printed the same line 1150 times)
+      console.log(`[bot] Going back for my things where I died (${Math.round(dist)} blocks away)`)
+      lastDeath.said = dist
+    }
+    if (dist > 3) {
+      // Back the way it came (a cave, round a lake), along its own trail.
+      if (lastDeath.trail.length > 2 && dist > 6) {
+        const there = await s.followTrail(lastDeath.trail)
+        if (!there) return
+      } else if (Math.hypot(target.x - me.x, target.z - me.z) > 24) {
+        await s.walkToward(target, 32) // long way: short legs (these don't count as tries)
+        return
+      }
+      recoveryTries++
+      await bot.pathfinder.goto(new GoalNear(target.x, target.y, target.z, 1))
+    }
+    const before = bot.inventory.items().length
+    await s.pickUpNearbyItems()
+    console.log(`[bot] Got my things back (${bot.inventory.items().length - before} more kinds of items)`)
+    lastDeath = null
+  }
+
   const goalsList = [
     {
       name: 'get air', // drowning beats everything else
@@ -233,10 +268,21 @@ function createBrain (bot, s, house, village = null, base = null) {
         // Creepers: only fought when it's (nearly) unhurt, has a weapon and there's no other monster about;
         // otherwise it runs, as before.
         const creeperOk = enemy.name !== 'creeper' || s.canTakeCreeper()
-        const canFight = bot.health >= minHealth && creeperOk && (advice !== 'avoid' || dist < 2.5) &&
+        // Faze: without a weapon, at night or dawn, never start a fight: go to the base or dig in instead.
+        const unarmedInDark = !s.hasWeapon() && darkHours()
+        const canFight = !unarmedInDark && bot.health >= minHealth && creeperOk && (advice !== 'avoid' || dist < 2.5) &&
           !(enemy.name === 'pillager' && s.ironArmorWorn() < 2) && !(crowd >= 3 && s.ironArmorWorn() < 3)
         if (crowd >= 3 && !canFight) console.log(`[bot] ${crowd} monsters around me, too many to fight`)
-        if (!canFight && s.isNight() && enemy.name !== 'creeper' && dist > 3 && !bot.entity.isInWater) {
+        if (unarmedInDark && enemy.name !== 'creeper' && dist > 3 && !bot.entity.isInWater) {
+          console.log(`[bot] ${enemy.name} nearby, no weapon and it's ${s.isNight() ? 'night' : 'dawn'}: not fighting`)
+          if (baseForTonight() && !base.inside() && baseTries() < 3) {
+            const home = base.home()
+            console.log(`[bot] Going to my underground base instead (${Math.round(bot.entity.position.distanceTo(home))} blocks)`)
+            try { await bot.pathfinder.goto(new GoalNear(home.x, home.y, home.z, 1)); return } catch (err) { baseTry.fails++; console.log(`[bot] Can't reach my base: ${err.message}`) }
+          }
+          console.log('[bot] Digging in instead')
+          try { await s.nightShelter(); return } catch (err) { console.log(`[bot] Can't dig in here: ${err.message}`) }
+        } else if (!canFight && s.isNight() && enemy.name !== 'creeper' && dist > 3 && !bot.entity.isInWater) {
           // At night, outrunning monsters rarely works (it died 25 times last night): dig in instead.
           console.log(`[bot] ${enemy.name} nearby at night and I'm too weak to fight (health ${Math.round(bot.health)}): digging in`)
           try { await s.nightShelter(); return } catch (err) { console.log(`[bot] Can't dig in here: ${err.message}`) }
@@ -269,39 +315,42 @@ function createBrain (bot, s, house, village = null, base = null) {
       run: () => s.eat()
     },
     {
+      // Faze: badly hurt underground with nothing to eat, it kept exploring caves and died. Wall itself in
+      // where it stands and rest instead (see restUnderground in skills.js). Not again for 3 minutes after.
+      name: 'rest underground',
+      needed: () => !s.isSheltered() && (Date.now() > restPausedUntil || darkHours()) && bot.health <= 10 && !s.hasFood() &&
+        (s.isDark() || bot.entity.position.y < 50) && !bot.entity.isInWater, // (a ravine floor counts: open sky, still deep)
+      run: async () => {
+        restPausedUntil = Date.now() + 3 * 60000
+        stuck = false // (an old "stuck" made it break its own new walls to "get unstuck")
+        await s.restUnderground()
+      }
+    },
+    {
       name: 'get my things back',
       needed: () => {
         if (!lastDeath) return false
         const age = Date.now() - lastDeath.time
         if (age > 4.5 * 60000 || recoveryTries >= 6) { lastDeath = null; return false }
+        // Faze: never go back for its things in the dark (it walked into the same monsters again).
+        if (darkHours()) {
+          if (!lastDeath.saidDark) { console.log("[bot] It's dark, I'm not going back for my things"); lastDeath.saidDark = true }
+          return false
+        }
         return bot.entity.position.distanceTo(lastDeath.pos) < 320 // ~1.5 min walk: there before the items vanish
       },
       run: async () => {
         const target = lastDeath.pos
-        const me = bot.entity.position
+        const me = bot.entity.position.clone()
         const dist = me.distanceTo(target)
-        if (Math.abs(dist - (lastDeath.said || 0)) > 4) { // (not every step: it printed the same line 1150 times)
-          console.log(`[bot] Going back for my things where I died (${Math.round(dist)} blocks away)`)
-          lastDeath.said = dist
-        }
-        if (dist > 3) {
-          // Back the way it came (a cave, round a lake), along its own trail.
-          if (lastDeath.trail.length > 2 && dist > 6) {
-            const there = await s.followTrail(lastDeath.trail)
-            if (!there) return
-          } else if (Math.hypot(target.x - me.x, target.z - me.z) > 24) {
-            await s.walkToward(target, 32) // long way: short legs (these don't count as tries)
-            return
-          }
-          recoveryTries++
-          await bot.pathfinder.goto(new GoalNear(target.x, target.y, target.z, 1))
-        }
-        const before = bot.inventory.items().length
-        await s.pickUpNearbyItems()
-        console.log(`[bot] Got my things back (${bot.inventory.items().length - before} more kinds of items)`)
-        lastDeath = null
+        // A leg that ends no closer (2+ blocks) or fails counts as a failure; 3 and it gives up on that spot
+        // (it looped on "No path to the goal" / stuck / get unstuck 104 blocks from where it died).
+        try { await recoverStep(target, me, dist) } catch (err) { if (!interrupted) recoveryFailed(err.message); throw err }
+        if (!interrupted && lastDeath && lastDeath.pos === target && bot.entity.position.distanceTo(target) > 3 &&
+          bot.entity.position.distanceTo(target) > dist - 2) recoveryFailed('got no closer')
       }
     },
+
     {
       name: 'wear armour',
       needed: () => s.armorToWear().length > 0,
@@ -413,7 +462,15 @@ function createBrain (bot, s, house, village = null, base = null) {
       name: 'find food',
       // Hungry, or hurt with nothing to eat (it can't heal without food): go hunting.
       needed: () => (bot.food < 10 || (bot.health <= 14 && bot.food < 18)) && !s.hasFood() && !s.rawFood(),
-      run: async () => { if (!await s.huntForFood(64)) await s.explore() }
+      run: async () => {
+        // Hurt and underground: animals are up top, and caves are where it died. Go up first.
+        if (bot.health <= 10 && !darkHours() && s.isDark() && bot.entity.position.y < 60 && !s.animalNear(32)) {
+          console.log('[bot] Hurt and hungry underground, going up to find food')
+          await s.toSurface()
+          return
+        }
+        if (!await s.huntForFood(64)) await s.explore()
+      }
     },
     {
       // Diamonds come first once it has an iron pickaxe: ones it sees close by, or ones it noticed before
@@ -765,7 +822,7 @@ function createBrain (bot, s, house, village = null, base = null) {
     // Floating in water without getting anywhere counts too, goal or not (it floated in a river all night,
     // every walk failing straight away so the path-finder never had a goal).
     const adrift = bot.entity.isInWater && current !== 'get air'
-    if ((!bot.pathfinder.goal && !adrift) || s.isSheltered() || current === 'get unstuck' || s.isFighting()) { // (fighting stays put on purpose)
+    if ((!bot.pathfinder.goal && !adrift) || s.isSheltered() || current === 'get unstuck' || current === 'rest underground' || s.isFighting()) { // (fighting stays put on purpose)
       watch.pos = null
       return
     }
@@ -777,6 +834,7 @@ function createBrain (bot, s, house, village = null, base = null) {
     }
     if (Date.now() - watch.since > 20000 && !stuck) {
       console.log(`[brain] I'm stuck (moved less than 2 blocks in 20 s during "${current}")`)
+      if (current === 'get my things back') recoveryFailed('stuck')
       stuck = true
       watch.pos = null
     }
@@ -789,7 +847,7 @@ function createBrain (bot, s, house, village = null, base = null) {
     if (!running || !bot.entity || interrupted || current === 'get air') return
     if (s.needsAir()) {
       console.log(`[brain] Low on air! Dropping "${current}"`)
-    } else if (stuck && current !== 'get unstuck') {
+    } else if (stuck && current !== 'get unstuck' && current !== 'rest underground') {
       console.log(`[brain] Dropping "${current}" to get unstuck`)
     } else {
       if (s.isSheltered() || current === 'stay safe' || current === 'eat') return
