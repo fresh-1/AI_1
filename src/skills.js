@@ -57,6 +57,11 @@ function createSkills (bot) {
     if (!c || !b || Math.hypot(b.position.x - c.x, b.position.z - c.z) > VILLAGE_RADIUS) return false
     if (BUILT.test(b.name)) return true
     if (b.name.endsWith('_log') || b.name.endsWith('_wood')) {
+      // Lying logs are roofs and beams (Faze: "it cutting the roof a house of village": a spruce's leaves
+      // touched a log roof, so the roof counted as a tree). Village trees here are spruces: standing logs.
+      if (b.name.endsWith('_wood') || (b.getProperties?.().axis || 'y') !== 'y') return true
+      const side = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].map(([dx, dy, dz]) => bot.blockAt(b.position.offset(dx, dy, dz))?.name || '')
+      if (side.some((n) => BUILT.test(n))) return true // a house block right next to it
       for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1], [0, 2, 0]]) {
         if ((bot.blockAt(b.position.offset(dx, dy, dz))?.name || '').includes('leaves')) return false
       }
@@ -1080,7 +1085,8 @@ function createSkills (bot) {
       if (seen.has(k)) continue
       seen.add(k)
       const b = bot.blockAt(p)
-      if (!b || b.name !== start.name || p.distanceTo(start.position) > 8 || reserved(p)) continue
+      // (Never into a village roof or wall the tree touches: it followed the logs from a tree into a roof.)
+      if (!b || b.name !== start.name || p.distanceTo(start.position) > 8 || reserved(p) || isVillageBuilt(b)) continue
       out.push(b)
       for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
         if (dx || dy || dz) queue.push(p.offset(dx, dy, dz))
