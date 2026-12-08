@@ -477,6 +477,15 @@ function createSkills (bot) {
   // checked first: no water or lava in it, next to it or on top of it, and no sand or gravel above (it
   // would fall on its head). Stops (returns false) when that way is unsafe or a block won't go down;
   // the staircase (which can go round water) takes over from there.
+  // Faze: when climbing out, hold the pickaxe to break, switch to a block to put under the feet, then
+  // back to the pickaxe, every step. (The bot's own dig already picks the right tool; this makes sure of
+  // it here too, so it never breaks stone by hand while it has a pickaxe.)
+  const withLimit = (p, ms) => Promise.race([p, sleep(ms).then(() => { throw new Error('took too long') })])
+  async function holdToolFor (block) {
+    const tool = block && bot.pathfinder.bestHarvestTool ? bot.pathfinder.bestHarvestTool(block) : null
+    if (tool && bot.heldItem?.type !== tool.type) await withLimit(bot.equip(tool, 'hand'), 3000).catch(() => {})
+  }
+
   async function digStraightUp (maxLevels = 120) {
     if (!bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name))) return false
     console.log('[bot] Digging straight up and putting blocks under me to get to the surface')
@@ -495,7 +504,8 @@ function createSkills (bot) {
       if (falls(bot.blockAt(top.offset(0, 1, 0))) || falls(roof)) { console.log(`[bot] Sand or gravel above me at y ${top.y}, going round it instead`); return false }
       if (roof.boundingBox === 'block') {
         if (!roof.diggable) return false
-        await bot.dig(roof, true).catch(() => {})
+        await holdToolFor(roof)
+        await withLimit(bot.dig(roof, true), 10000).catch(() => { bot.stopDigging() })
         if (bot.blockAt(top)?.boundingBox === 'block') return false
       }
       if (!bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name))) { console.log('[bot] Out of blocks to climb with'); return false }
@@ -594,7 +604,7 @@ function createSkills (bot) {
       }
       for (const p of cells) {
         const b = bot.blockAt(p)
-        if (b && b.boundingBox === 'block') await timed(bot.dig(b, true), 10000).catch(() => { bot.stopDigging() })
+        if (b && b.boundingBox === 'block') { await holdToolFor(b); await timed(bot.dig(b, true), 10000).catch(() => { bot.stopDigging() }) }
       }
       // In the middle of the step, not just over its edge: at the edge its head is still under the old,
       // undug ceiling and the next jump up hits it (it got stuck that way in the test).
