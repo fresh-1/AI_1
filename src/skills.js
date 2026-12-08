@@ -427,6 +427,30 @@ function createSkills (bot) {
     return openSky(bot.entity.position)
   }
 
+  // Faze: badly hurt underground, find a safe way back up to the ground. Walking back through the caves
+  // means monsters in the dark and drops it can't survive with so little health, so first choice is its own
+  // shaft: break the block over its head, put one under its feet, repeat. Rock on every side, a block under
+  // it all the time (nothing can follow it up, it can't fall), and the water/lava/gravel checks of
+  // digStraightUp. Water in the way: a short staircase moves it to a dry column. The way it came or a cave
+  // opening only when it can't dig (no pickaxe and no blocks).
+  async function climbOutSafely () {
+    if (openSky(bot.entity.position)) return true
+    bot.pathfinder.setGoal(null)
+    const blocks = () => bot.inventory.items().filter((i) => SHELTER_BLOCKS.includes(i.name)).reduce((n, i) => n + i.count, 0)
+    const pick = bot.inventory.items().some((i) => i.name.endsWith('_pickaxe'))
+    // A few blocks to start with; every stone block it breaks on the way up gives it the next one.
+    if (blocks() < 4) await collect((n) => (pick && (n === 'stone' || n === 'deepslate')) || n === 'dirt', 4, 6).catch(() => {})
+    if (blocks() > 0) {
+      console.log(`[bot] Making my own shaft up (health ${Math.round(bot.health)}, ${blocks()} blocks to climb with)`)
+      for (let round = 0; round < 10; round++) {
+        if (await digStraightUp().catch(() => false)) return true
+        if (openSky(bot.entity.position)) return true
+        if (await digUpToSky(10).catch(() => false)) return true
+      }
+    } else console.log("[bot] Nothing to build a shaft with, going back up the way I came")
+    return toSurface()
+  }
+
   // Open-sky spots to stand on within 32 blocks, nearest first.
   function skySpots () {
     const me = bot.entity.position.floored()
@@ -2952,6 +2976,7 @@ function createSkills (bot) {
   }
 
   return {
+    climbOutSafely,
     count,
     smelt,
     woolColorForBed,

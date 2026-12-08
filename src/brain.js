@@ -23,9 +23,9 @@ const WANT_DIAMONDS = false // Faze doesn't want it going after diamonds
 // Jobs that keep it alive: never put aside, however often they fail.
 // Goals that may cut in on the job it's doing; anything else waits until that job is done (Faze: "it doesn't
 // finish a goal, then just does another one for no reason").
-const URGENT = ['get air', 'get unstuck', 'stay safe', 'eat', 'rest underground', 'get my things back', 'wear armour', 'sleep in my bed',
+const URGENT = ['get air', 'get unstuck', 'stay safe', 'eat', 'rest underground', 'go up to heal', 'get my things back', 'wear armour', 'sleep in my bed',
   'sleep in the village', 'shelter for the night', 'go home for the night', 'go to my base for the night', 'find food']
-const NEVER_PAUSE = ['get air', 'get unstuck', 'stay safe', 'eat', 'rest underground', 'shelter for the night', 'go home for the night',
+const NEVER_PAUSE = ['get air', 'get unstuck', 'stay safe', 'eat', 'rest underground', 'go up to heal', 'shelter for the night', 'go home for the night',
   'go to my base for the night', 'find food']
 
 function createBrain (bot, s, house, village = null, base = null) {
@@ -91,6 +91,7 @@ function createBrain (bot, s, house, village = null, base = null) {
   let huntPausedUntil = 0
   let stuck = false
   let restPausedUntil = 0
+  let upPausedUntil = 0
   s.setTorchReserve(() => house.isFurnished() ? 0 : TORCHES_WANTED) // torches for the house come first
 
   // Where it last died: it goes back for its things if that's close and recent (dropped items vanish
@@ -335,6 +336,28 @@ function createBrain (bot, s, house, village = null, base = null) {
       }
     },
     {
+      // Faze: badly hurt underground, find a safe way back to the ground (food, daylight, no cave monsters).
+      // In the day only: at night it stays walled in underground (above). With nothing to eat it walls itself in
+      // first ("rest underground") until no monster is near, then comes here. Climbs in its own shaft (see
+      // climbOutSafely in skills.js).
+      name: 'go up to heal',
+      needed: () => bot.health <= 10 && !darkHours() && Date.now() > upPausedUntil && !s.isSheltered() &&
+        !bot.entity.isInWater && (s.isDark() || bot.entity.position.y < 50) && !s.openSky(bot.entity.position),
+      run: async () => {
+        stuck = false
+        if (s.hasFood() && bot.food < 20) await s.eat().catch(() => {}) // eat first: health comes back on the way up
+        console.log(`[bot] Badly hurt underground (health ${Math.round(bot.health)}, y ${Math.floor(bot.entity.position.y)}): going back up to the ground the safe way`)
+        const ok = await s.climbOutSafely().catch(() => false)
+        if (ok) {
+          console.log(`[bot] Back up on the ground (health ${Math.round(bot.health)})`)
+          s.say("I'm out of the caves, healing up here.")
+        } else if (!interrupted) {
+          upPausedUntil = Date.now() + 2 * 60000 // try again in 2 min (rests in walls meanwhile if it has no food)
+          console.log("[bot] Couldn't find a safe way up yet, I'll try again in 2 minutes")
+        }
+      }
+    },
+    {
       name: 'get my things back',
       needed: () => {
         if (!lastDeath) return false
@@ -474,7 +497,7 @@ function createBrain (bot, s, house, village = null, base = null) {
         // Hurt and underground: animals are up top, and caves are where it died. Go up first.
         if (bot.health <= 10 && !darkHours() && s.isDark() && bot.entity.position.y < 60 && !s.animalNear(32)) {
           console.log('[bot] Hurt and hungry underground, going up to find food')
-          await s.toSurface()
+          await s.climbOutSafely()
           return
         }
         if (!await s.huntForFood(64)) await s.explore()
@@ -861,6 +884,10 @@ function createBrain (bot, s, house, village = null, base = null) {
       console.log(`[brain] Low on air! Dropping "${current}"`)
     } else if (stuck && current !== 'get unstuck' && current !== 'rest underground') {
       console.log(`[brain] Dropping "${current}" to get unstuck`)
+    } else if (!URGENT.includes(current) && current !== 'idle' && !s.isFighting() && hurtUnderground()) {
+      // Faze: badly hurt underground, get back to the ground safely: don't finish the job first (it once
+      // went on digging for wood at less than 1 heart).
+      console.log(`[brain] Badly hurt underground (health ${Math.round(bot.health)})! Dropping "${current}"`)
     } else {
       if (s.isSheltered() || current === 'stay safe' || current === 'eat') return
       const enemy = s.nearestHostile(10)
@@ -891,6 +918,8 @@ function createBrain (bot, s, house, village = null, base = null) {
     if (bot.collectBlock.cancelTask) bot.collectBlock.cancelTask().catch(() => {})
     bot.stopDigging()
   }, 250)
+
+  const hurtUnderground = () => ['rest underground', 'go up to heal'].some((n) => goalsList.find((g) => g.name === n)?.needed())
 
   let frozen = { pos: null, count: 0 }
   bot.on('outOfStep', (why) => resync(why))
