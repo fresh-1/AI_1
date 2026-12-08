@@ -122,6 +122,7 @@ bot.once('spawn', () => {
   // swim up and walk straight back in. Shallow water is fine.
   moves.exclusionAreasStep.push((block) => {
     if (!block || !block.name || !block.name.includes('water')) return 0
+    if (skills.isPushyWater(block.position)) return 200 // water that pushed it lately: go round (Faze)
     return (bot.blockAt(block.position.offset(0, 1, 0))?.name || '').includes('water') ? 60 : 0
   })
   const house = createHouseBuilder(bot, skills, village)

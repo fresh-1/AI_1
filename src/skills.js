@@ -1734,6 +1734,27 @@ function createSkills (bot) {
   const waterLevel = (b) => (b && b.name === 'water') ? (b.getProperties?.().level ?? 0) : -1
   let flowSince = 0
   let blocking = false
+  // Faze: "block the water and go another way". Spots where water pushed it, for 10 minutes: the
+  // path-finder treats water within 4 blocks of one as nearly a wall, so its next path goes round.
+  const pushySpots = []
+  let goalDynamic = false
+  bot.on('goal_updated', (g, dynamic) => { goalDynamic = dynamic })
+  function isPushyWater (pos) {
+    const now = Date.now()
+    while (pushySpots.length && now - pushySpots[0].at > 600000) pushySpots.shift()
+    return pushySpots.some((p) => p.pos.distanceTo(pos) <= 4)
+  }
+  // Once per spot: planning again every second or two (it was pushed the whole time) meant it never set off.
+  function goAnotherWay (feet) {
+    if (pushySpots.some((p) => p.pos.distanceTo(feet) <= 2)) return false
+    pushySpots.push({ pos: feet.clone(), at: Date.now() })
+    const goal = bot.pathfinder.goal
+    if (goal) {
+      console.log('[bot] Going another way round that water')
+      bot.pathfinder.setGoal(goal, goalDynamic) // plan again, now avoiding it
+    }
+    return true
+  }
   const plugged = [] // times of recent blocks placed, to keep it to a few a minute
   setInterval(async () => {
     if (blocking || !bot.entity || sheltered) { flowSince = 0; return }
@@ -1745,8 +1766,11 @@ function createSkills (bot) {
     const now = Date.now()
     while (plugged.length && now - plugged[0] > 60000) plugged.shift()
     if (plugged.length >= 8) return
-    const nearby = bot.findBlocks({ matching: (b) => b.name === 'water', maxDistance: 5, count: 60 })
-    if (nearby.length >= 50) return // a lake or the sea, not a stream
+    const nearby = bot.findBlocks({ matching: (b) => b.name === 'water', maxDistance: 5, count: 200 })
+    // A lake or the sea (lots of still water) can't be blocked: just go another way. Lots of flowing water
+    // from a few sources (a waterfall into a cave, like the one in Faze's picture) can.
+    const sources = nearby.filter((q) => waterLevel(bot.blockAt(q)) === 0).length
+    if (sources >= 30) { flowSince = 0; goAnotherWay(feet); return }
     // Where the water comes from: sources first, then the fullest flowing water (lowest level), at or above
     // its feet, within reach, never the spots it stands in.
     const occupied = (q) => q.x === feet.x && q.z === feet.z && (q.y === feet.y || q.y === feet.y + 1)
@@ -1758,7 +1782,7 @@ function createSkills (bot) {
       .filter((t) => t.lv < lv)
       .sort((a, b) => a.lv - b.lv || a.w.position.distanceTo(feet) - b.w.position.distanceTo(feet))
       .slice(0, 3)
-    if (targets.length === 0) return
+    if (targets.length === 0) { flowSince = 0; goAnotherWay(feet); return }
     blocking = true
     let placed = 0
     try {
@@ -1778,6 +1802,7 @@ function createSkills (bot) {
         }
       }
       if (placed) console.log(`[bot] Water was pushing me: blocked it off with ${placed} block${placed > 1 ? 's' : ''}`)
+      if (goAnotherWay(feet) && !placed) console.log("[bot] Water is pushing me and I can't block it (no blocks, or out of reach)")
     } finally {
       blocking = false
       flowSince = 0
@@ -3010,6 +3035,7 @@ function createSkills (bot) {
     airLevel,
     getAir,
     swimToLand,
+    isPushyWater,
     swimTo,
     inWater,
     inLava,
