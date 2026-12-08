@@ -191,6 +191,12 @@ function createBrain (bot, s, house, village = null, base = null) {
   bot.on('wake', () => { ownBedTries = 0 })
   setInterval(() => { if (!s.isNight()) ownBedTries = 0 }, 10000)
   async function sleepInVillageBed () {
+    if (!village.findBed()) {
+      const c = village.center()
+      console.log('[bot] Walking into the village to find a bed')
+      await bot.pathfinder.goto(new GoalNear(c.x, c.y, c.z, 6)).catch(() => {})
+      await sleep(500)
+    }
     const bed = village.findBed()
     if (!bed) throw new Error('no free bed in the village')
     bedTries++
@@ -455,7 +461,9 @@ function createBrain (bot, s, house, village = null, base = null) {
       needed: () => {
         if (!s.isNight() || bot.food < 6 || !village || !village.center() || houseForTonight()) return false
         if (bot.time.day !== bedNight) { bedNight = bot.time.day; bedTries = 0 }
-        return bedTries < 3 && village.distance() <= 64 && !!village.findBed()
+        // (A bed is only seen within 48 blocks: from the far side of its house it missed the village beds and
+        // dug a hole instead. Close to the village but no bed in sight: it walks in and looks again.)
+        return bedTries < 3 && village.distance() <= 64 && (!!village.findBed() || village.distance() > 16)
       },
       run: () => sleepInVillageBed()
     },
