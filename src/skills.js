@@ -533,6 +533,7 @@ function createSkills (bot) {
     if (tool && bot.heldItem?.type !== tool.type) await withLimit(bot.equip(tool, 'hand'), 3000).catch(() => {})
   }
 
+  const climbBlocks = () => bot.inventory.items().filter((i) => SHELTER_BLOCKS.includes(i.name)).reduce((n, i) => n + i.count, 0)
   async function digStraightUp (maxLevels = 120) {
     if (!bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name))) return false
     console.log('[bot] Digging straight up and putting blocks under me to get to the surface')
@@ -552,9 +553,13 @@ function createSkills (bot) {
       if (falls(bot.blockAt(top.offset(0, 1, 0))) || falls(roof)) { console.log(`[bot] Sand or gravel above me at y ${top.y}, going round it instead`); return false }
       if (roof.boundingBox === 'block') {
         if (!roof.diggable) return false
+        const had = climbBlocks()
         await holdToolFor(roof)
         await withLimit(bot.dig(roof, true), 10000).catch(() => { bot.stopDigging() })
         if (bot.blockAt(top)?.boundingBox === 'block') return false
+        // Let the broken block fall into its bag before jumping (it ran out of blocks after 10 levels: the
+        // stone it broke never got picked up, so it wasn't really "one in, one out").
+        for (let t = 0; t < 15 && climbBlocks() <= had; t++) await sleep(100)
       }
       if (!bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name))) { console.log('[bot] Out of blocks to climb with'); return false }
       try {
@@ -2631,7 +2636,9 @@ function createSkills (bot) {
     try {
       // Air can run low in the hole without the bot counting as "in water" (seen: 20 -> 6 one night): get out
       // before it drowns. (Only when nearly out: the reading jumps around, it once said 302.)
-      if (shelterOk()) await nightTunnel().catch((err) => console.log(`[bot] Stopped night mining: ${err.message}`))
+      // Faze: "i don't need it to make a tunnel every time it's dark". The tunnel went down to y 16 every night,
+      // so every morning it woke up deep in the caves and spent the day (and the next night) down there.
+      if (NIGHT_TUNNEL && shelterOk()) await nightTunnel().catch((err) => console.log(`[bot] Stopped night mining: ${err.message}`))
       while (shelterOk()) { await eatInShelter(); await sleep(1000) }
       if (!beforeSunrise()) console.log(`[bot] Sun is fully up (time ${bot.time.timeOfDay}), ${monsterWithin(8) ? 'monster still near but I waited long enough' : 'no monster within 8 blocks'}: opening my shelter`)
       if (beforeSunrise()) console.log(`[bot] Leaving my shelter at night: food ${bot.food}, health ${Math.round(bot.health)}, air ${airLevel()}${needsAir() ? ' (needs air)' : ''}`)
@@ -2646,6 +2653,7 @@ function createSkills (bot) {
   // Every block it digs is checked first: if digging it would open into a cave, water, lava or the open
   // air, or bring sand/gravel down, it doesn't dig it and turns another way. So the tunnel stays shut and
   // monsters can't get in (torches keep any from spawning inside). Up to 64 steps a night.
+  const NIGHT_TUNNEL = false // (turned off for Faze; set to true to mine a tunnel from the shelter again)
   const ORE_RE = /_ore$|^ancient_debris$/
   const isAirName = (n) => n === 'air' || n === 'cave_air' || n === 'void_air'
   // Uses left in its best pickaxe (0 with none); toolUsesLeft('_axe') for axes and so on.
@@ -2866,7 +2874,13 @@ function createSkills (bot) {
       say('Good morning! Back to work.')
       const lid = bot.blockAt(here.offset(0, 2, 0))
       if (lid && lid.diggable && lid.boundingBox === 'block') await bot.dig(lid, true).catch(() => {})
-      return // (it was underground already: no climbing out, the next job walks where it needs to)
+      // Faze: "for some reason it always goes in the cave": a night underground meant a whole day in the caves.
+      // In the morning (not when it had to come out at night for air or food) it goes back up first.
+      if (!beforeSunrise() && !openSky(bot.entity.position)) {
+        console.log('[bot] Morning: going back up to the surface')
+        await climbOutSafely().catch(() => {})
+      }
+      return
     }
     return digDownShelter()
   }
@@ -3126,6 +3140,7 @@ function createSkills (bot) {
   return {
     climbOutSafely,
     count,
+    isUnderground: () => isDark() && bot.entity.position.y < 55,
     smelt,
     woolColorForBed,
     huntSheep,

@@ -24,7 +24,7 @@ const WANT_DIAMONDS = false // Faze doesn't want it going after diamonds
 // Goals that may cut in on the job it's doing; anything else waits until that job is done (Faze: "it doesn't
 // finish a goal, then just does another one for no reason").
 const URGENT = ['get air', 'get unstuck', 'stay safe', 'eat', 'rest underground', 'go up to heal', 'get my things back', 'wear armour', 'sleep in my bed',
-  'sleep in the village', 'shelter for the night', 'go home for the night', 'go to my base for the night', 'find food']
+  'sleep in the village', 'go up before dark', 'shelter for the night', 'go home for the night', 'go to my base for the night', 'find food']
 const NEVER_PAUSE = ['get air', 'get unstuck', 'stay safe', 'eat', 'rest underground', 'go up to heal', 'shelter for the night', 'go home for the night',
   'go to my base for the night', 'find food']
 
@@ -92,6 +92,7 @@ function createBrain (bot, s, house, village = null, base = null) {
   let stuck = false
   let restPausedUntil = 0
   let upPausedUntil = 0
+  let upBeforeDarkPausedUntil = 0
   s.setTorchReserve(() => house.isFurnished() ? 0 : TORCHES_WANTED) // torches for the house come first
 
   // Where it last died: it goes back for its things if that's close and recent (dropped items vanish
@@ -447,6 +448,31 @@ function createBrain (bot, s, house, village = null, base = null) {
       run: () => sleepInVillageBed()
     },
     {
+      // Faze: it made its night shelter in a cave, and "for some reason it always goes in the cave". Before dark
+      // (from time 10000, 2 minutes before the night starts at 12600: a long climb takes that) it climbs back up to the surface, so the night shelter is
+      // dug there (or it goes home) instead of in a cave.
+      name: 'go up before dark',
+      needed: () => bot.time.timeOfDay >= 10000 && bot.time.timeOfDay < 12600 && !s.isSheltered() &&
+        Date.now() > upBeforeDarkPausedUntil && s.isUnderground() && !bot.entity.isInWater,
+      run: async () => {
+        console.log(`[bot] It's getting late and I'm underground (y ${Math.floor(bot.entity.position.y)}), going up before dark`)
+        const ok = await s.climbOutSafely().catch(() => false)
+        if (!ok) upBeforeDarkPausedUntil = Date.now() + 60000
+      }
+    },
+    {
+      // Morning (or any time of day) underground with nothing to do down there (no iron needed): go up first,
+      // instead of spending the day walking and digging through the caves (Faze: "it always goes in the cave").
+      name: 'come up from the caves',
+      needed: () => bot.time.timeOfDay < 10000 && !s.isSheltered() && Date.now() > upBeforeDarkPausedUntil &&
+        s.isUnderground() && !bot.entity.isInWater && !ironWanted(),
+      run: async () => {
+        console.log(`[bot] I'm underground (y ${Math.floor(bot.entity.position.y)}) with nothing to do down here, going up`)
+        const ok = await s.climbOutSafely().catch(() => false)
+        if (!ok) upBeforeDarkPausedUntil = Date.now() + 2 * 60000
+      }
+    },
+    {
       name: 'shelter for the night',
       // Near an unfinished house it keeps building instead (and never digs into the house).
       needed: () => {
@@ -676,7 +702,7 @@ function createBrain (bot, s, house, village = null, base = null) {
     {
       name: 'mine iron for tools',
       // Caves first (iron shows on their walls), otherwise it digs down.
-      needed: () => gearMissing(IRON_TOOLS).length > 0 && s.hasAny(STONE_OR_BETTER) && ironNeeded(IRON_TOOLS) > s.count('raw_iron'),
+      needed: () => bot.time.timeOfDay < 10000 && gearMissing(IRON_TOOLS).length > 0 && s.hasAny(STONE_OR_BETTER) && ironNeeded(IRON_TOOLS) > s.count('raw_iron'), // (not in the evening: see 'go up before dark')
       run: () => s.mineIron()
     },
     {
@@ -828,7 +854,7 @@ function createBrain (bot, s, house, village = null, base = null) {
     {
       name: 'mine iron for armour',
       // Caves first (iron shows on their walls), otherwise it digs down.
-      needed: () => gearMissing(IRON_ARMOUR).length > 0 && s.hasAny(STONE_OR_BETTER) && ironNeeded(IRON_ARMOUR) > s.count('raw_iron'),
+      needed: () => bot.time.timeOfDay < 10000 && gearMissing(IRON_ARMOUR).length > 0 && s.hasAny(STONE_OR_BETTER) && ironNeeded(IRON_ARMOUR) > s.count('raw_iron'), // (not in the evening: see 'go up before dark')
       run: () => s.mineIron()
     }
   ]
@@ -887,7 +913,7 @@ function createBrain (bot, s, house, village = null, base = null) {
     } else if (!URGENT.includes(current) && current !== 'idle' && !s.isFighting() && hurtUnderground()) {
       // Faze: badly hurt underground, get back to the ground safely: don't finish the job first (it once
       // went on digging for wood at less than 1 heart).
-      console.log(`[brain] Badly hurt underground (health ${Math.round(bot.health)})! Dropping "${current}"`)
+      console.log(bot.health <= 10 ? `[brain] Badly hurt underground (health ${Math.round(bot.health)})! Dropping "${current}"` : `[brain] Getting late and I'm underground: dropping "${current}"`)
     } else {
       if (s.isSheltered() || current === 'stay safe' || current === 'eat') return
       const enemy = s.nearestHostile(10)
@@ -919,7 +945,11 @@ function createBrain (bot, s, house, village = null, base = null) {
     bot.stopDigging()
   }, 250)
 
-  const hurtUnderground = () => ['rest underground', 'go up to heal'].some((n) => goalsList.find((g) => g.name === n)?.needed())
+  // (Also: evening and still underground. A mining job doesn't get to finish first.)
+  // Jobs that are meant to be done underground.
+  const ironWanted = () => ['mine iron for tools', 'mine iron for armour', 'make an underground base', 'store things in my base']
+    .some((n) => goalsList.find((g) => g.name === n)?.needed())
+  const hurtUnderground = () => ['rest underground', 'go up to heal', 'go up before dark'].some((n) => goalsList.find((g) => g.name === n)?.needed())
 
   let frozen = { pos: null, count: 0 }
   bot.on('outOfStep', (why) => resync(why))
