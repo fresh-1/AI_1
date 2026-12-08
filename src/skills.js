@@ -442,8 +442,9 @@ function createSkills (bot) {
     if (await walkUpToSky()) return true
     // Straight up first; when water or sand is in the way, a short stretch of staircase/tunnel moves it to
     // another column, then straight up again from there.
-    for (let round = 0; round < 10; round++) {
+    for (let round = 0; round < 10 && !dangerClose(); round++) {
       if (await digStraightUp().catch(() => false)) return true
+      if (dangerClose()) break
       if (await digUpToSky(10)) return true
     }
     return openSky(bot.entity.position)
@@ -464,9 +465,9 @@ function createSkills (bot) {
     if (blocks() < 4) await collect((n) => (pick && (n === 'stone' || n === 'deepslate')) || n === 'dirt', 4, 6).catch(() => {})
     if (blocks() > 0) {
       console.log(`[bot] Making my own shaft up (health ${Math.round(bot.health)}, ${blocks()} blocks to climb with)`)
-      for (let round = 0; round < 10; round++) {
+      for (let round = 0; round < 10 && !dangerClose(); round++) {
         if (await digStraightUp().catch(() => false)) return true
-        if (openSky(bot.entity.position)) return true
+        if (openSky(bot.entity.position) || dangerClose()) return openSky(bot.entity.position)
         if (await digUpToSky(10).catch(() => false)) return true
       }
     } else console.log("[bot] Nothing to build a shaft with, going back up the way I came")
@@ -541,6 +542,7 @@ function createSkills (bot) {
     const falls = (b) => b && /sand|gravel|powder/.test(b.name) && !b.name.includes('stone')
     for (let n = 0; n < maxLevels && Date.now() < until; n++) {
       if (openSky(bot.entity.position)) return true
+      if (dangerClose()) return false // a monster that can get at it: deal with that first
       for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(50)
       const feet = bot.entity.position.floored()
       const top = feet.offset(0, 2, 0)
@@ -597,7 +599,7 @@ function createSkills (bot) {
     const bad = (b) => b && /water|lava|sand|gravel/.test(b.name)
     const until = Date.now() + 300000 // never more than 5 minutes
     const timed = (p, ms) => Promise.race([p, sleep(ms).then(() => { throw new Error('took too long') })])
-    for (let n = 0; n < maxSteps && Date.now() < until; n++) {
+    for (let n = 0; n < maxSteps && Date.now() < until && !dangerClose(); n++) {
       if (openSky(bot.entity.position)) return true
       if (blocked >= 4) {
         if (sideways-- <= 0) break
@@ -1222,6 +1224,26 @@ function createSkills (bot) {
     return noDig
   }
   const reachCache = new Map() // entity id -> { t, ok }
+  // A monster within 6 blocks that can get at it (climbs stop for it: a creeper blew up next to it mid-climb).
+  // (Not one on the other side of the rock: in its own shaft it's safe from those.)
+  const dangerClose = () => { const e = !sheltered && nearestHostile(6); return !!e && (canReach(e) || canSee(e)) }
+
+  // A clear line from its eyes to the monster's (no solid block in between).
+  function canSee (e) {
+    const from = bot.entity.position.offset(0, 1.62, 0)
+    const to = e.position.offset(0, (e.height || 1.6) * 0.85, 0)
+    const dist = from.distanceTo(to)
+    const step = to.minus(from).scaled(1 / Math.max(1, Math.ceil(dist / 0.25)))
+    const n = Math.ceil(dist / 0.25)
+    let p = from.clone()
+    for (let i = 1; i < n; i++) {
+      p = p.plus(step)
+      const b = bot.blockAt(p.floored())
+      if (b && b.boundingBox === 'block' && !b.name.includes('leaves') && !b.name.includes('glass')) return false
+    }
+    return true
+  }
+
   function canReach (e, maxMs = 25) {
     const d = e.position.distanceTo(bot.entity.position)
     if (d < 2.5) return true
@@ -1512,8 +1534,14 @@ function createSkills (bot) {
       .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))
     let checked = 0
     for (const e of hostiles) {
-      // Archers, and creepers (a wall between doesn't stop the blast), count whenever they're in range.
-      if (RANGED.includes(e.name) || e.name === 'creeper' || isProvoked(e)) return e
+      const d = e.position.distanceTo(me)
+      if (isProvoked(e)) return e
+      // Creepers: the blast goes through a thin wall, so a close one always counts; one further off only if
+      // it can actually walk over (Faze: "it going to creeper that in other cave and can't attack him": it
+      // kept charging a creeper 10 blocks away in another cave and digging through the rock towards it).
+      if (e.name === 'creeper') { if (d <= 5 || canReach(e)) return e; continue }
+      // Archers: only when they can see it (or walk over); through rock they can't shoot.
+      if (RANGED.includes(e.name)) { if (canSee(e) || canReach(e)) return e; continue }
       if (checked++ >= 3) return e // don't spend too long searching paths
       if (canReach(e)) return e
     }
