@@ -49,6 +49,7 @@ function createSkills (bot) {
   let village = null
   const setVillage = (v) => { village = v }
   const VILLAGE_RADIUS = 56
+  const NATURAL_GROUND = /^(dirt|grass_block|podzol|coarse_dirt|rooted_dirt|mud|moss_block|mycelium|snow|snow_block|gravel|sand)$/
   const BUILT = /planks|cobblestone|glass|_door|_stairs|_slab|fence|_bed|bell|hay_block|composter|barrel|lectern|smoker|blast_furnace|table|grindstone|loom|stonecutter|brewing|cauldron|torch|lantern|terracotta|_wool|bookshelf|_wall|_stripped|chest|furnace|ladder|_carpet|dirt_path|farmland/
   // A block that is part of the village: anything man-made, and logs that aren't part of a tree (no leaves next to them).
   function isVillageBuilt (b) {
@@ -59,7 +60,23 @@ function createSkills (bot) {
       for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, -1], [0, 2, 0]]) {
         if ((bot.blockAt(b.position.offset(dx, dy, dz))?.name || '').includes('leaves')) return false
       }
-      return true
+      // No leaves next to it: a house corner post, or a tree trunk (Faze: "he still doesn't cut all the
+      // wood": spruce trunks have no leaves low down, and once it chopped the top the stump looked like a
+      // house post, so it left stumps all round the village). A trunk stands on dirt or grass and has no
+      // house blocks (planks, glass, doors, stairs...) beside it anywhere up the column; a post stands on
+      // the house's floor or foundation, or has its walls next to it.
+      let bottom = b.position
+      for (let i = 0; i < 30 && (bot.blockAt(bottom.offset(0, -1, 0))?.name || '') === b.name; i++) bottom = bottom.offset(0, -1, 0)
+      // (A standing trunk left hanging in the air, after the bottom was chopped, counts as a trunk too.)
+      const under = bot.blockAt(bottom.offset(0, -1, 0))
+      const hanging = under?.boundingBox === 'empty' && !(under.name || '').includes('water') && b.getProperties?.().axis === 'y'
+      if (!NATURAL_GROUND.test(under?.name || '') && !hanging) return true
+      for (let p = bottom; (bot.blockAt(p)?.name || '') === b.name && p.y - bottom.y < 30; p = p.offset(0, 1, 0)) {
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          if (BUILT.test(bot.blockAt(p.offset(dx, 0, dz))?.name || '')) return true
+        }
+      }
+      return false
     }
     return false
   }
@@ -828,11 +845,25 @@ function createSkills (bot) {
     let blocks
     let highLogs = []
     if (candidates.length > 0 && isLog(candidates[0].name)) {
-      const first = candidates.find((b) => logReachable(b.position))
+      // A trunk left hanging in the air (its bottom chopped, Faze: "he still doesn't cut all the wood"): it
+      // can't be reached from the ground, so it used to stay there for ever. Go and build up under it.
+      const hanging = candidates.find((b) => hangingTrunk(b.position))
+      const reachable = candidates.find((b) => logReachable(b.position))
+      const first = hanging && bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name)) &&
+        (!reachable || hanging.position.distanceTo(me) < reachable.position.distanceTo(me)) ? hanging : reachable
       if (!first) return 0
       const tree = treeLogs(first)
       blocks = tree.filter((b) => logReachable(b.position))
       highLogs = tree.filter((b) => !logReachable(b.position))
+      if (blocks.length === 0 && highLogs.length) {
+        console.log(`[bot] A ${first.name.replace('_log', '')} trunk is left hanging in the air (${highLogs.length} logs), building up to it`)
+        const got = await climbForLogs(highLogs.map((b) => b.position)).catch((err) => {
+          console.log(`[bot] Couldn't build up to it: ${err.message}`)
+          for (const b of highLogs) unreachable.set(key(b.position), Date.now())
+          return 0
+        })
+        return got
+      }
       if (highLogs.length) console.log(`[bot] Chopping a ${first.name.replace('_log', '')} tree: ${blocks.length} logs, ${highLogs.length} too high to reach (I'll build up to them)`)
     } else {
       const exposed = candidates.filter((b) => hasOpenSide(b.position))
@@ -900,6 +931,51 @@ function createSkills (bot) {
     let g = trunk.y
     while (g > trunk.y - 12 && (isLog(bot.blockAt(new Vec3(trunk.x, g - 1, trunk.z))?.name || '') ||
       bot.blockAt(new Vec3(trunk.x, g - 1, trunk.z))?.boundingBox !== 'block')) g--
+    {
+      const T = { x: trunk.x, z: trunk.z }
+      const at = (col, y) => new Vec3(col.x, y, col.z)
+      const solid = (p) => bot.blockAt(p)?.boundingBox === 'block'
+      const reachTop = () => bot.entity.position.y + 1.62 + 4
+      const stepOnto = async (col, feetY) => {
+        let timer
+        try {
+          await Promise.race([
+            bot.pathfinder.goto(new goals.GoalBlock(col.x, feetY, col.z)),
+            new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error("couldn't step up")), 6000) })
+          ])
+        } catch (err) { bot.pathfinder.setGoal(null) } finally { clearTimeout(timer) }
+        return Math.abs(bot.entity.position.y - feetY) < 0.6 && Math.floor(bot.entity.position.x) === col.x && Math.floor(bot.entity.position.z) === col.z
+      }
+      climbingTree = true
+      try {
+        // The trunk's lower logs are already chopped (it left the top hanging in the air: Faze "he still doesn't
+        // cut all the wood"): stand where the trunk was and build straight up under its feet (Faze's trick) until
+        // the logs are in reach, chop them, then dig back down.
+        if (process.env.BOT_DEBUG) console.log(`[debug] trunk ${trunk} ground ${g}: ${[g - 1, g, g + 1].map((y) => bot.blockAt(at(T, y))?.name).join(', ')}`)
+        if (!solid(at(T, g)) && !solid(at(T, g + 1)) && solid(at(T, g - 1)) && await stepOnto(T, g)) {
+          let rose = 0
+          while (rose < 8 && left().some((p) => p.y + 0.5 > reachTop()) && blockItem() && !solid(at(T, Math.floor(bot.entity.position.y) + 2))) {
+            try { await pillarUp(1); rose++ } catch (err) { break }
+          }
+          let chopped = 0
+          for (const p of left().sort((a, b) => a.y - b.y)) {
+            if (p.offset(0.5, 0.5, 0.5).distanceTo(bot.entity.position.offset(0, 1.62, 0)) > 4.5) continue
+            try { await bot.dig(bot.blockAt(p), true); chopped++ } catch (err) { /* leave it */ }
+          }
+          for (let i = 0; i < rose + 2 && Math.floor(bot.entity.position.y) > g; i++) {
+            const below = bot.blockAt(bot.entity.position.offset(0, -0.5, 0).floored())
+            if (!below || !SHELTER_BLOCKS.includes(below.name)) break
+            await bot.dig(below, true).catch(() => {})
+            for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(50)
+            await sleep(150)
+          }
+          console.log(`[bot] Built straight up where the trunk was and chopped ${chopped} high log${chopped === 1 ? '' : 's'}`)
+          await sleep(800) // (let them land)
+          await pickUpNearbyItems().catch(() => {}) // the logs drop round the tree, not into its bag
+          if (left().length === 0) return chopped
+        }
+      } finally { climbingTree = false }
+    }
     // A side cell to build the second column on: solid ground under it, room to stand.
     const sides = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => new Vec3(trunk.x + dx, g, trunk.z + dz))
       .filter((c) => bot.blockAt(c.offset(0, -1, 0))?.boundingBox === 'block' && passable(bot.blockAt(c)) && passable(bot.blockAt(c.offset(0, 1, 0))) && !reserved(c))
@@ -1034,6 +1110,19 @@ function createSkills (bot) {
   // 4 blocks above a spot it can stand on (next to the trunk, or in the trunk once the lower logs are gone).
   // Its reach is 4.5 blocks from its eyes, so that covers most trees.
   const passable = (b) => b && (b.boundingBox === 'empty' || isLog(b.name)) && !b.name.includes('water') && !b.name.includes('lava')
+  // The bottom log of a standing trunk with only air under it (1-6 blocks) and then solid ground.
+  function hangingTrunk (pos) {
+    const b = bot.blockAt(pos)
+    if (!b || b.getProperties?.().axis !== 'y' || isLog(bot.blockAt(pos.offset(0, -1, 0))?.name || '')) return false
+    for (let d = 1; d <= 7; d++) {
+      const c = bot.blockAt(pos.offset(0, -d, 0))
+      if (!c) return false
+      if (c.boundingBox === 'block') return d >= 2 && !c.name.includes('leaves')
+      if (c.name.includes('water') || c.name.includes('lava')) return false
+    }
+    return false
+  }
+
   function logReachable (pos) {
     for (let up = 0; up <= 4; up++) {
       for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
