@@ -457,7 +457,14 @@ function useRightTool () {
       const drop = dropUnder(block)
       if (drop > 4) throw new Error(`digging the ${block.name} under me would drop me ${drop >= 99 ? 'into danger' : drop + ' blocks'}`)
       const before = bot.heldItem ? bot.heldItem.name : 'hand'
-      try { await holdForDigging(bestToolFor(block)) } catch (err) { /* dig with what it holds */ }
+      // A block that needs a pickaxe, and the only one it has is worn (put away at 3 uses left): when the
+      // climb out took that worn pickaxe on purpose, keep it (down to 1 use left, so it never breaks) instead
+      // of swapping to a bare hand (Faze: "why it using hand???": punching stone, nothing drops).
+      const best = bestToolFor(block)
+      const held = bot.heldItem
+      const keepWorn = !best && block.harvestTools && held && block.harvestTools[held.type] &&
+        ((held.maxDurability || bot.registry.itemsByName[held.name]?.maxDurability || 0) - (held.durabilityUsed || 0)) >= 2
+      try { if (!keepWorn) await holdForDigging(best) } catch (err) { /* dig with what it holds */ }
       const now = bot.heldItem ? bot.heldItem.name : 'hand'
       if (DEBUG && now !== before) console.log(`[debug] digging ${block.name} with ${now} (was holding ${before})`)
     }

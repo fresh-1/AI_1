@@ -442,10 +442,18 @@ function createSkills (bot) {
     if (await walkUpToSky()) return true
     // Straight up first; when water or sand is in the way, a short stretch of staircase/tunnel moves it to
     // another column, then straight up again from there.
-    for (let round = 0; round < 10 && !dangerClose(); round++) {
+    noToolHit = false
+    for (let round = 0; round < 10 && !dangerClose() && !noToolHit; round++) {
       if (await digStraightUp().catch(() => false)) return true
-      if (dangerClose()) break
+      if (dangerClose() || noToolHit) break
       if (await digUpToSky(10)) return true
+    }
+    // No pickaxe it may use and no way up without digging: stuck down here for good otherwise. Dig a
+    // staircase up by hand, slowly (the only time it punches rock).
+    if (noToolHit && !openSky(bot.entity.position) && !dangerClose()) {
+      console.log("[bot] No pickaxe and no way up without digging: digging up by hand (slow)")
+      punchOk = true
+      try { await digUpToSky(64) } finally { punchOk = false }
     }
     return openSky(bot.entity.position)
   }
@@ -460,17 +468,18 @@ function createSkills (bot) {
     if (openSky(bot.entity.position)) return true
     bot.pathfinder.setGoal(null)
     const blocks = () => bot.inventory.items().filter((i) => SHELTER_BLOCKS.includes(i.name)).reduce((n, i) => n + i.count, 0)
-    const pick = bot.inventory.items().some((i) => i.name.endsWith('_pickaxe'))
+    const pick = bot.inventory.items().some((i) => i.name.endsWith('_pickaxe') && usesLeft(i) >= 2)
     // A few blocks to start with; every stone block it breaks on the way up gives it the next one.
     if (blocks() < 4) await collect((n) => (pick && (n === 'stone' || n === 'deepslate')) || n === 'dirt', 4, 6).catch(() => {})
-    if (blocks() > 0) {
+    if (blocks() > 0 && pick) {
       console.log(`[bot] Making my own shaft up (health ${Math.round(bot.health)}, ${blocks()} blocks to climb with)`)
-      for (let round = 0; round < 10 && !dangerClose(); round++) {
+      noToolHit = false
+      for (let round = 0; round < 10 && !dangerClose() && !noToolHit; round++) {
         if (await digStraightUp().catch(() => false)) return true
         if (openSky(bot.entity.position) || dangerClose()) return openSky(bot.entity.position)
         if (await digUpToSky(10).catch(() => false)) return true
       }
-    } else console.log("[bot] Nothing to build a shaft with, going back up the way I came")
+    } else console.log(`[bot] ${pick ? 'Nothing to build a shaft with' : 'No pickaxe to dig a shaft with'}, going back up the way I came`)
     return toSurface()
   }
 
@@ -527,10 +536,26 @@ function createSkills (bot) {
   // Faze: when climbing out, hold the pickaxe to break, switch to a block to put under the feet, then
   // back to the pickaxe, every step. (The bot's own dig already picks the right tool; this makes sure of
   // it here too, so it never breaks stone by hand while it has a pickaxe.)
+  let punchOk = false // (toSurface's last resort: no pickaxe at all, dig out by hand)
+  let noToolHit = false // a climb stopped because nothing it carries can break the rock
   const withLimit = (p, ms) => Promise.race([p, sleep(ms).then(() => { throw new Error('took too long') })])
+  // Faze: "why it using hand???" Its pickaxe was nearly worn out (it puts tools away at 3 uses left so they
+  // never break) and the new one it crafted never arrived (the 26.1 inventory bug), so it punched the rock
+  // with a bare hand: very slow, and stone broken by hand drops nothing. Climbing out it now uses a worn
+  // pickaxe down to its very last use rather than a bare hand. Returns false when it has nothing that can
+  // break this block (then the climb doesn't punch rock: it goes another way).
   async function holdToolFor (block) {
-    const tool = block && bot.pathfinder.bestHarvestTool ? bot.pathfinder.bestHarvestTool(block) : null
+    let tool = block && bot.pathfinder.bestHarvestTool ? bot.pathfinder.bestHarvestTool(block) : null
+    if (!tool && block?.harvestTools) {
+      tool = bot.inventory.items().filter((i) => block.harvestTools[i.type] && usesLeft(i) >= 2)
+        .sort((a, b) => usesLeft(b) - usesLeft(a))[0] || null
+      if (!tool && punchOk) return true // last resort, see toSurface
+      if (!tool) noToolHit = true
+      if (process.env.BOT_DEBUG && !tool) console.log(`[debug] no tool for ${block.name}: ${bot.inventory.items().map((i) => `${i.name}#${i.type} used ${i.durabilityUsed} max ${i.maxDurability} harvests ${!!block.harvestTools[i.type]}`).join('; ')} | tools ${JSON.stringify(block.harvestTools)}`)
+      if (!tool) return false
+    }
     if (tool && bot.heldItem?.type !== tool.type) await withLimit(bot.equip(tool, 'hand'), 3000).catch(() => {})
+    return true
   }
 
   const climbBlocks = () => bot.inventory.items().filter((i) => SHELTER_BLOCKS.includes(i.name)).reduce((n, i) => n + i.count, 0)
@@ -554,7 +579,7 @@ function createSkills (bot) {
       if (roof.boundingBox === 'block') {
         if (!roof.diggable) return false
         const had = climbBlocks()
-        await holdToolFor(roof)
+        if (!await holdToolFor(roof)) { console.log(`[bot] Nothing that can break ${roof.name} (no pickaxe left), not punching it`); return false }
         await withLimit(bot.dig(roof, true), 10000).catch(() => { bot.stopDigging() })
         if (bot.blockAt(top)?.boundingBox === 'block') return false
         // Let the broken block fall into its bag before jumping (it ran out of blocks after 10 levels: the
@@ -657,7 +682,10 @@ function createSkills (bot) {
       }
       for (const p of cells) {
         const b = bot.blockAt(p)
-        if (b && b.boundingBox === 'block') { await holdToolFor(b); await timed(bot.dig(b, true), 10000).catch(() => { bot.stopDigging() }) }
+        if (b && b.boundingBox === 'block') {
+          if (!await holdToolFor(b)) { console.log(`[bot] Nothing that can break ${b.name} (no pickaxe left), not punching it`); return false }
+          await timed(bot.dig(b, true), 10000).catch(() => { bot.stopDigging() })
+        }
       }
       // In the middle of the step, not just over its edge: at the edge its head is still under the old,
       // undug ceiling and the next jump up hits it (it got stuck that way in the test).
