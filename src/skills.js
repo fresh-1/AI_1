@@ -117,6 +117,7 @@ function createSkills (bot) {
     bot.travelling = true
     try { return await exploreInner(far) } finally { bot.travelling = false }
   }
+  let noPathHere = 0 // explore trips in a row that went nowhere with "No path"
   async function exploreInner (far) {
     // In the water, walking legs go nowhere ("Only got 0.0 blocks that way"): swim to land instead.
     if (inWater()) { await swimToLand(); return }
@@ -162,17 +163,22 @@ function createSkills (bot) {
     console.log(`[bot] Exploring to find resources${careful ? " (carefully, I'm hurt)" : ''}... (at ${p.floored()}, heading for ${target.floored()})`)
     const moves = bot.pathfinder.movements
     const oldDrop = moves.maxDropDown
+    let whyNot = null
     if (careful) moves.maxDropDown = 2
     try {
       await bot.pathfinder.goto(new goals.GoalNearXZ(target.x, target.z, 3))
     } catch (err) {
-      // Couldn't reach that spot (checked below).
+      whyNot = err.message // couldn't reach that spot (checked below)
     } finally {
       moves.maxDropDown = oldDrop
     }
     const moved = bot.entity.position.distanceTo(p)
+    if (moved < 1 && /No path/.test(whyNot || '') && ++noPathHere >= 2) {
+      noPathHere = 0
+      if (await leaveBuilding().catch(() => false)) return
+    } else if (moved >= 4) noPathHere = 0
     if (moved < 4) {
-      console.log(`[bot] Only got ${moved.toFixed(1)} blocks that way, turning around`)
+      console.log(`[bot] Only got ${moved.toFixed(1)} blocks that way, turning around${whyNot ? ` (${whyNot})` : ''}`)
       turnAround()
     }
   }
@@ -466,15 +472,39 @@ function createSkills (bot) {
     const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]]
     let d = Math.floor(Math.random() * 4)
     let blocked = 0
+    let flat = 0 // steps left to tunnel sideways (water above everywhere: go along under it a bit first)
+    let sideways = 3
     const bad = (b) => b && /water|lava|sand|gravel/.test(b.name)
-    for (let n = 0; n < maxSteps && blocked < 4; n++) {
+    const until = Date.now() + 300000 // never more than 5 minutes
+    const timed = (p, ms) => Promise.race([p, sleep(ms).then(() => { throw new Error('took too long') })])
+    for (let n = 0; n < maxSteps && Date.now() < until; n++) {
       if (openSky(bot.entity.position)) return true
+      if (blocked >= 4) {
+        if (sideways-- <= 0) break
+        console.log('[bot] Water or loose blocks above me on every side, tunnelling sideways first')
+        flat = 4
+        blocked = 0
+        d = Math.floor(Math.random() * 4)
+      }
       const f = bot.entity.position.floored()
       const [dx, dz] = dirs[d]
-      const step = f.offset(dx, 0, dz)
-      const cells = [f.offset(0, 2, 0), step.offset(0, 1, 0), step.offset(0, 2, 0)]
-      const look = cells.concat([step.offset(0, 3, 0), step.offset(dx, 1, dz), step.offset(dx, 2, dz)])
-      if (look.some((p) => bad(bot.blockAt(p))) || cells.some((p) => { const b = bot.blockAt(p); return !b || (b.boundingBox === 'block' && !b.diggable) })) {
+      const up = flat === 0
+      const step = up ? f.offset(dx, 0, dz) : f.offset(dx, -1, dz) // (the block it will stand on)
+      const cells = up ? [f.offset(0, 2, 0), step.offset(0, 1, 0), step.offset(0, 2, 0)] : [step.offset(0, 1, 0), step.offset(0, 2, 0)]
+      // Every block next to the ones it digs (sides and above, not just straight ahead): water there would
+      // pour into the staircase (it dug into an underground lake twice and drowned). Sand/gravel only above.
+      const mine = new Set(cells.concat([f, f.offset(0, 1, 0)]).map((p) => `${p.x},${p.y},${p.z}`))
+      const look = []
+      for (const c of cells) {
+        for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
+          const np = c.offset(x, y, z)
+          if (!mine.has(`${np.x},${np.y},${np.z}`)) look.push([np, y === 1])
+        }
+      }
+      const wet = (b) => b && /water|lava/.test(b.name)
+      const falls = (b) => b && /sand|gravel|powder/.test(b.name) && !b.name.includes('stone')
+      if (look.some(([p, above]) => { const b = bot.blockAt(p); return wet(b) || (above && falls(b)) }) || cells.some((p) => bad(bot.blockAt(p))) ||
+        cells.some((p) => { const b = bot.blockAt(p); return !b || (b.boundingBox === 'block' && !b.diggable) })) {
         d = (d + 1) % 4 // water, lava, sand or bedrock that way: try another side
         blocked++
         continue
@@ -487,27 +517,52 @@ function createSkills (bot) {
         if (!item || !under || under.boundingBox !== 'block') { d = (d + 1) % 4; blocked++; continue }
         try {
           await bot.equip(item, 'hand')
-          await bot.placeBlock(under, new Vec3(0, 1, 0))
+          await timed(bot.placeBlock(under, new Vec3(0, 1, 0)), 5000)
         } catch (err) { d = (d + 1) % 4; blocked++; continue }
         floor = bot.blockAt(step)
       }
       for (const p of cells) {
         const b = bot.blockAt(p)
-        if (b && b.boundingBox === 'block') await bot.dig(b, true)
+        if (b && b.boundingBox === 'block') await timed(bot.dig(b, true), 10000).catch(() => { bot.stopDigging() })
       }
+      // In the middle of the step, not just over its edge: at the edge its head is still under the old,
+      // undug ceiling and the next jump up hits it (it got stuck that way in the test).
+      // Going up: on the step. Going sideways: in the middle of the new block, not just over its edge (at the
+      // edge its head was still under the old ceiling and the next climb kept hitting it).
+      const there = () => up
+        ? bot.entity.position.floored().x === step.x && bot.entity.position.floored().z === step.z && bot.entity.position.y >= f.y + 0.9
+        : Math.hypot(bot.entity.position.x - step.x - 0.5, bot.entity.position.z - step.z - 0.5) < 0.3
       const t0 = Date.now()
       try {
-        while (Date.now() - t0 < 3000 && !(bot.entity.position.y >= f.y + 0.9 && bot.entity.position.floored().x === step.x && bot.entity.position.floored().z === step.z)) {
-          await bot.lookAt(step.offset(0.5, 1.6, 0.5), true)
-          bot.setControlState('forward', true)
-          bot.setControlState('jump', true)
+        while (Date.now() - t0 < 3000 && !there()) {
+          await timed(bot.lookAt(step.offset(0.5, 1.6, 0.5), true), 500).catch(() => {})
+          // Climbing: jump straight up first and only move on once its feet are above the step (moving while
+          // still rising, its head caught the block over the step and it hung there mid-jump).
+          const high = bot.entity.position.y >= f.y + 1.0
+          bot.setControlState('jump', up && !high)
+          bot.setControlState('forward', !up || high)
           await sleep(50)
+          if (!up) { bot.setControlState('forward', false); await sleep(10) } // short steps: stop in the middle
         }
       } finally {
         bot.clearControlStates()
       }
-      blocked = bot.entity.position.y >= f.y + 0.9 ? 0 : blocked + 1
+      // Then into the middle of the block (from the edge its head would still be under the last ceiling).
+      if (there()) {
+        const mid = step.offset(0.5, 0, 0.5)
+        for (let t = 0; t < 30 && Math.hypot(bot.entity.position.x - mid.x, bot.entity.position.z - mid.z) > 0.25; t++) {
+          await timed(bot.lookAt(new Vec3(mid.x, bot.entity.position.y + 1.6, mid.z), true), 500).catch(() => {})
+          bot.setControlState('forward', true)
+          await sleep(40)
+          bot.clearControlStates()
+          await sleep(20)
+        }
+      }
+      if (process.env.BOT_DEBUG) console.log(`[debug] staircase ${up ? 'up' : 'sideways'} to ${step}: ${there() ? 'ok' : 'did not get there'} (at ${bot.entity.position}, ground ${bot.entity.onGround}) ` +
+        [f.offset(0, 2, 0), step, step.offset(0, 1, 0), step.offset(0, 2, 0), step.offset(0, 3, 0)].map((p) => bot.blockAt(p)?.name).join(' '))
+      if (there()) { blocked = 0; if (!up) flat-- } else blocked++
     }
+    if (process.env.BOT_DEBUG) console.log(`[debug] staircase stopped: sky ${openSky(bot.entity.position)}, time left ${Math.round((until - Date.now()) / 1000)} s, blocked ${blocked}, sideways left ${sideways}`)
     return openSky(bot.entity.position)
   }
 
@@ -2015,6 +2070,40 @@ function createSkills (bot) {
 
   // ---------- getting unstuck ----------
   // Walk to any spot at least `distance` blocks away (Mindcraft's moveAway, MIT licence).
+  // Shut in a building it may not break (a village house: it respawns in its village bed there). The
+  // path-finder found no way out ("No path to the goal" for minutes: the village blocks round it can't be
+  // broken and the drop outside the door threw it). So: walk to the nearest wooden door, open it and walk
+  // straight on through it by itself, 3 blocks out the other side.
+  async function leaveBuilding () {
+    const me = bot.entity.position
+    const door = bot.findBlock({ matching: (b) => /_door$/.test(b.name) && !b.name.startsWith('iron'), maxDistance: 8 })
+    if (!door) return false
+    const bottom = door.getProperties().half === 'upper' ? door.position.offset(0, -1, 0) : door.position
+    // Which way is out: from the bot through the door, along the door's axis (doors face along x or z).
+    const dx = bottom.x + 0.5 - me.x
+    const dz = bottom.z + 0.5 - me.z
+    const axis = ['north', 'south'].includes(bot.blockAt(bottom).getProperties().facing) ? 'z' : 'x'
+    const dir = axis === 'z' ? new Vec3(0, 0, Math.sign(dz) || 1) : new Vec3(Math.sign(dx) || 1, 0, 0)
+    const inside = bottom.minus(dir)
+    const out = bottom.plus(dir.scaled(3))
+    console.log(`[bot] Shut in a building, going out through the door at ${bottom}`)
+    try { await bot.pathfinder.goto(new goals.GoalBlock(inside.x, inside.y, inside.z), 8000) } catch (err) { /* close enough, try anyway */ }
+    const d = bot.blockAt(bottom)
+    if (d && d.getProperties().open !== true) { await bot.activateBlock(d).catch(() => {}); await sleep(300) }
+    const start = bot.entity.position.clone()
+    await bot.lookAt(out.offset(0.5, 1.6, 0.5), true)
+    bot.setControlState('forward', true)
+    for (let t = 0; t < 40 && bot.entity.position.distanceTo(start) < 3.5; t++) {
+      await bot.lookAt(out.offset(0.5, 1.6, 0.5), true)
+      bot.setControlState('jump', bot.entity.isCollidedHorizontally)
+      await sleep(100)
+    }
+    bot.clearControlStates()
+    const ok = bot.entity.position.distanceTo(start) >= 2.5
+    console.log(ok ? "[bot] I'm out of the building" : "[bot] Couldn't get out through the door")
+    return ok
+  }
+
   async function moveAway (distance = 5) {
     const p = bot.entity.position.clone()
     try {
@@ -2810,6 +2899,7 @@ function createSkills (bot) {
     isSheltered: () => sheltered,
     restUnderground,
     monsterWithin,
+    leaveBuilding,
     needsAir,
     airLevel,
     getAir,
@@ -2834,6 +2924,7 @@ function createSkills (bot) {
     followTrail,
     openSky,
     toSurface,
+    digUpToSky,
     pickaxeUsesLeft,
     toolUsesLeft,
     mineIron,

@@ -233,7 +233,7 @@ function createBrain (bot, s, house, village = null, base = null) {
       run: async () => {
         stuck = false
         if (!s.inWater()) await s.clearAboveHead().catch(() => {})
-        const ok = s.inWater() ? await s.swimToLand() : await s.moveAway(5)
+        const ok = s.inWater() ? await s.swimToLand() : (await s.moveAway(5) || await s.leaveBuilding().catch(() => false))
         console.log(ok ? "[bot] I'm free." : '[bot] Still stuck, trying something else')
         // Not moved at all after 3 tries, to the hundredth of a block: the server most likely has it somewhere
         // else than it thinks (it stood "on" its roof for 10 minutes while the server had it in a hole: every
