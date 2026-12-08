@@ -953,9 +953,16 @@ function createSkills (bot) {
         bot.stopDigging()
       }
     }, 250)
+    // Wood: no "plan again, placing blocks" retry on the way to a tree (Faze: "it tries to place a block up
+    // but it can't because it didn't jump": the path-finder's block placing doesn't jump first, so it got
+    // stuck at the same tree over and over). A tree it can't walk to is left for 5 minutes and it takes
+    // another one; logs too high are reached with its own jump-and-place climb (climbForLogs).
+    const wood = isLog(blocks[0].name)
+    if (wood) bot.noBuilderRetry = true
     try {
       await bot.collectBlock.collect(blocks, { ignoreNoPath: true })
     } catch (err) {
+      if (wood) { for (const b of blocks) unreachable.set(key(b.position), Date.now()); console.log(`[bot] Can't get to that tree (${err.message}), I'll try another one`) }
       if (wet) {
         for (const b of blocks) unreachable.set(key(b.position), Date.now())
         throw new Error(`I ended up in the water going for ${blocks[0].name}, leaving it for now`)
@@ -965,6 +972,7 @@ function createSkills (bot) {
       throw err
     } finally {
       clearInterval(wetWatch)
+      bot.noBuilderRetry = false
     }
     if (wet) {
       for (const b of blocks) unreachable.set(key(b.position), Date.now())

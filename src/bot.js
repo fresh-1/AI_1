@@ -492,7 +492,7 @@ function addTimeouts () {
       // travelling or exploring, where it can simply go another way.
       const left = ms - (Date.now() - started)
       if (!/no ?path|decide path|path was stopped/i.test(err.message) || left < 5000 || !builderMoves() ||
-        bot.pathfinder.movements !== mainMoves || bot.travelling || TRAVEL_GOALS.includes(bot.currentGoal)) throw err
+        bot.pathfinder.movements !== mainMoves || bot.travelling || bot.noBuilderRetry || TRAVEL_GOALS.includes(bot.currentGoal)) throw err
       console.log(`[bot] No path that way: planning again for "${bot.currentGoal}", placing and breaking blocks where needed`)
       const think = bot.pathfinder.thinkTimeout
       bot.pathfinder.thinkTimeout = 10000
