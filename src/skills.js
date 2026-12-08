@@ -448,7 +448,17 @@ function createSkills (bot) {
       if (dangerClose() || noToolHit) break
       if (await digUpToSky(10)) return true
     }
-    // No pickaxe it may use and no way up without digging: stuck down here for good otherwise. Dig a
+    // No pickaxe it may use: make one first if it has the things for it (Faze: "make a new pickaxe instead
+    // of mining stone by hand"), then try again.
+    if (noToolHit && !openSky(bot.entity.position) && await makePickaxeNow()) {
+      noToolHit = false
+      for (let round = 0; round < 10 && !dangerClose() && !noToolHit; round++) {
+        if (await digStraightUp().catch(() => false)) return true
+        if (dangerClose() || noToolHit) break
+        if (await digUpToSky(10)) return true
+      }
+    }
+    // Still no pickaxe and no way up without digging: stuck down here for good otherwise. Dig a
     // staircase up by hand, slowly (the only time it punches rock).
     if (noToolHit && !openSky(bot.entity.position) && !dangerClose()) {
       console.log("[bot] No pickaxe and no way up without digging: digging up by hand (slow)")
@@ -468,6 +478,7 @@ function createSkills (bot) {
     if (openSky(bot.entity.position)) return true
     bot.pathfinder.setGoal(null)
     const blocks = () => bot.inventory.items().filter((i) => SHELTER_BLOCKS.includes(i.name)).reduce((n, i) => n + i.count, 0)
+    if (pickaxeUsesLeft() <= 3) await makePickaxeNow()
     const pick = bot.inventory.items().some((i) => i.name.endsWith('_pickaxe') && usesLeft(i) >= 2)
     // A few blocks to start with; every stone block it breaks on the way up gives it the next one.
     if (blocks() < 4) await collect((n) => (pick && (n === 'stone' || n === 'deepslate')) || n === 'dirt', 4, 6).catch(() => {})
@@ -536,6 +547,20 @@ function createSkills (bot) {
   // Faze: when climbing out, hold the pickaxe to break, switch to a block to put under the feet, then
   // back to the pickaxe, every step. (The bot's own dig already picks the right tool; this makes sure of
   // it here too, so it never breaks stone by hand while it has a pickaxe.)
+  // A new pickaxe from what it carries: stone with 3 cobblestone, else wooden with planks (sticks and a
+  // crafting table are made from its wood as needed). False when it hasn't got the things for one.
+  async function makePickaxeNow () {
+    const wood = count(isLog) * 4 + count(isPlanks)
+    const kind = count('cobblestone') >= 3 && (wood >= 2 || count('stick') >= 2) ? 'stone_pickaxe' : wood >= 5 ? 'wooden_pickaxe' : null
+    if (!kind) return false
+    console.log(`[bot] My pickaxe is worn out, making a new ${kind.replace('_', ' ')} first`)
+    try {
+      await ensureSticks(2)
+      if (kind === 'wooden_pickaxe') await ensurePlanks(3)
+      await craft(kind)
+    } catch (err) { console.log(`[bot] Couldn't make one: ${err.message}`); return false }
+    return pickaxeUsesLeft() > 3
+  }
   let punchOk = false // (toSurface's last resort: no pickaxe at all, dig out by hand)
   let noToolHit = false // a climb stopped because nothing it carries can break the rock
   const withLimit = (p, ms) => Promise.race([p, sleep(ms).then(() => { throw new Error('took too long') })])

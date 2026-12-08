@@ -24,7 +24,7 @@ const WANT_DIAMONDS = false // Faze doesn't want it going after diamonds
 // Goals that may cut in on the job it's doing; anything else waits until that job is done (Faze: "it doesn't
 // finish a goal, then just does another one for no reason").
 const URGENT = ['get air', 'get unstuck', 'stay safe', 'eat', 'rest underground', 'go up to heal', 'get my things back', 'wear armour', 'sleep in my bed',
-  'sleep in the village', 'go up before dark', 'shelter for the night', 'go home for the night', 'go to my base for the night', 'find food']
+  'sleep in the village', 'go up before dark', 'head home before dark', 'shelter for the night', 'go home for the night', 'go to my base for the night', 'find food']
 const NEVER_PAUSE = ['get air', 'get unstuck', 'stay safe', 'eat', 'rest underground', 'go up to heal', 'shelter for the night', 'go home for the night',
   'go to my base for the night', 'find food']
 
@@ -172,6 +172,18 @@ function createBrain (bot, s, house, village = null, base = null) {
   const baseForTonight = () => {
     const home = base && base.home()
     return !!home && !houseForTonight() && bot.entity.position.distanceTo(home) <= 64
+  }
+  // The nearer of its house and its underground base (where it would like to spend the night), or null.
+  const homeTries = { fails: 0 }
+  setInterval(() => { if (bot.time && bot.time.timeOfDay < 10000) homeTries.fails = 0 }, 10000)
+  function homeForTonight () {
+    const me = bot.entity.position
+    const options = []
+    const h = house.home()
+    if (h) options.push({ what: 'house', pos: h, dist: me.distanceTo(h) })
+    const b = base && base.home()
+    if (b) options.push({ what: 'base', pos: b, dist: me.distanceTo(b) })
+    return options.sort((a, b) => a.dist - b.dist)[0] || null
   }
   let bedTries = 0
   let bedNight = -1
@@ -461,6 +473,28 @@ function createBrain (bot, s, house, village = null, base = null) {
       }
     },
     {
+      // Faze: "at night go to the base or house, no cave shelter". Before dark (from time 10000) it walks back
+      // to its house (or its underground base, whichever is nearer, up to 400 blocks), so the night is spent
+      // there instead of in a hole dug wherever it happened to be. 2 failed walks: not again until tomorrow.
+      name: 'head home before dark',
+      needed: () => {
+        if (bot.time.timeOfDay < 10000 || bot.time.timeOfDay >= 12600 || s.isSheltered() || homeTries.fails >= 2) return false
+        const h = homeForTonight()
+        return !!h && h.dist > 24 && h.dist <= 400
+      },
+      run: async () => {
+        const h = homeForTonight()
+        console.log(`[bot] Evening: heading back to my ${h.what} for the night (${Math.round(h.dist)} blocks)`)
+        try {
+          await bot.pathfinder.goto(new GoalNear(h.pos.x, h.pos.y, h.pos.z, 2), 150000)
+          homeTries.fails = 0
+        } catch (err) {
+          homeTries.fails++
+          console.log(`[bot] Couldn't get back to my ${h.what} (${err.message})${homeTries.fails >= 2 ? ', sheltering where I am tonight' : ''}`)
+        }
+      }
+    },
+    {
       // Morning (or any time of day) underground with nothing to do down there (no iron needed): go up first,
       // instead of spending the day walking and digging through the caves (Faze: "it always goes in the cave").
       name: 'come up from the caves',
@@ -608,7 +642,9 @@ function createBrain (bot, s, house, village = null, base = null) {
     },
     {
       name: 'make a wooden pickaxe',
-      needed: () => !s.hasAny(PICKAXES),
+      // Faze: "make a new pickaxe instead of mining stone by hand". A worn-out pickaxe (3 uses or fewer: it's
+      // put away so it never breaks) counted as having one, so it never made a new one and dug by hand.
+      needed: () => !s.hasAny(PICKAXES) || (s.pickaxeUsesLeft() <= 3 && s.count('cobblestone') < 3),
       run: async () => {
         await s.ensureSticks(2) // sticks first: they use up planks too
         await s.ensurePlanks(3)
@@ -618,12 +654,12 @@ function createBrain (bot, s, house, village = null, base = null) {
     },
     {
       name: 'mine stone',
-      needed: () => s.hasAny(PICKAXES) && !s.hasAny(BETTER_THAN_WOOD) && s.count('cobblestone') < 3,
+      needed: () => s.pickaxeUsesLeft() > 3 && !s.hasAny(BETTER_THAN_WOOD) && s.count('cobblestone') < 3,
       run: () => gather(isStone, 'stone')
     },
     {
       name: 'make a stone pickaxe',
-      needed: () => !s.hasAny(BETTER_THAN_WOOD),
+      needed: () => !s.hasAny(BETTER_THAN_WOOD) || (s.pickaxeUsesLeft() <= 3 && s.count('cobblestone') >= 3),
       run: async () => {
         await s.ensureSticks(2)
         await s.craft('stone_pickaxe')
