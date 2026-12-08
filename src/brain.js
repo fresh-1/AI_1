@@ -220,6 +220,14 @@ function createBrain (bot, s, house, village = null, base = null) {
     lastDeath = null
   }
 
+  // Deep underground (rock overhead, below y 50) with a long walk to make: climb to the surface first.
+  async function upFirst () {
+    if (!s.isDark() || bot.entity.position.y >= 50 || darkHours()) return false
+    console.log(`[bot] I'm deep underground (y ${Math.floor(bot.entity.position.y)}), going up before the long walk`)
+    await s.toSurface()
+    return true
+  }
+
   const goalsList = [
     {
       name: 'get air', // drowning beats everything else
@@ -679,6 +687,8 @@ function createBrain (bot, s, house, village = null, base = null) {
       name: 'go to the village',
       needed: () => !!village && !!village.center() && village.distance() > 80,
       run: async () => {
+        // Deep underground, the walk fails at once and it said this line 619 times in 3 minutes: go up first.
+        if (await upFirst()) return
         console.log(`[bot] Heading back to the village (${Math.round(village.distance())} blocks away)`)
         await s.walkToward(village.center(), 32)
       }
@@ -688,6 +698,8 @@ function createBrain (bot, s, house, village = null, base = null) {
       name: 'go back to the house',
       needed: () => houseAtVillage() && !house.isFurnished() && bot.entity.position.distanceTo(house.home()) > 64,
       run: async () => {
+        // Deep underground, the walk fails at once and it said this line 619 times in 3 minutes: go up first.
+        if (await upFirst()) return
         const home = house.home()
         console.log(`[bot] Heading back to my house (${Math.round(bot.entity.position.distanceTo(home))} blocks away)`)
         await s.walkToward(home, 32)

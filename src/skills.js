@@ -418,7 +418,13 @@ function createSkills (bot) {
     // A way up that's already there (a cave opening, a ravine side, steps of rock): walk it, without
     // digging. (Faze: "there's a way to get up but it chose to mine the block to get up".)
     if (await walkUpToSky()) return true
-    return digUpToSky()
+    // Straight up first; when water or sand is in the way, a short stretch of staircase/tunnel moves it to
+    // another column, then straight up again from there.
+    for (let round = 0; round < 10; round++) {
+      if (await digStraightUp().catch(() => false)) return true
+      if (await digUpToSky(10)) return true
+    }
+    return openSky(bot.entity.position)
   }
 
   // Open-sky spots to stand on within 32 blocks, nearest first.
@@ -466,6 +472,64 @@ function createSkills (bot) {
 
   // Dig a staircase up (one forward, one up, each step) until it sees the sky. (Putting blocks under itself
   // and jumping didn't work: the server refused the block every time, as the bot was still in the way.)
+  // Faze's trick: break the block over its head, jump and put a block under its feet, again and again
+  // until it's out. Quicker than a staircase and only one column to keep dry. Each block it breaks is
+  // checked first: no water or lava in it, next to it or on top of it, and no sand or gravel above (it
+  // would fall on its head). Stops (returns false) when that way is unsafe or a block won't go down;
+  // the staircase (which can go round water) takes over from there.
+  async function digStraightUp (maxLevels = 120) {
+    if (!bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name))) return false
+    console.log('[bot] Digging straight up and putting blocks under me to get to the surface')
+    bot.pathfinder.setGoal(null)
+    const until = Date.now() + 300000
+    const wet = (b) => b && /water|lava/.test(b.name)
+    const falls = (b) => b && /sand|gravel|powder/.test(b.name) && !b.name.includes('stone')
+    for (let n = 0; n < maxLevels && Date.now() < until; n++) {
+      if (openSky(bot.entity.position)) return true
+      for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(50)
+      const feet = bot.entity.position.floored()
+      const top = feet.offset(0, 2, 0)
+      const roof = bot.blockAt(top)
+      const around = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]].map(([x, y, z]) => bot.blockAt(top.offset(x, y, z)))
+      if (!roof || wet(roof) || around.some(wet)) { console.log(`[bot] Water or lava above me at y ${top.y}, going round it instead`); return false }
+      if (falls(bot.blockAt(top.offset(0, 1, 0))) || falls(roof)) { console.log(`[bot] Sand or gravel above me at y ${top.y}, going round it instead`); return false }
+      if (roof.boundingBox === 'block') {
+        if (!roof.diggable) return false
+        await bot.dig(roof, true).catch(() => {})
+        if (bot.blockAt(top)?.boundingBox === 'block') return false
+      }
+      if (!bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name))) { console.log('[bot] Out of blocks to climb with'); return false }
+      try {
+        await pillarUp(1)
+      } catch (err) {
+        console.log(`[bot] Couldn't put a block under me (${err.message}), trying stairs instead`)
+        return false
+      }
+    }
+    return openSky(bot.entity.position)
+  }
+
+  // Which way (and how far) to the nearest column with dry rock for 6 blocks above head height.
+  function dryDirection (dirs) {
+    const f = bot.entity.position.floored()
+    const wetOrLoose = (b) => !b || /water|lava/.test(b.name) || (/sand|gravel/.test(b.name) && !b.name.includes('stone'))
+    let best = null
+    dirs.forEach(([dx, dz], d) => {
+      for (let k = 1; k <= 16 && (!best || k < best.k); k++) {
+        const c = f.offset(dx * k, 0, dz * k)
+        if (wetOrLoose(bot.blockAt(c)) || wetOrLoose(bot.blockAt(c.offset(0, 1, 0)))) return // can't tunnel through that
+        let ok = true
+        for (let y = 2; y <= 7 && ok; y++) {
+          for (const [x, z] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            if (wetOrLoose(bot.blockAt(c.offset(x, y, z)))) { ok = false; break }
+          }
+        }
+        if (ok) { best = { d, k }; return }
+      }
+    })
+    return best
+  }
+
   async function digUpToSky (maxSteps = 64) {
     console.log('[bot] Digging a staircase up to the surface')
     bot.pathfinder.setGoal(null)
@@ -481,10 +545,12 @@ function createSkills (bot) {
       if (openSky(bot.entity.position)) return true
       if (blocked >= 4) {
         if (sideways-- <= 0) break
-        console.log('[bot] Water or loose blocks above me on every side, tunnelling sideways first')
-        flat = 4
+        // Head for the nearest spot (up to 16 blocks along) with no water over it, not a random way.
+        const dry = dryDirection(dirs)
+        flat = dry ? dry.k + 1 : 4
+        d = dry ? dry.d : Math.floor(Math.random() * 4)
+        console.log(`[bot] Water or loose blocks above me on every side, tunnelling ${flat} blocks sideways first`)
         blocked = 0
-        d = Math.floor(Math.random() * 4)
       }
       const f = bot.entity.position.floored()
       const [dx, dz] = dirs[d]
@@ -514,10 +580,15 @@ function createSkills (bot) {
       if (!floor || floor.boundingBox !== 'block') {
         const item = bot.inventory.items().find((it) => SHELTER_BLOCKS.includes(it.name))
         const under = bot.blockAt(step.offset(0, -1, 0))
-        if (!item || !under || under.boundingBox !== 'block') { d = (d + 1) % 4; blocked++; continue }
+        // Something to put the floor block against: the block below the gap, or (going sideways off a pillar
+        // of its own blocks) the side of the block it stands on.
+        const beside = bot.blockAt(f.offset(0, -1, 0))
+        const ref = under && under.boundingBox === 'block' ? [under, new Vec3(0, 1, 0)]
+          : !up && beside && beside.boundingBox === 'block' ? [beside, new Vec3(dx, 0, dz)] : null
+        if (!item || !ref) { d = (d + 1) % 4; blocked++; continue }
         try {
           await bot.equip(item, 'hand')
-          await timed(bot.placeBlock(under, new Vec3(0, 1, 0)), 5000)
+          await timed(bot.placeBlock(ref[0], ref[1]), 5000)
         } catch (err) { d = (d + 1) % 4; blocked++; continue }
         floor = bot.blockAt(step)
       }
@@ -2925,6 +2996,7 @@ function createSkills (bot) {
     openSky,
     toSurface,
     digUpToSky,
+    digStraightUp,
     pickaxeUsesLeft,
     toolUsesLeft,
     mineIron,
