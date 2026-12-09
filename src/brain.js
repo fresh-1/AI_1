@@ -25,6 +25,8 @@ const WANT_DIAMONDS = false // Faze doesn't want it going after diamonds
 // finish a goal, then just does another one for no reason").
 const URGENT = ['get air', 'get unstuck', 'stay safe', 'eat', 'rest underground', 'go up to heal', 'get my things back', 'wear armour', 'sleep in my bed',
   'sleep in the village', 'go up before dark', 'head home before dark', 'shelter for the night', 'go home for the night', 'go to my base for the night', 'find food']
+const LONG_JOBS = ['shelter for the night', 'sleep in the village', 'sleep in my bed', 'rest underground', 'go to my base for the night',
+  'go home for the night', 'relaxing at home', 'idle']
 const NEVER_PAUSE = ['get air', 'get unstuck', 'stay safe', 'eat', 'rest underground', 'go up to heal', 'shelter for the night', 'go home for the night',
   'go to my base for the night', 'find food']
 
@@ -262,6 +264,17 @@ function createBrain (bot, s, house, village = null, base = null) {
       run: async () => {
         stuck = false
         if (!s.inWater()) await s.clearAboveHead().catch(() => {})
+        // In a pit 2 or more blocks deep (seen: a gap in its own house floor; digging out isn't allowed there,
+        // the house is protected): put blocks under itself until it can step out.
+        const inPit = () => {
+          const f = bot.entity.position.floored()
+          return [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dz]) =>
+            bot.blockAt(f.offset(dx, 0, dz))?.boundingBox === 'block' && bot.blockAt(f.offset(dx, 1, dz))?.boundingBox === 'block')
+        }
+        if (!s.inWater() && inPit()) {
+          console.log("[bot] I'm in a pit, building up out of it")
+          for (let i = 0; i < 4 && inPit(); i++) await s.pillarUp(1).catch(() => {})
+        }
         const ok = s.inWater() ? await s.swimToLand() : (await s.moveAway(5) || await s.leaveBuilding().catch(() => false))
         console.log(ok ? "[bot] I'm free." : '[bot] Still stuck, trying something else')
         // Not moved at all after 3 tries, to the hundredth of a block: the server most likely has it somewhere
@@ -533,9 +546,12 @@ function createBrain (bot, s, house, village = null, base = null) {
       },
       run: async () => {
         const home = house.home()
-        if (home && bot.entity.position.distanceTo(home) < 10) {
+        // Across the ground (12 blocks from the middle is outside the house area): measured in 3D it stood
+        // below the house, "10 blocks away", still in the house area, and failed all night.
+        const across = () => Math.hypot(bot.entity.position.x - home.x, bot.entity.position.z - home.z)
+        if (home && across() < 12) {
           console.log('[bot] Night: stepping away from the unfinished house to dig a shelter')
-          await bot.pathfinder.goto(new GoalInvert(new GoalNear(home.x, home.y, home.z, 10)), 30000).catch(() => {})
+          await bot.pathfinder.goto(new GoalInvert(new GoalNearXZ(home.x, home.z, 13)), 30000).catch(() => {})
         }
         // Not in water or by a river: walk to dry ground first.
         if (bot.entity.isInWater) await s.goToDryGround()
@@ -790,7 +806,8 @@ function createBrain (bot, s, house, village = null, base = null) {
     {
       // Living in a village: stay around it (it walks back in short legs when it's far away).
       name: 'go to the village',
-      needed: () => !!village && !!village.center() && village.distance() > 80,
+      // (Further while it is out searching for the house's wood: the trees by the village can run out.)
+      needed: () => !!village && !!village.center() && village.distance() > ((gatherMisses.logs || 0) >= 3 ? 200 : 80),
       run: async () => {
         // Deep underground, the walk fails at once and it said this line 619 times in 3 minutes: go up first.
         if (await upFirst()) return
@@ -801,7 +818,7 @@ function createBrain (bot, s, house, village = null, base = null) {
     {
       // After dying it respawns at world spawn, maybe hundreds of blocks away: walk back in legs.
       name: 'go back to the house',
-      needed: () => houseAtVillage() && !house.isFurnished() && bot.entity.position.distanceTo(house.home()) > 64,
+      needed: () => houseAtVillage() && !house.isFurnished() && bot.entity.position.distanceTo(house.home()) > ((gatherMisses.logs || 0) >= 3 ? 200 : 64),
       run: async () => {
         // Deep underground, the walk fails at once and it said this line 619 times in 3 minutes: go up first.
         if (await upFirst()) return
@@ -812,7 +829,9 @@ function createBrain (bot, s, house, village = null, base = null) {
     },
     {
       name: 'gather wood for the house',
-      needed: () => !house.isFurnished() && woodHave() < woodNeed(),
+      // (A trip that came back with nothing: build with what it has first, look again in 3 minutes. With 62
+      // logs in its bag but 5 short of everything, it kept searching and never built.)
+      needed: () => !house.isFurnished() && woodHave() < woodNeed() && !(Date.now() < woodPausedUntil && woodHave() >= 8),
       // One big trip: tree after tree until it has all the wood it still needs (or 4 minutes, or evening).
       // It used to chop one tree, walk back, place a few blocks, run out ("I need more planks") and walk
       // out again: 49 of those round trips in the new world.
@@ -820,8 +839,8 @@ function createBrain (bot, s, house, village = null, base = null) {
         const start = Date.now()
         do {
           const before = woodHave()
-          await gather(house.logTest(), 'logs')
-          if (woodHave() <= before) break // nothing this time: let the brain go on (it explores further next time)
+          try { await gather(house.logTest(), 'logs') } catch (err) { if (woodHave() <= before) woodPausedUntil = Date.now() + 3 * 60000; throw err }
+          if (woodHave() <= before) { woodPausedUntil = Date.now() + 3 * 60000; break } // nothing this time: build with what it has
         } while (!interrupted && woodHave() < woodNeed() && Date.now() - start < 4 * 60000 && bot.time.timeOfDay < 10000)
       }
     },
@@ -880,7 +899,8 @@ function createBrain (bot, s, house, village = null, base = null) {
     },
     {
       name: 'get wool for a bed',
-      needed: () => !house.isFurnished() && !s.woolColorForBed() && woolHunts < 8 &&
+      // (The bed is for the inside: only once the shell stands. Sheep hunts went far from the house.)
+      needed: () => house.isBuilt() && !house.isFurnished() && !s.woolColorForBed() && woolHunts < 8 &&
         !bot.inventory.items().some((i) => i.name.endsWith('_bed')),
       run: async () => {
         woolHunts++
@@ -934,6 +954,7 @@ function createBrain (bot, s, house, village = null, base = null) {
   // direction (new world: the nearest forest was 400 blocks away and it said "No logs nearby" 39 times
   // while circling the same treeless ground).
   const gatherMisses = {}
+  let woodPausedUntil = 0
   async function gather (test, label) {
     // Trees grow on the surface: in the new world it looked for logs in a cave at y 38, "No logs nearby"
     // over and over, turning round in the dark. Go up first.
@@ -946,6 +967,9 @@ function createBrain (bot, s, house, village = null, base = null) {
     if (got > 0) { gatherMisses[label] = 0; return }
     gatherMisses[label] = (gatherMisses[label] || 0) + 1
     const far = gatherMisses[label] >= 3
+    // The house takes one kind of wood only (Faze), and the acacia trees by the village ran out: search
+    // in a spiral round where it is now, not round where the village search once started (far away).
+    if (gatherMisses[label] === 3) s.newSearch()
     console.log(`[bot] No ${label} nearby${far ? ` (${gatherMisses[label]} times in a row, heading further away)` : ''}`)
     await s.explore(far)
   }
@@ -1097,7 +1121,23 @@ function createBrain (bot, s, house, village = null, base = null) {
       if (goal.name !== 'stay safe') bot.clearControlStates() // (the creeper alarm above may have left it sprinting)
       interrupted = false
       try {
-        await goal.run()
+        // A job that hangs (seen: "mine iron for tools" in a pit, 6 minutes with not a line logged and no path
+        // goal, so the stuck watchdog never saw it): give up on it after 6 minutes. Waiting jobs (night,
+        // resting) are long on purpose.
+        if (LONG_JOBS.includes(goal.name)) await goal.run()
+        else {
+          let timer
+          await Promise.race([goal.run(), new Promise((resolve, reject) => {
+            timer = setTimeout(() => {
+              console.log(`[brain] "${goal.name}" has run for 6 minutes without finishing: stopping it`)
+              bot.pathfinder.setGoal(null)
+              bot.stopDigging()
+              if (bot.collectBlock.cancelTask) bot.collectBlock.cancelTask().catch(() => {})
+              stuck = true // and get unstuck next
+              reject(new Error('took over 6 minutes'))
+            }, 6 * 60000)
+          })]).finally(() => clearTimeout(timer))
+        }
         learn.recordGoal(goal.name, true)
         if (recovery && recovery.goal === goal.name) { learn.reward(recovery.exp, recovery.pick, 1); recovery = null }
         if (!s.isNight() || goal.name !== 'stay safe') await s.lightUp().catch(() => {})

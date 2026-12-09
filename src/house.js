@@ -394,7 +394,9 @@ function createHouseBuilder (bot, s, village = null) {
   async function ensureItem (material) {
     let item = itemFor(material)
     if (!item && material === MATERIAL.PLANKS && s.count(woodName(MATERIAL.LOG)) > 0) {
-      await s.craft(woodName(MATERIAL.PLANKS))
+      // 4 logs at a time (16 planks): every craft can get lost on this server ("never arrived"), so fewer
+      // crafts means fewer of those, and fewer trips back to the crafting table.
+      await s.craft(woodName(MATERIAL.PLANKS), Math.min(4, s.count(woodName(MATERIAL.LOG))))
       item = itemFor(material)
     }
     if (!item && (material === MATERIAL.STAIRS || material === MATERIAL.SLAB)) {

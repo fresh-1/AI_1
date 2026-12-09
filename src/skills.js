@@ -3258,6 +3258,8 @@ function createSkills (bot) {
 
   return {
     climbOutSafely,
+    // Start a new far search (spiral) from where it stands now.
+    newSearch: () => { searchFrom = null },
     count,
     isUnderground: () => isDark() && bot.entity.position.y < 55,
     smelt,
