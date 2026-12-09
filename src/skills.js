@@ -1658,6 +1658,10 @@ function createSkills (bot) {
     airTicks = under ? Math.max(-20, airTicks - 1) : Math.min(300, airTicks + 4)
   })
   bot.on('respawn', () => { airTicks = 300 })
+  // Counts deaths, so a wait in a shelter or behind a wall ends when it dies there (it once kept "resting"
+  // in the village after respawning, at full health, until the 8-minute limit).
+  let deathCount = 0
+  bot.on('death', () => { deathCount++ })
   const airLevel = () => Math.max(0, Math.round(airTicks / 15))
   const needsAir = () => !!bot.entity.isInWater && airLevel() < 15
   async function getAir () {
@@ -2700,7 +2704,9 @@ function createSkills (bot) {
       // Faze: "i don't need it to make a tunnel every time it's dark". The tunnel went down to y 16 every night,
       // so every morning it woke up deep in the caves and spent the day (and the next night) down there.
       if (NIGHT_TUNNEL && shelterOk()) await nightTunnel().catch((err) => console.log(`[bot] Stopped night mining: ${err.message}`))
-      while (shelterOk()) { await eatInShelter(); await sleep(1000) }
+      const d0 = deathCount
+      while (shelterOk() && deathCount === d0) { await eatInShelter(); await sleep(1000) }
+      if (deathCount !== d0) { sheltered = false; throw new Error('I died in my shelter') }
       if (!beforeSunrise()) console.log(`[bot] Sun is fully up (time ${bot.time.timeOfDay}), ${monsterWithin(8) ? 'monster still near but I waited long enough' : 'no monster within 8 blocks'}: opening my shelter`)
       if (beforeSunrise()) console.log(`[bot] Leaving my shelter at night: food ${bot.food}, health ${Math.round(bot.health)}, air ${airLevel()}${needsAir() ? ' (needs air)' : ''}`)
       if (airLevel() <= 2) console.log(`[bot] Running out of air in my shelter (${airLevel()}/20), climbing out`)
@@ -2984,7 +2990,9 @@ function createSkills (bot) {
     try {
       const airOk = () => !needsAir() && airLevel() > 2
       const canHeal = () => bot.food >= 18 || hasFood()
+      const d0 = deathCount
       while (airOk() && Date.now() - start < 8 * 60000) {
+        if (deathCount !== d0) throw new Error('I died while resting')
         await eatInShelter()
         if (beforeSunrise() || isNight()) { await sleep(1000); continue } // night: stay in like a shelter
         if (canHeal() && bot.health < 16) { await sleep(1000); continue }

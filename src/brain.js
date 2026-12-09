@@ -2,7 +2,7 @@
 // It walks down the list of goals from top to bottom and works on the first one
 // that isn't done yet. Safety and hunger are at the top, so they always win.
 const { sleep } = require('./skills')
-const { GoalNear, GoalNearXZ, GoalY } = require('mineflayer-pathfinder').goals
+const { GoalNear, GoalNearXZ, GoalY, GoalInvert } = require('mineflayer-pathfinder').goals
 const { createLearning } = require('./learn')
 
 const PICKAXES = ['wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe', 'netherite_pickaxe']
@@ -516,7 +516,9 @@ function createBrain (bot, s, house, village = null, base = null) {
     },
     {
       name: 'shelter for the night',
-      // Near an unfinished house it keeps building instead (and never digs into the house).
+      // Near an unfinished house it used to keep building (and gathering wood) all night outside, fighting
+      // monsters in the dark (Faze: "fix working outside at night"). Now it shelters there too, a little
+      // away from the house so it never digs into it. A house it can shelter in is handled by 'go home'.
       needed: () => {
         if (!s.isNight() || bot.food < 6) return false
         if (baseForTonight()) return false // the base is safer
@@ -524,9 +526,14 @@ function createBrain (bot, s, house, village = null, base = null) {
         if (!home) return true
         const dist = bot.entity.position.distanceTo(home)
         if (dist > 64) return true // too far to walk home in the dark
-        return dist > 24 && !house.canShelter()
+        return !house.canShelter()
       },
       run: async () => {
+        const home = house.home()
+        if (home && bot.entity.position.distanceTo(home) < 10) {
+          console.log('[bot] Night: stepping away from the unfinished house to dig a shelter')
+          await bot.pathfinder.goto(new GoalInvert(new GoalNear(home.x, home.y, home.z, 10)), 30000).catch(() => {})
+        }
         // Not in water or by a river: walk to dry ground first.
         if (bot.entity.isInWater) await s.goToDryGround()
         try {
