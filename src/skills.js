@@ -3070,11 +3070,21 @@ function createSkills (bot) {
       await sleep(700) // fall into the hole
     }
     // Close the hole one block above the bot's head, using a wall of the hole as support.
-    const roof = start.offset(0, -1, 0)
+    let roof = start.offset(0, -1, 0)
     for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(100) // wait until it has landed
     let placed = false
     let why = 'no solid wall around the hole'
-    for (let attempt = 0; attempt < 2 && !placed; attempt++) {
+    for (let attempt = 0; attempt < 3 && !placed; attempt++) {
+      if (attempt === 2) {
+        // Still open (seen in a village: the ground by the top of the hole wasn't a full block, and a zombie
+        // got in at night and killed it): dig one more block down and close it one lower, inside solid ground.
+        const below = bot.blockAt(start.offset(0, -4, 0))
+        if (!below || unsafeBelow(below) || !below.diggable) break
+        await bot.dig(below, true).catch(() => {})
+        await sleep(700)
+        for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(100)
+        roof = start.offset(0, -2, 0)
+      }
       for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const wall = bot.blockAt(roof.offset(dx, 0, dz))
         if (!wall || wall.boundingBox !== 'block') continue
@@ -3093,7 +3103,12 @@ function createSkills (bot) {
       }
       if (!placed) await sleep(500)
     }
-    if (!placed) console.log(`[bot] Could not close the shelter roof (${why}); waiting in the hole anyway`)
+    if (!placed) {
+      // An open hole is a trap at night (monsters drop in and it can't get away): climb out and try elsewhere.
+      console.log(`[bot] Could not close the shelter roof (${why}); this spot is not safe, trying another one`)
+      await bot.pathfinder.goto(new goals.GoalNear(start.x + 3, start.y, start.z, 1)).catch(() => {})
+      throw new Error('shelter roof would not close here, spot not safe')
+    }
     console.log('[bot] Sheltered, waiting for morning')
     await waitInShelter()
     say('Good morning! Back to work.')

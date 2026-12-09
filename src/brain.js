@@ -879,7 +879,9 @@ function createBrain (bot, s, house, village = null, base = null) {
     },
     {
       name: 'furnish the house',
-      needed: () => !house.isFurnished(),
+      // Only once the shell is built (when building failed for a moment, it went on to furnishing a house
+      // with no walls yet).
+      needed: () => house.isBuilt() && !house.isFurnished(),
       run: () => house.furnishStep()
     },
     {

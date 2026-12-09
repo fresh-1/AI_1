@@ -703,7 +703,8 @@ function createHouseBuilder (bot, s, village = null) {
       let door = bot.inventory.items().find((i) => i.name.endsWith('_door'))
       if (!door) {
         await s.ensurePlanks(6)
-        const planks = bot.inventory.items().find((i) => isPlanks(i.name))
+        // The kind it has most of (it picked 1 oak plank and failed: "missing materials for oak_door").
+        const planks = bot.inventory.items().filter((i) => isPlanks(i.name)).sort((a, b) => s.count(b.name) - s.count(a.name))[0]
         await s.craft(planks.name.replace('_planks', '_door'))
         door = bot.inventory.items().find((i) => i.name.endsWith('_door'))
       }
