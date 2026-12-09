@@ -965,7 +965,29 @@ function createSkills (bot) {
     const wood = isLog(blocks[0].name)
     if (wood) bot.noBuilderRetry = true
     try {
-      await bot.collectBlock.collect(blocks, { ignoreNoPath: true })
+      if (wood) {
+        // One log at a time, lowest first. Given the whole tree at once, a single log it couldn't find a way
+        // to (e.g. hidden in acacia leaves) failed the whole tree: "Took too long to decide path", 0 logs,
+        // on most trees in the new world. Now it skips just that log and still gets the rest.
+        let got = 0
+        let lastErr = null
+        for (const b of blocks.slice().sort((a, c) => a.position.y - c.position.y)) {
+          if (wet) break
+          const now = bot.blockAt(b.position)
+          if (!now || now.name !== b.name) continue // already fell / chopped
+          try {
+            await bot.collectBlock.collect(now, { ignoreNoPath: true })
+            got++
+          } catch (err) {
+            lastErr = err
+            unreachable.set(key(b.position), Date.now())
+            if (!/too? long|no path|path|goal/i.test(err.message)) throw err
+          }
+        }
+        if (got === 0 && lastErr) throw lastErr
+      } else {
+        await bot.collectBlock.collect(blocks, { ignoreNoPath: true })
+      }
     } catch (err) {
       if (wood) { for (const b of blocks) unreachable.set(key(b.position), Date.now()); console.log(`[bot] Can't get to that tree (${err.message}), I'll try another one`); if (process.env.BOT_DEBUG) console.log(`[debug] tree at ${blocks[0].position} from ${bot.entity.position.floored()} (${blocks.length} logs: ${blocks.map((b) => b.position.y).join(',')})`) }
       if (wet) {
