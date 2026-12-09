@@ -911,12 +911,17 @@ function createBrain (bot, s, house, village = null, base = null) {
   ]
 
   // Collect a few blocks; if none are nearby, go exploring.
+  // After a few misses in a row it stops wandering about in short random legs and heads off in one
+  // direction (new world: the nearest forest was 400 blocks away and it said "No logs nearby" 39 times
+  // while circling the same treeless ground).
+  const gatherMisses = {}
   async function gather (test, label) {
     const got = await s.collect(test, 3)
-    if (got === 0) {
-      console.log(`[bot] No ${label} nearby`)
-      await s.explore()
-    }
+    if (got > 0) { gatherMisses[label] = 0; return }
+    gatherMisses[label] = (gatherMisses[label] || 0) + 1
+    const far = gatherMisses[label] >= 3
+    console.log(`[bot] No ${label} nearby${far ? ` (${gatherMisses[label]} times in a row, heading further away)` : ''}`)
+    await s.explore(far)
   }
 
   let running = false

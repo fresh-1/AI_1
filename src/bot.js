@@ -518,8 +518,19 @@ function addTimeouts () {
     }
   }
   const collect = bot.collectBlock.collect.bind(bot.collectBlock)
-  bot.collectBlock.collect = (target, options, cb) => withTimeout(collect(target, options, cb), COLLECT_TIMEOUT_MS,
-    'gathering', () => { bot.collectBlock.cancelTask().catch(() => {}); bot.pathfinder.setGoal(null) })
+  // A gathering trip that hangs (e.g. waiting forever to pick up an item it can't reach) keeps its target
+  // list. Every later trip then first waits for that old one to finish, which never happens: in the new
+  // world it stood still and "Gave up gathering after 90s" on stone, wood and the furnace, one after
+  // another. Clearing the list and saying it's finished lets the next trip start.
+  const resetCollect = () => {
+    bot.collectBlock.targets.clear()
+    bot.emit('collectBlock_finished')
+  }
+  bot.collectBlock.collect = (target, options, cb) => {
+    if (!bot.collectBlock.targets.empty) resetCollect()
+    return withTimeout(collect(target, options, cb), COLLECT_TIMEOUT_MS,
+      'gathering', () => { bot.pathfinder.setGoal(null); bot.stopDigging(); resetCollect() })
+  }
 }
 
 function withTimeout (promise, ms, what, onTimeout) {

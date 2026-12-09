@@ -962,7 +962,7 @@ function createSkills (bot) {
     try {
       await bot.collectBlock.collect(blocks, { ignoreNoPath: true })
     } catch (err) {
-      if (wood) { for (const b of blocks) unreachable.set(key(b.position), Date.now()); console.log(`[bot] Can't get to that tree (${err.message}), I'll try another one`) }
+      if (wood) { for (const b of blocks) unreachable.set(key(b.position), Date.now()); console.log(`[bot] Can't get to that tree (${err.message}), I'll try another one`); if (process.env.BOT_DEBUG) console.log(`[debug] tree at ${blocks[0].position} from ${bot.entity.position.floored()} (${blocks.length} logs: ${blocks.map((b) => b.position.y).join(',')})`) }
       if (wet) {
         for (const b of blocks) unreachable.set(key(b.position), Date.now())
         throw new Error(`I ended up in the water going for ${blocks[0].name}, leaving it for now`)
@@ -2666,7 +2666,7 @@ function createSkills (bot) {
   // From sunset (12600, when beds work) until the sun is well up again: it heads in a bit before the monsters come.
   const isNight = () => bot.time.timeOfDay >= 12600 && bot.time.timeOfDay < 23300
   let sheltered = false
-  const SHELTER_BLOCKS = ['dirt', 'cobblestone', 'cobbled_deepslate', 'stone', 'andesite', 'diorite', 'granite', 'oak_planks']
+  const SHELTER_BLOCKS = ['dirt', 'cobblestone', 'cobbled_deepslate', 'stone', 'andesite', 'diorite', 'granite', 'sandstone', 'oak_planks']
   // The 3 blocks to dig must be diggable, and the 4th (the floor) solid; no caves, water or lava.
   const unsafeBelow = (b) => !b || b.boundingBox !== 'block' || b.name.includes('water') ||
     b.name.includes('lava') || !b.diggable
@@ -2913,6 +2913,10 @@ function createSkills (bot) {
     if (!bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name))) {
       // e.g. just respawned with empty pockets: grab a couple of dirt blocks for the roof first.
       await collect((n) => n === 'dirt' || n === 'grass_block' || n === 'coarse_dirt', 2, 16)
+      // Desert (new world: no dirt anywhere near): sandstone or stone, with a pickaxe.
+      if (!bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name)) && pickaxeUsesLeft() > 3) {
+        await collect((n) => n === 'sandstone' || n === 'stone', 2, 16).catch(() => {})
+      }
       if (!bot.inventory.items().some((i) => SHELTER_BLOCKS.includes(i.name))) throw new Error('no dirt or cobblestone to make a shelter roof')
     }
     bot.pathfinder.setGoal(null)
