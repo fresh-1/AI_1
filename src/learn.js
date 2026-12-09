@@ -71,6 +71,7 @@ function createLearning () {
     data.deaths.push({ x: Math.floor(pos.x), y: Math.floor(pos.y), z: Math.floor(pos.z), cause, goal, when: new Date().toISOString() })
     if (data.deaths.length > 100) data.deaths.shift()
     save()
+    updateFallSpots()
     const near = data.deaths.filter((d) => dist(d, pos) < ZONE)
     if (near.length >= 2) lesson(`I died ${near.length} times around ${Math.floor(pos.x)}, ${Math.floor(pos.y)}, ${Math.floor(pos.z)}: I'll keep away from there`)
     const sameCause = data.deaths.filter((d) => d.cause === cause).length
@@ -78,6 +79,21 @@ function createLearning () {
   }
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)
   // A place where it died twice or more (within ZONE blocks): somewhere to stay away from.
+  // The ground above a drop it died falling into twice or more (Faze: "staying alive": it respawned by its
+  // house, walked to the edge of a ravine next to it and fell 40 blocks, 11 times in a row). Any spot
+  // within 8 blocks (across) of such a death and well above it is the dangerous rim.
+  let fallSpots = []
+  function updateFallSpots () {
+    const falls = data.deaths.filter((d) => d.cause === 'a fall')
+    fallSpots = falls.filter((d) => falls.filter((e) => Math.hypot(e.x - d.x, e.z - d.z) < 6 && Math.abs(e.y - d.y) < 6).length >= 2)
+  }
+  updateFallSpots()
+  function fallEdge (pos) {
+    for (const d of fallSpots) {
+      if (pos.y > d.y + 4 && Math.abs(pos.x - d.x) < 8 && Math.abs(pos.z - d.z) < 8) return true
+    }
+    return false
+  }
   function deathZone (pos) {
     const near = data.deaths.filter((d) => dist(d, pos) < ZONE)
     return near.length >= 2 ? near[0] : null
@@ -163,6 +179,7 @@ function createLearning () {
     fightAdvice,
     recordDeath,
     deathZone,
+    fallEdge,
     recordGoal,
     isPaused,
     pauseGoal,

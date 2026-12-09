@@ -118,6 +118,8 @@ bot.once('spawn', () => {
   skills.setVillage(village)
   // Never dig through village houses, paths or fields on the way somewhere (shared with gentleMoves).
   moves.exclusionAreasBreak.push((block) => skills.isVillageBuilt(block) ? 100 : 0)
+  // Keep off the rim of a drop it died falling into (see learn.js fallEdge).
+  moves.exclusionAreasStep.push((block) => block && bot.fallEdge && bot.fallEdge(block.position) ? 100 : 0)
   // Deep water (head under water too) costs a lot extra: it used to walk along lake beds, run out of air,
   // swim up and walk straight back in. Shallow water is fine.
   moves.exclusionAreasStep.push((block) => {

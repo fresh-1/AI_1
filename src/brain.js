@@ -33,6 +33,7 @@ function createBrain (bot, s, house, village = null, base = null) {
   const learn = createLearning()
   s.setTuner(learn)
   s.setAvoidCheck((pos) => learn.deathZone(pos)) // explore keeps away from where it died twice
+  bot.fallEdge = (pos) => learn.fallEdge(pos) // paths and digging keep off the rim of a drop it fell into twice
   let memory = null // set by bot.js once it exists (diamonds it saw before)
   let diamondPausedUntil = 0
   // Diamond ore within 16 blocks (either kind), or null.
@@ -696,7 +697,9 @@ function createBrain (bot, s, house, village = null, base = null) {
     {
       // Faze: "after get stone tool make a temporary base underground to storage item and place to keep AI safe".
       name: 'make an underground base',
-      needed: () => !!base && s.hasAny(BETTER_THAN_WOOD) && !base.isDone() && base.canTry() && !house.isFurnished() &&
+      // House first (Faze: why is the house so slow? / staying alive): no underground base until the house
+      // shell stands; the digging trips down kept ending in caves, lava and deaths.
+      needed: () => !!base && house.isBuilt() && s.hasAny(BETTER_THAN_WOOD) && !base.isDone() && base.canTry() && !house.isFurnished() &&
         !s.isNight() && (!base.exists() || bot.entity.position.distanceTo(base.progress().origin) <= 96),
       run: () => base.step()
     },
@@ -810,7 +813,17 @@ function createBrain (bot, s, house, village = null, base = null) {
     {
       name: 'gather wood for the house',
       needed: () => !house.isFurnished() && woodHave() < woodNeed(),
-      run: () => gather(house.logTest(), 'logs')
+      // One big trip: tree after tree until it has all the wood it still needs (or 4 minutes, or evening).
+      // It used to chop one tree, walk back, place a few blocks, run out ("I need more planks") and walk
+      // out again: 49 of those round trips in the new world.
+      run: async () => {
+        const start = Date.now()
+        do {
+          const before = woodHave()
+          await gather(house.logTest(), 'logs')
+          if (woodHave() <= before) break // nothing this time: let the brain go on (it explores further next time)
+        } while (!interrupted && woodHave() < woodNeed() && Date.now() - start < 4 * 60000 && bot.time.timeOfDay < 10000)
+      }
     },
     {
       name: 'mine stone for the house',
@@ -909,7 +922,9 @@ function createBrain (bot, s, house, village = null, base = null) {
     {
       name: 'mine iron for armour',
       // Caves first (iron shows on their walls), otherwise it digs down.
-      needed: () => bot.time.timeOfDay < 10000 && gearMissing(IRON_ARMOUR).length > 0 && s.hasAny(STONE_OR_BETTER) && ironNeeded(IRON_ARMOUR) > s.count('raw_iron'), // (not in the evening: see 'go up before dark')
+      // House first: armour takes 24 iron, hours in caves, and most of its deaths in the new world. Only once
+      // the house shell is built. (Iron tools, 7 iron, still come first: the shield keeps it alive.)
+      needed: () => house.isBuilt() && bot.time.timeOfDay < 10000 && gearMissing(IRON_ARMOUR).length > 0 && s.hasAny(STONE_OR_BETTER) && ironNeeded(IRON_ARMOUR) > s.count('raw_iron'), // (not in the evening: see 'go up before dark')
       run: () => s.mineIron()
     }
   ]

@@ -905,7 +905,7 @@ function createSkills (bot) {
     })
       .map((p) => bot.blockAt(p))
       // Never gather from the house itself (its log corners and cobblestone used to look like the nearest wood and stone).
-      .filter((b) => b && !reserved(b.position) && !isVillageBuilt(b) && !cantReachBlock(b.position) && safeToMine(b) && !touchesWater(b.position) && !touchesLava(b.position))
+      .filter((b) => b && !reserved(b.position) && !isVillageBuilt(b) && !cantReachBlock(b.position) && !(bot.fallEdge && bot.fallEdge(b.position)) && safeToMine(b) && !touchesWater(b.position) && !touchesLava(b.position))
       .filter((b) => !where || where(b))
       .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me)) // findBlocks isn't strictly nearest-first
       // Stone and ore with water close by: leave them while there are dry ones (logs often stand by water: keep those).
