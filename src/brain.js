@@ -383,8 +383,10 @@ function createBrain (bot, s, house, village = null, base = null) {
         const age = Date.now() - lastDeath.time
         if (age > 4.5 * 60000 || recoveryTries >= 6) { lastDeath = null; return false }
         // Faze: never go back for its things in the dark (it walked into the same monsters again).
-        if (darkHours()) {
-          if (!lastDeath.saidDark) { console.log("[bot] It's dark, I'm not going back for my things"); lastDeath.saidDark = true }
+        // Caves are dark at any time of day: it went back down to y 16 for its things, met the same
+        // monsters there and died again (new world: 3 deaths in a row).
+        if (darkHours() || lastDeath.pos.y < 50) {
+          if (!lastDeath.saidDark) { console.log(`[bot] It's dark ${lastDeath.pos.y < 50 ? 'down in that cave' : 'now'}, I'm not going back for my things`); lastDeath.saidDark = true }
           return false
         }
         return bot.entity.position.distanceTo(lastDeath.pos) < 320 // ~1.5 min walk: there before the items vanish
