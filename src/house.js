@@ -333,6 +333,15 @@ function createHouseBuilder (bot, s, village = null) {
       }
     }
     if (obstacles > 12) return null
+    // Not by water (new world: it picked a spot at a lake shore, got pushed about by the water on every
+    // trip home and drowned in a flooded cave under it). No water within 4 blocks of the walls.
+    for (let x = -4; x <= W + 3; x++) {
+      for (let z = -4; z <= L + 3; z++) {
+        for (let y = -3; y <= 1; y++) {
+          if ((bot.blockAt(new Vec3(x0 + x, y0 + y, z0 + z))?.name || '') === 'water') return null
+        }
+      }
+    }
     // No trees right by the house (within 2 blocks of its walls): a tree growing next to or through it
     // looked wrong. Leaves are fine, they get cleared or fall off.
     for (let x = -2; x <= W + 1; x++) {

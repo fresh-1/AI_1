@@ -148,8 +148,13 @@ function createSkills (bot) {
       // Keep heading away from where the search started (it used to drift round in a big circle and
       // search the same ground again).
       if (!searchFrom) searchFrom = p.clone()
-      if (Math.hypot(p.x - searchFrom.x, p.z - searchFrom.z) > 48) {
-        heading = Math.atan2(p.z - searchFrom.z, p.x - searchFrom.x) + (Math.random() - 0.5) * (Math.PI / 4)
+      const r = Math.hypot(p.x - searchFrom.x, p.z - searchFrom.z)
+      if (r > 48) {
+        // A spiral round where the search started, each round ~250 blocks wider (it can spot a village bell
+        // ~140 blocks away). Walking straight away it missed a village 420 blocks from its start and only
+        // got further from it.
+        const out = Math.asin(Math.min(1, 40 / r))
+        heading = Math.atan2(p.z - searchFrom.z, p.x - searchFrom.x) + (Math.PI / 2 - out) + (Math.random() - 0.5) * (Math.PI / 12)
       } else {
         heading += (Math.random() - 0.5) * (Math.PI / 6)
       }
@@ -1479,7 +1484,11 @@ function createSkills (bot) {
     egg: 0, blue_egg: 0, brown_egg: 0, kelp: 0, seagrass: 0, pink_petals: 0, wildflowers: 0, short_dry_grass: 0,
     tall_dry_grass: 0, dandelion: 0, poppy: 0, azure_bluet: 0, oxeye_daisy: 0, cornflower: 0, allium: 0,
     lily_of_the_valley: 0, red_tulip: 0, orange_tulip: 0, white_tulip: 0, pink_tulip: 0, blue_orchid: 0,
-    moss_carpet: 0, glow_lichen: 0, cobweb: 0, mud: 0, clay_ball: 0, sweet_berries: 16, glow_berries: 16
+    moss_carpet: 0, glow_lichen: 0, cobweb: 0, mud: 0, clay_ball: 0, sweet_berries: 16, glow_berries: 16,
+    // New world: its bag filled up with 8 stacks of cobblestone from digging shafts (the house needs about
+    // 2), and then every gathering trip failed ("no defined chest locations" = bag full).
+    cobblestone: 192, moss_block: 0, azalea: 0, flowering_azalea: 0, raw_copper: 0, oak_sapling: 0,
+    birch_sapling: 0, spruce_sapling: 0, jungle_sapling: 0, acacia_sapling: 0, dark_oak_sapling: 0, cherry_sapling: 0
   }
   let lastToss = 0
   async function tidyInventory (force = false) {

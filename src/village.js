@@ -46,6 +46,20 @@ function createVillage (bot, s) {
     }
   }
   setInterval(look, 5000)
+  // Villagers are only seen within ~64 blocks, so it walked right past a village 100 blocks to the side
+  // (new world). A bell is only in villages; the loaded world reaches ~150 blocks, and a search for one
+  // rare block skips whole chunk sections without it, so look that far every 20 s while it has none.
+  // (The search takes ~1 s and freezes the bot meanwhile, so only while it is out looking for a village.)
+  function lookFar () {
+    if (center || !bot.entity || bot.currentGoal !== 'look for a village') return
+    const t = Date.now()
+    const bell = s.findNear('bell', 144, 15000)
+    if (process.env.BOT_DEBUG) console.log(`[debug] far bell search took ${Date.now() - t} ms`)
+    if (!bell) return
+    set(bell.position, `Spotted a village bell ${Math.round(bell.position.distanceTo(bot.entity.position))} blocks away`)
+    s.say(`I can see a village at ${center.x}, ${center.y}, ${center.z}! I'll live there.`)
+  }
+  setInterval(lookFar, 30000)
 
   // Across the ground only: straight under the village (y 20, after dying in a cave) it counted the 47 blocks
   // of rock above as distance, "walked" towards it without moving and said so 30 times in a row.

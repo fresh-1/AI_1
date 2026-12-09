@@ -916,6 +916,13 @@ function createBrain (bot, s, house, village = null, base = null) {
   // while circling the same treeless ground).
   const gatherMisses = {}
   async function gather (test, label) {
+    // Trees grow on the surface: in the new world it looked for logs in a cave at y 38, "No logs nearby"
+    // over and over, turning round in the dark. Go up first.
+    if (label === 'logs' && s.isUnderground()) {
+      console.log(`[bot] Trees are on the surface, going up first (y ${Math.floor(bot.entity.position.y)})`)
+      await s.climbOutSafely()
+      return
+    }
     const got = await s.collect(test, 3)
     if (got > 0) { gatherMisses[label] = 0; return }
     gatherMisses[label] = (gatherMisses[label] || 0) + 1
