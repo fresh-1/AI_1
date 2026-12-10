@@ -1908,7 +1908,7 @@ function createSkills (bot) {
               const toward = me.offset(-Math.sin(Math.atan2(-dx, -dz)) * 0.9, 1.62, -Math.cos(Math.atan2(-dx, -dz)) * 0.9).floored()
               for (const p of [head.offset(0, 1, 0), toward, toward.offset(0, 1, 0)]) {
                 const b = bot.blockAt(p)
-                if (b && b.boundingBox === 'block' && b.diggable && quickToDig(b) && !/sand|gravel/.test(b.name)) {
+                if (b && b.boundingBox === 'block' && b.diggable && quickToDig(b) && !/sand|gravel/.test(b.name) && !reserved(p) && !isVillageBuilt(b)) {
                   console.log(`[bot] ${b.name} in my way in the water, breaking it`)
                   bot.clearControlStates()
                   await bot.dig(b, true).catch(() => {})
