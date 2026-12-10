@@ -34,12 +34,21 @@ async function health () {
   const m = lines.map((l) => l.match(/AIBotV2 has the following entity data: ([\d.]+)f/)).find(Boolean)
   return m ? Number(m[1]) : null
 }
+async function food () {
+  for (let tries = 0; tries < 4; tries++) {
+    const lines = await query(['data get entity AIBotV2 foodLevel'], 700)
+    const m = lines.map((l) => l.match(/AIBotV2 has the following entity data: (\d+)\s*$/)).find(Boolean) // (not Health: "20.0f")
+    if (m) return Number(m[1])
+  }
+  return null
+}
 async function blocksAre (list, name) { // list of [x,y,z]; how many are `name`
   const lines = await query(list.map(([x, y, z]) => `execute if block ${x} ${y} ${z} minecraft:${name}`), 800)
   return lines.filter((l) => l.includes('Test passed')).length
 }
 
-const L = (n) => lane({ pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11, trees: 13, crafting: 14 }[n])
+const HELMET = '{PersistenceRequired:1b,equipment:{head:{id:"minecraft:leather_helmet",count:1}}}'
+const L = (n) => lane({ pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11, trees: 13, crafting: 14, arena: 15, farm: 16, field: 17 }[n])
 // Each test: lane, where the bot starts, where the tester stands, what to say, how to judge.
 const TESTS = {
   pit: { lane: 'pits', bot: [76, 62, L('pits').zc], say: `goto 82 71 ${L('pits').zc}`, goal: [82, 71, L('pits').zc] },
@@ -61,6 +70,22 @@ const TESTS = {
   wood_all: { lane: 'trees', bot: [98, 71, L('trees').z0], say: 'get wood 60', goal: null, check: 'wood', all: true, xs: [94, 103] },
   wood_tall: { lane: 'trees', bot: [101, 71, L('trees').z0], say: 'get wood 60', goal: null, check: 'wood', all: true, xs: [99, 103] },
   wood: { lane: 'trees', bot: [74, 71, L('trees').zc], say: 'get wood 10', goal: null, check: 'wood' },
+  // Staying alive. Mobs wear a helmet so the sun doesn't burn them.
+  zombie: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe'], check: 'mob', mob: 'zombie', minH: 8, time: 60000,
+    pre: [`summon minecraft:zombie 92 71 ${L('arena').zc} ${HELMET}`] },
+  skeleton: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe'], check: 'mob', mob: 'skeleton', minH: 6, time: 60000,
+    pre: [`summon minecraft:skeleton 89 71 ${L('arena').zc} ${HELMET}`] },
+  creeper: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe'], check: 'mob', mob: 'creeper', minH: 12, time: 60000,
+    pre: [`summon minecraft:creeper 88 71 ${L('arena').zc} {PersistenceRequired:1b}`] },
+  two_zombies: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe'], check: 'mob', mob: 'zombie', minH: 6, time: 80000,
+    pre: [`summon minecraft:zombie 92 71 ${L('arena').z0 + 1} ${HELMET}`, `summon minecraft:zombie 94 71 ${L('arena').z1 - 1} ${HELMET}`] },
+  eat: { lane: 'farm', bot: [76, 71, L('farm').zc], say: null, give: ['bread 8'], check: 'food', time: 40000, hungry: true, foodTo: 12 },
+  hunger: { lane: 'farm', bot: [76, 71, L('farm').zc], say: null, give: ['stone_axe'], check: 'food', time: 150000, hungry: true,
+    pre: [90, 96, 102].map((x) => `summon minecraft:cow ${x} 71 ${L('farm').zc}`) },
+  hurt_hungry: { lane: 'farm', bot: [76, 71, L('farm').zc], say: null, give: ['stone_axe'], check: 'food', time: 150000, hungry: true, hurt: true,
+    pre: [90, 96, 102].map((x) => `summon minecraft:cow ${x} 71 ${L('farm').zc}`) },
+  night: { lane: 'field', bot: [90, 71, L('field').zc], say: null, check: 'night', time: 60000 },
+  working_night: { lane: 'trees', bot: [74, 71, L('trees').zc], say: 'get wood 10', check: 'night', time: 60000 },
   cave: { lane: 'cave', bot: [80, 71, L('cave').z0 + 3], say: `goto 100 71 ${L('cave').z0 + 3}`, goal: [100, 71, L('cave').z0 + 3], check: 'noCave', zr: [L('cave').z0 + 2, L('cave').z0 + 4], xr: [86, 94] }
 }
 
@@ -85,20 +110,35 @@ async function main () {
     log(`=== ${name} ===`)
     tester.chat('stop')
     await sleep(800)
+    const l = L(t.lane)
+    send([`kill @e[type=!minecraft:player,x=69,y=40,z=${l.z0 - 1},dx=43,dy=60,dz=8]`, 'time set 1000', 'weather clear'])
     const cmds = laneCommands(t.lane)
     send(cmds); await sleep(1500)
-    const l = L(t.lane)
     const tp = t.tester || [t.bot[0] + 4, 79, l.z0 - 1 + 0.5] // stand on the lane wall
     send([`tp TestPlayer ${tp[0]} ${tp[1]} ${tp[2]}`, `tp AIBotV2 ${t.bot[0] + 0.5} ${t.bot[1]} ${t.bot[2] + 0.5}`,
       'effect give AIBotV2 minecraft:instant_health 1 10 true', 'effect give AIBotV2 minecraft:saturation 1 10 true',
       'clear AIBotV2', ...(t.empty ? [] : ['give AIBotV2 minecraft:stone_pickaxe', 'give AIBotV2 minecraft:oak_planks 64', 'give AIBotV2 minecraft:dirt 64'])])
-    await sleep(3500)
+    await sleep(1500)
+    send([...(t.give || []).map((g) => `give AIBotV2 minecraft:${g}`), ...(t.pre || [])])
+    if (t.hungry) send(['effect give AIBotV2 minecraft:hunger 30 120 true'])
+    await sleep(2000)
+    if (t.hurt) send(['effect give AIBotV2 minecraft:instant_damage 1 1 true']) // 12 damage: health 8
+    if (t.hungry) { for (let i = 0; i < 80 && ((await food()) || 20) > (t.foodTo || 6); i++) await sleep(250); send(['effect clear AIBotV2 minecraft:hunger']) }
+    const foodStart = t.check === 'food' ? await food() : null
     const Vec3w = require('../node_modules/vec3')
     const countLogs = (x0, x1) => { let n = 0; for (let x = x0; x <= x1; x++) for (let y = 71; y <= 90; y++) for (let z = l.z0; z <= l.z1; z++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && /_log$/.test(b.name)) n++ } return n }
     const treeLogsBefore = t.check === 'wood' ? countLogs(71, 103) : 0
     lastReply = null
     const started = Date.now()
-    tester.chat(t.say)
+    // night: remember every block of the lane (ground only when it is also chopping trees)
+    const snapTop = t.say ? 70 : 78
+    const snap = () => { const m = new Map(); for (let x = 70; x <= 110; x++) for (let z = l.z0; z <= l.z1; z++) for (let y = 62; y <= snapTop; y++) { const b = tester.blockAt(new Vec3w(x, y, z)); m.set(`${x} ${y} ${z}`, b ? b.name : '?') } return m }
+    const before = t.check === 'night' ? snap() : null
+    if (t.say) tester.chat(t.say)
+    if (t.check === 'night') send(['time set 13000'])
+    const mobsLeft = () => Object.values(tester.entities).filter((e) => e.name === t.mob && e.position.z >= l.z0 && e.position.z <= l.z1 + 1 && e.position.x >= 69 && e.position.x <= 111).length
+    const botPos = () => { const e = tester.players.AIBotV2 && tester.players.AIBotV2.entity; return e ? e.position.clone() : null }
+    let nightPhase = 0; let sheltered = null; let cameOut = false
     const trace = []
     let minHealth = 20
     let n = 0
@@ -107,15 +147,26 @@ async function main () {
       const e = tester.players.AIBotV2 && tester.players.AIBotV2.entity
       if (e) trace.push(e.position.clone())
       if (++n % 3 === 0) { const h = await health(); if (h !== null) minHealth = Math.min(minHealth, h) }
-      if (lastReply && /I'm at|I'm here|couldn't|Got \d|I got|No trees|Done!/.test(lastReply)) break
+      if (t.say && lastReply && /I'm at|I'm here|couldn't|Got \d|I got|No trees|Done!/.test(lastReply) && t.check !== 'night') break
+      if (t.check === 'mob' && n > 4 && mobsLeft() === 0) { await sleep(1000); break }
+      if (t.check === 'food' && n % 4 === 0 && (await food() || 0) >= 14) break
+      if (t.check === 'night' && n % 2 === 0) {
+        const p = botPos()
+        if (nightPhase === 0 && p && p.y < 69) {
+          const lid = tester.blockAt(new Vec3w(Math.floor(p.x), Math.floor(p.y) + 2, Math.floor(p.z)))
+          if (lid && lid.boundingBox === 'block') { sheltered = `in the ground at y ${Math.floor(p.y)}, lid ${lid.name}`; nightPhase = 1; await sleep(4000); send(['time set 1000']) }
+        } else if (nightPhase === 1 && p && p.y >= 70.9) { cameOut = true; await sleep(3000); break }
+      }
       if (t.all && n % 6 === 0 && countLogs(t.xs[0], t.xs[1]) === 0) { await sleep(3000); break }
     }
     const secs = Math.round((Date.now() - started) / 1000)
+    await sleep(300)
+    { const e = tester.players.AIBotV2 && tester.players.AIBotV2.entity; if (e) trace.push(e.position.clone()) } // where it ended, after its reply
     const end = trace[trace.length - 1]
-    const goal = t.goal === null ? null : t.goal === 'tester' ? tester.entity.position : { x: t.goal[0] + 0.5, y: t.goal[1], z: t.goal[2] + 0.5 }
+    const goal = !t.goal ? null : t.goal === 'tester' ? tester.entity.position : { x: t.goal[0] + 0.5, y: t.goal[1], z: t.goal[2] + 0.5 }
     const dist = !goal ? 0 : end ? Math.hypot(end.x - goal.x, end.z - goal.z) : 99
     const dy = !goal ? 0 : end ? Math.abs(end.y - goal.y) : 99
-    let pass = (!!lastReply || t.all) && !/couldn't/.test(lastReply) && dist <= 3.5 && dy <= 2.5 && minHealth >= 10
+    let pass = (!!lastReply || t.all || !t.say || t.check === 'night') && !/couldn't/.test(lastReply) && dist <= 3.5 && dy <= 2.5 && minHealth >= (t.minH !== undefined ? t.minH : t.hurt ? 1 : 10)
     const notes = [`${secs}s`, `ended ${end ? `${end.x.toFixed(0)} ${end.y.toFixed(0)} ${end.z.toFixed(0)}` : '?'}`, `min health ${minHealth}`]
     if (t.check === 'pillar') {
       const Vec3 = require('../node_modules/vec3')
@@ -141,6 +192,32 @@ async function main () {
       const closest = near.length ? Math.min(...near) : null
       notes.push(`closest to the edge: ${closest === null ? '?' : closest.toFixed(1)} blocks`)
       if (closest !== null && closest < 1) pass = false
+    }
+    const holesIn = () => { let h = 0; for (let x = 70; x <= 110; x++) for (let z = l.z0; z <= l.z1; z++) for (let y = 66; y <= 70; y++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && b.name === 'air') h++ } return h }
+    if (t.check === 'mob') {
+      const left = mobsLeft(); const holes = holesIn()
+      notes.push(`${t.mob}s left ${left}`, `holes ${holes}`)
+      if (left || holes) pass = false
+    }
+    if (t.check === 'food') {
+      const f = await food()
+      notes.push(`food ${foodStart} -> ${f}`)
+      if (!f || f < 14 || (name !== 'eat' && (!foodStart || foodStart > (t.foodTo || 6) + 2))) pass = false
+    }
+    if (t.check === 'night') {
+      send(['time set 1000'])
+      const holes = holesIn()
+      await sleep(1500)
+      const after = snap(); const diffs = []; let greenToDirt = 0
+      for (const [k, v] of before) {
+        const w = after.get(k)
+        if (w === v) continue
+        if (v === 'grass_block' && w === 'dirt' && k.split(' ')[1] === '70') { greenToDirt++; continue } // dirt on top turns green again
+        diffs.push(`${k} ${v}->${w}`)
+      }
+      notes.push(sheltered ? `sheltered (${sheltered})` : 'NOT sheltered', cameOut ? 'came out in the morning' : 'did NOT come out', `holes left ${holes}`,
+        diffs.length ? `CHANGED ${diffs.length}: ${diffs.slice(0, 6).join(', ')}` : `ground as before${greenToDirt ? ` (grass->dirt on top: ${greenToDirt})` : ''}`)
+      if (!sheltered || !cameOut || holes || diffs.length) pass = false
     }
     if (t.check === 'tools') {
       // the server's own record of its inventory (not what the bot thinks it has)
@@ -185,7 +262,7 @@ async function main () {
       if (inside) pass = false
     }
     const placed = tester.findBlocks({ matching: (b) => b.name === 'dirt' || b.name === 'oak_planks', maxDistance: 40, count: 500 })
-      .filter((p) => p.z >= l.z0 && p.z <= l.z1 && p.x >= 70 && p.x <= 110 && p.y >= 50).length
+      .filter((p) => p.z >= l.z0 && p.z <= l.z1 && p.x >= 70 && p.x <= 110 && p.y >= 71).length
     if (placed) notes.push(`blocks placed ${placed}`)
     log(`RESULT ${name}: ${pass ? 'PASS' : 'FAIL'} (${notes.join(', ')})`)
     results.push({ name, pass, notes })

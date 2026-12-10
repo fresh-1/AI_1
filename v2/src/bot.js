@@ -302,10 +302,12 @@ function newJob (name) {
   bot.pathfinder.setGoal(null)
   bot.clearControlStates()
   if (moves && bot.pathfinder.movements !== moves) { bot.pathfinder.setMovements(moves); bot.pathfinder.thinkTimeout = THINK_WALK }
-  job = { name, cancelled: false }
+  job = { name, cancelled: false, cmd: lastCmd }
+  lastCmd = null
   return job
 }
 function stopAll () {
+  pausedCmd = null
   if (job) job.cancelled = true
   job = null
   bot.pathfinder.setGoal(null)
@@ -649,8 +651,14 @@ async function holdBestToolFor (block) {
 const CLIMB_BLOCKS = BUILD_BLOCKS
 // Prefer blocks that are quick to break again by hand (dirt), planks last (slow without an axe).
 const CLIMB_ORDER = ['dirt', 'coarse_dirt', 'netherrack', 'cobblestone', 'cobbled_deepslate', 'andesite', 'diorite', 'granite', 'stone', 'tuff', 'deepslate', 'sandstone']
+let refill = null // while filling its shelter hole back in: the blocks to use, bottom first
 const climbBlock = () => {
   const items = bot.inventory.items().filter((i) => CLIMB_BLOCKS.test(i.name))
+  if (refill) { // chosen while standing, so the block goes where its feet are now
+    const name = refill.list[feetPos().y - refill.base]
+    const want = name && items.find((i) => i.name === name)
+    if (want) return want
+  }
   const rank = (i) => { const k = CLIMB_ORDER.indexOf(i.name); return k < 0 ? 99 : k }
   return items.sort((a, b) => rank(a) - rank(b))[0]
 }
@@ -943,7 +951,7 @@ function trunkLogs (base) {
     }
     // The bottom logs may be cut already: allow a few empty levels before the trunk is "done".
     if (any) empty = 0
-    else if (++empty > 10) break
+    else if (++empty > 14) break // (its own pillar under a tall trunk counts as empty: 10 cut the top of a jungle tree off the list)
   }
   return logs
 }
@@ -1044,12 +1052,15 @@ async function chopTree (base, j) {
   if (left.length && feetPos().equals(base) && hasBuildBlocks()) {
     const topY = Math.max(...left.map((b) => b.position.y))
     const startY = feetPos().y
-    await climbUp(j, Math.min(12, topY - startY), topY - 3)
-    for (const b of trunkLogs(base).sort((a, c) => c.position.y - a.position.y)) {
-      if (j.cancelled) break
-      if (inReach(b)) await cutLog(b).catch(() => {})
-    }
-    await comeDown(startY, j, base)
+    j.upATree = true // night can wait until it is back down (don't leave it on top of a pillar)
+    try {
+      await climbUp(j, Math.min(12, topY - startY), topY - 3)
+      for (const b of trunkLogs(base).sort((a, c) => c.position.y - a.position.y)) {
+        if (j.cancelled) break
+        if (inReach(b)) await cutLog(b).catch(() => {})
+      }
+      await comeDown(startY, j, base)
+    } finally { j.upATree = false }
   }
   // anything left that it can reach now
   for (const b of trunkLogs(base)) if (!j.cancelled && inReach(b) && !underPlayer(b.position)) await cutLog(b).catch(() => {})
@@ -1225,8 +1236,342 @@ async function makeTools (j) {
   return hasItem('stone_pickaxe') && hasItem('stone_axe')
 }
 
+
+// ---------- staying alive: eat, fight, run, shelter at night, hunt for food ----------
+// Runs by itself next to whatever job it is doing. When it has to act (a monster, night, no food) it
+// pauses the job, deals with it, then starts the job again.
+const FIGHT = /^(zombie|husk|drowned|zombie_villager|skeleton|stray|bogged|parched|spider|cave_spider|witch|pillager|vindicator|silverfish|endermite|slime|creeper)$/
+const RUN_FROM = /^(warden|creaking|ravager|evoker|wither|wither_skeleton|elder_guardian|giant|piglin_brute|zoglin|breeze|blaze)$/
+const ANIMALS = /^(cow|pig|sheep|chicken|rabbit|mooshroom)$/
+const BAD_FOOD = /^(rotten_flesh|spider_eye|poisonous_potato|pufferfish|chicken|suspicious_stew)$/
+const NATURAL = /^(dirt|grass_block|coarse_dirt|podzol|rooted_dirt|mycelium|stone|andesite|diorite|granite|tuff|deepslate|clay|terracotta|.*_terracotta|sandstone)$/
+const foodItems = () => bot.inventory.items().filter((i) => bot.registry.foodsByName[i.name])
+const goodFood = () => foodItems().filter((i) => !BAD_FOOD.test(i.name))
+const timeOfDay = () => (bot.time && bot.time.timeOfDay) || 0
+const thunder = () => (bot.thunderState || 0) > 0
+const isNight = () => (timeOfDay() >= 12300 && timeOfDay() < 23400) || thunder()
+const fullDay = () => timeOfDay() >= 1000 && timeOfDay() < 12000 && !thunder()
+const weapon = () => {
+  const order = ['netherite_axe', 'diamond_axe', 'iron_axe', 'stone_axe', 'golden_axe', 'wooden_axe', 'diamond_sword', 'iron_sword', 'stone_sword', 'wooden_sword']
+  for (const n of order) { const it = bot.inventory.items().find((i) => i.name === n); if (it) return it }
+  return null
+}
+const cooldownOf = (it) => !it ? 300 : /_axe$/.test(it.name) ? (/wooden|stone/.test(it.name) ? 1250 : 1100) : 650
+function mobsNear (range, re) {
+  const me = bot.entity.position
+  return Object.values(bot.entities).filter((e) => e !== bot.entity && e.name && re.test(e.name) &&
+    e.position.distanceTo(me) <= range && Math.abs(e.position.y - me.y) < 6 && (e.metadata ? true : true))
+    .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))
+}
+const ignoreMob = new Map() // mobs it can't get to: leave them alone for a while
+
+let surviving = null // what it is doing to stay alive right now, or null
+let pausedCmd = null // the command it was doing before, to start again after
+let lastCmd = null // the command being started (set by runCommand)
+function runCommand (who, word, args) {
+  lastCmd = { who, word, args }
+  return Promise.resolve(commands[word](who, args)).catch((err) => log(`Command failed: ${err.message}`))
+}
+function takeOver (what) {
+  surviving = what
+  if (job && job.name !== 'follow') {
+    if (job.cmd && !pausedCmd) pausedCmd = job.cmd
+    job.cancelled = true
+    job = null
+  }
+  bot.pathfinder.setGoal(null)
+  bot.clearControlStates()
+}
+function giveBack () {
+  surviving = null
+  bot.clearControlStates()
+  if (moves) bot.pathfinder.setMovements(moves)
+  if (job && job.name === 'follow' && !job.cancelled) { bot.pathfinder.setGoal(job.goal, true); return }
+  if (pausedCmd && !job) {
+    const c = pausedCmd
+    pausedCmd = null
+    log(`Going back to: ${c.word} ${c.args.join(' ')}`)
+    runCommand(c.who, c.word, c.args)
+  }
+}
+function calmMoves () { // walk only: no digging, no building (for fights and hunting)
+  if (!pickMoves) { pickMoves = makeMovements(); pickMoves.canDig = false; pickMoves.allow1by1towers = false; pickMoves.scafoldingBlocks = [] }
+  return pickMoves
+}
+
+// ----- eating -----
+let eating = false
+async function eatIfNeeded (force = false) {
+  if (eating || bot.food >= 20) return false
+  const hungry = bot.food <= 14 || (bot.health < 16 && bot.food < 20) || force
+  if (!hungry || bot.targetDigBlock || bot.currentWindow) return false
+  let list = goodFood()
+  if (!list.length && bot.food <= 6) list = foodItems().filter((i) => i.name === 'rotten_flesh' || i.name === 'chicken')
+  if (!list.length) return false
+  const pts = (i) => { const f = bot.registry.foodsByName[i.name]; return f.foodPoints + f.saturation }
+  // the food that fills it without much waste: biggest that still fits, or else the smallest
+  const room = 20 - bot.food
+  list.sort((a, b) => pts(b) - pts(a))
+  const pick = list.find((i) => bot.registry.foodsByName[i.name].foodPoints <= room) || list[list.length - 1]
+  eating = true
+  try {
+    const held = bot.heldItem
+    await bot.equip(pick, 'hand')
+    log(`Eating ${pick.name} (food ${bot.food}, health ${Math.round(bot.health)})`)
+    await bot.consume()
+    if (held && held.name !== pick.name) { const again = bot.inventory.items().find((i) => i.name === held.name); if (again) await bot.equip(again, 'hand').catch(() => {}) }
+    return true
+  } catch (e) {
+    log(`Couldn't eat: ${e.message}`)
+    return false
+  } finally { eating = false }
+}
+
+// ----- fighting -----
+async function hit (mob) {
+  await bot.lookAt(mob.position.offset(0, (mob.height || 1.6) * 0.8, 0), true)
+  bot.attack(mob)
+}
+// Melee one mob until it is dead, gone, or it's no longer safe. Returns 'won', 'gone', 'run' or 'stuck'.
+async function fightMob (mob, why, maxDist = 20) {
+  const w = weapon()
+  if (w) await bot.equip(w, 'hand').catch(() => {})
+  const cd = cooldownOf(w)
+  bot.pathfinder.setMovements(calmMoves())
+  const started = Date.now()
+  let lastHit = 0
+  let noProgress = Date.now()
+  let best = 99
+  const isCreeper = mob.name === 'creeper'
+  log(`Fighting a ${mob.name}${why ? ` (${why})` : ''}`)
+  try {
+    while (Date.now() - started < 40000) {
+      if (!mob.isValid || !bot.entities[mob.id]) return 'won'
+      if (bot.health <= 6) return 'run'
+      const d = bot.entity.position.distanceTo(mob.position)
+      if (d > maxDist) return 'gone'
+      if (d < best - 0.5) { best = d; noProgress = Date.now() }
+      if (d > 3 && Date.now() - noProgress > 6000) { ignoreMob.set(mob.id, Date.now()); return 'stuck' }
+      if (d > 2.9) {
+        bot.pathfinder.setGoal(new goals.GoalFollow(mob, 1.5), true)
+      } else {
+        bot.pathfinder.setGoal(null)
+        noProgress = Date.now(); best = d
+        const ready = Date.now() - lastHit >= cd
+        if (ready) {
+          // jump first when there is time, and hit while falling: a critical hit (1.5x)
+          if (!isCreeper && bot.entity.onGround && d > 1.6) {
+            bot.setControlState('jump', true)
+            await sleep(80)
+            bot.setControlState('jump', false)
+            for (let t = 0; t < 8 && bot.entity.velocity.y > 0; t++) await sleep(50)
+          }
+          if (mob.isValid) { await hit(mob); lastHit = Date.now() }
+          if (isCreeper) { // hit and back off: the knock-back and the distance stop the blast
+            bot.setControlState('back', true); bot.setControlState('sprint', false)
+            await sleep(700)
+            bot.setControlState('back', false)
+          }
+        } else {
+          await bot.lookAt(mob.position.offset(0, (mob.height || 1.6) * 0.8, 0), true).catch(() => {})
+          if (isCreeper && d < 2.5) { bot.setControlState('back', true); await sleep(150); bot.setControlState('back', false) }
+        }
+      }
+      await sleep(50)
+    }
+    return 'gone'
+  } finally { bot.pathfinder.setGoal(null); bot.clearControlStates() }
+}
+// Run from a mob until it's far away (or a few seconds pass).
+async function runFrom (mob, secs = 10) {
+  log(`Running away from a ${mob.name} (health ${Math.round(bot.health)})`)
+  bot.pathfinder.setMovements(calmMoves())
+  const until = Date.now() + secs * 1000
+  try {
+    while (Date.now() < until && mob.isValid && bot.entities[mob.id]) {
+      const d = bot.entity.position.distanceTo(mob.position)
+      if (d > 16) return true
+      bot.setControlState('sprint', true)
+      bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(mob, 18)), true)
+      await sleep(250)
+    }
+    return !mob.isValid
+  } finally { bot.pathfinder.setGoal(null); bot.clearControlStates() }
+}
+
+// ----- night shelter: a hole 3 deep with a lid, filled back in the morning -----
+let shelter = null // { top: Vec3 (where it stood), since }
+function shelterSpotOk (feet) {
+  for (let dy = 1; dy <= 3; dy++) {
+    const b = at(feet, 0, -dy, 0)
+    if (!b || !NATURAL.test(b.name)) return false
+    for (const [dx, dz] of SIDES) {
+      const s = at(feet, dx, -dy, dz)
+      if (!s || !solid(s) || isWater(s) || isLava(s) || /sand|gravel|powder/.test(s.name)) return false
+    }
+  }
+  // open natural ground only: nothing built (walls, houses, paths) right next to it
+  for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) for (let dy = -3; dy <= 2; dy++) {
+    if (!dx && !dz) continue
+    const b = at(feet, dx, dy, dz)
+    if (b && solid(b) && !NATURAL.test(b.name) && !/_log$|leaves|grass|fern|flower/.test(b.name)) return false
+  }
+  const floor = at(feet, 0, -4, 0)
+  return floor && solid(floor) && !isLava(floor) && !underPlayer(feet.offset(0, -1, 0)) && !nearLava(feet.offset(0, -3, 0))
+}
+function findShelterSpot () {
+  const me = feetPos()
+  const spots = []
+  for (let dx = -8; dx <= 8; dx++) for (let dz = -8; dz <= 8; dz++) for (let dy = -2; dy <= 2; dy++) {
+    const p = me.offset(dx, dy, dz)
+    if (p.y - 4 < DEEP_Y - 10) continue
+    if (standable(p) && shelterSpotOk(p)) spots.push(p)
+  }
+  // dirt all the way down is best: it can be put back exactly as it was
+  const dirtDeep = (p) => [1, 2, 3].every((dy) => /dirt|grass|podzol|mycelium/.test(at(p, 0, -dy, 0).name))
+  spots.sort((a, b) => (dirtDeep(b) - dirtDeep(a)) || (a.distanceTo(me) - b.distanceTo(me)))
+  return spots[0] || null
+}
+async function makeShelter () {
+  const spot = findShelterSpot()
+  if (!spot) { log('No good ground for a shelter here'); return false }
+  log(`Going into the ground for the night at ${fmt(spot)}`)
+  bot.pathfinder.setMovements(calmMoves())
+  if (feetPos().distanceTo(spot) > 0.5) {
+    try { await walk(new goals.GoalBlock(spot.x, spot.y, spot.z), 15000) } catch (e) {}
+  }
+  bot.pathfinder.setMovements(moves)
+  if (!feetPos().equals(spot)) { log('Couldn\'t get to the shelter spot'); return false }
+  await centerOnBlock(spot)
+  shelter = { top: spot.clone(), since: Date.now(), dug: [] }
+  for (let dy = 1; dy <= 3; dy++) {
+    const b = at(spot, 0, -dy, 0)
+    // put back the same kind of block: dirt for dirt and grass, cobblestone for stone
+    shelter.dug.unshift(/dirt|grass|podzol|mycelium/.test(b.name) ? 'dirt' : /^(stone|deepslate)$/.test(b.name) ? (b.name === 'stone' ? 'cobblestone' : 'cobbled_deepslate') : b.name)
+    await holdBestToolFor(b)
+    try { await bot.dig(b, true) } catch (e) { log(`Couldn't dig the shelter: ${e.message}`); break }
+    await waitFor(() => bot.entity.onGround && feetPos().y <= spot.y - dy, 2000)
+  }
+  const inHole = feetPos().y === spot.y - 3
+  if (!inHole) { log('The shelter hole did not work out'); await leaveShelter(); return false }
+  // lid: a block at the top of the hole, against the side of the ground next to it
+  const lid = spot.offset(0, -1, 0)
+  const blk = climbBlock()
+  if (!blk) { log('No block for the lid'); return true }
+  await bot.equip(blk, 'hand')
+  for (const [dx, dz] of SIDES) {
+    const ref = at(lid, dx, 0, dz)
+    if (!ref || !solid(ref)) continue
+    try { await bot.placeBlock(ref, new Vec3(-dx, 0, -dz)) } catch (e) {}
+    if (await waitFor(() => solid(at(lid)), 800)) break
+  }
+  log(solid(at(lid)) ? 'Closed in for the night' : 'Couldn\'t close the lid')
+  return true
+}
+// Come out: dig the lid and build back up, filling the hole with the blocks it dug out.
+async function leaveShelter () {
+  if (!shelter) return
+  const topY = shelter.top.y
+  log('Coming out of the shelter')
+  refill = { list: shelter.dug || [], base: topY - 3 } // bottom first, one block per level
+  try {
+    for (let tries = 0; tries < 3 && feetPos().y < topY; tries++) await climbUp(null, 4, topY)
+  } finally { refill = null }
+  if (feetPos().y >= topY) shelter = null
+}
+const inShelter = () => shelter && feetPos().y < shelter.top.y && Math.abs(feetPos().x - shelter.top.x) < 1 && Math.abs(feetPos().z - shelter.top.z) < 1
+
+// ----- food: hunting -----
+async function huntFood (wantPoints, j) {
+  const pointsNow = () => goodFood().reduce((n, i) => n + bot.registry.foodsByName[i.name].foodPoints * i.count, 0)
+  const started = Date.now()
+  while (pointsNow() < wantPoints && Date.now() - started < 180000) {
+    if (j && j.cancelled) return false
+    const prey = mobsNear(48, ANIMALS).filter((e) => !(Date.now() - (ignoreMob.get(e.id) || 0) < 60000))[0]
+    if (!prey) { log('No animals near me'); return pointsNow() > 0 }
+    const r = await fightMob(prey, 'food', 56)
+    if (r === 'won') { await sleep(400); await pickUpItems(prey.position.clone(), j, 5) }
+    if (r === 'run') return false
+    if (r !== 'won') ignoreMob.set(prey.id, Date.now())
+    await sleep(200)
+  }
+  return pointsNow() >= wantPoints
+}
+
+// ----- the loop -----
+let deathSpot = null
+let lastShelterTry = 0
+function startSurvival () {
+  let busy = false
+  setInterval(async () => {
+    if (busy || !bot.entity || unsticking || bot.health <= 0) return
+    busy = true
+    try { await surviveTick() } catch (e) { log(`Staying alive: ${e.message}`); surviving = null } finally { busy = false }
+  }, 300)
+}
+async function surviveTick () {
+  // 1. monsters
+  const me = bot.entity.position
+  const threats = mobsNear(16, FIGHT).filter((e) => !(Date.now() - (ignoreMob.get(e.id) || 0) < 30000) &&
+    (e.name === 'skeleton' || e.name === 'stray' || e.name === 'bogged' || e.name === 'pillager' ? e.position.distanceTo(me) < 14 : e.position.distanceTo(me) < 8))
+  const scary = mobsNear(12, RUN_FROM)[0]
+  if (scary) { takeOver('run'); await runFrom(scary); giveBack(); return }
+  if (threats.length && !inShelter()) {
+    const mob = threats[0]
+    const armed = !!weapon()
+    const weak = bot.health <= 8 || (!armed && (isNight() || threats.length > 1))
+    const creeperAvoid = mob.name === 'creeper' && (bot.health < 16 || !armed || threats.length > 1)
+    takeOver('fight')
+    let r = (weak || creeperAvoid) ? 'run' : await fightMob(mob)
+    if (r === 'run') await runFrom(mob)
+    if (r === 'won') log(`Killed the ${mob.name}`)
+    giveBack()
+    return
+  }
+  // 2. eat
+  if (bot.food < 20 && !eating && (bot.food <= 14 || bot.health < 16)) {
+    if (await eatIfNeeded()) return
+  }
+  // 3. night: get into a shelter (not while following a player: it stays with them and fights)
+  if (isNight() && !shelter && !(job && (job.name === 'follow' || job.upATree)) && Date.now() - lastShelterTry > 15000 && bot.entity.onGround && !inWater()) {
+    lastShelterTry = Date.now()
+    takeOver('shelter')
+    if (!(await makeShelter())) giveBack() // no shelter: carry on (it will still fight), try again soon
+    return
+  }
+  if (shelter) {
+    const stayed = Date.now() - shelter.since
+    const monsterNear = mobsNear(8, FIGHT).length > 0
+    if (!inShelter()) { shelter = null; if (surviving === 'shelter') giveBack(); return }
+    // leave in full daylight with no monster near; never sit in there for more than 11 minutes
+    if ((fullDay() && !monsterNear) || stayed > 11 * 60000) { await leaveShelter(); giveBack(); return }
+    return
+  }
+  // 4. hungry and nothing to eat, in the day: go hunting
+  if (bot.food <= 10 && !goodFood().length && !isNight() && !(job && job.name === 'follow') && surviving !== 'hunt') {
+    if (mobsNear(48, ANIMALS).length === 0) return
+    takeOver('hunt')
+    bot.chat("I'm hungry, getting some food.")
+    await huntFood(24, { cancelled: false }) // raw meat fills only 3: enough to eat up and keep a little
+    for (let k = 0; k < 8 && bot.food < 18 && goodFood().length; k++) if (!(await eatIfNeeded(true))) break
+    giveBack()
+    return
+  }
+  // 5. after dying: go back for its things in the day, with some health (3 tries, items last 5 min)
+  if (deathSpot && !job && fullDay() && bot.health >= 10 && Date.now() - deathSpot.t < 280000 && deathSpot.tries < 3) {
+    deathSpot.tries++
+    takeOver('items')
+    log(`Going back for my things at ${fmt(deathSpot.p)} (try ${deathSpot.tries})`)
+    const j = newJob('items')
+    const ok = await goTo({ x: deathSpot.p.x, y: deathSpot.p.y, z: deathSpot.p.z }, j, 2)
+    if (ok) { await pickUpItems(deathSpot.p, j, 8); deathSpot = null }
+    if (job === j) job = null
+    giveBack()
+  }
+}
+
 const commands = {
-  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], make tools'),
+  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, make tools'),
   make: async (who, args) => {
     if (!/^tools?$/i.test(args[0] || '')) return bot.chat('I can make: tools. Say: make tools')
     const j = newJob('tools')
@@ -1240,7 +1585,17 @@ const commands = {
   },
   get: async (who, args) => {
     const what = (args[0] || '').toLowerCase()
-    if (what !== 'wood' && what !== 'logs') return bot.chat('I can get: wood. Say: get wood 16')
+    if (what === 'food') {
+      const j = newJob('food')
+      bot.chat('Getting food.')
+      const ok = await huntFood(20, j)
+      if (j.cancelled) return
+      const n = goodFood().reduce((a, i) => a + i.count, 0)
+      bot.chat(ok ? `Got food. I have ${n} food now.` : n ? `I got some food (I have ${n}).` : "I couldn't find any animals.")
+      if (job === j) job = null
+      return
+    }
+    if (what !== 'wood' && what !== 'logs') return bot.chat('I can get: wood, food. Say: get wood 16')
     const n = Math.max(1, Math.min(256, Number(args[1]) || 16))
     const j = newJob('wood')
     bot.chat(`Getting ${n} wood.`)
@@ -1301,6 +1656,7 @@ bot.once('spawn', () => {
   bot.pathfinder.tickTimeout = 20 // smooth movement (v1)
   startSafety()
   startWatchdog()
+  startSurvival()
   // 26.1: inventory clicks sent back to back get lost (a stick craft left one plank in the grid and the
   // sticks arrived late or never). A short pause around each click fixed it every time in tests.
   const click = bot.clickWindow.bind(bot)
@@ -1309,7 +1665,7 @@ bot.once('spawn', () => {
   try {
     const r = JSON.parse(require('fs').readFileSync(RESUME_FILE, 'utf8'))
     require('fs').unlinkSync(RESUME_FILE)
-    if (r.job === 'tools' && Date.now() - r.t < 120000) setTimeout(() => { log('Carrying on: make tools'); commands.make(r.who || '', ['tools']) }, 4000)
+    if (r.job === 'tools' && Date.now() - r.t < 120000) setTimeout(() => { log('Carrying on: make tools'); runCommand(r.who || '', 'make', ['tools']) }, 4000)
   } catch (e) {}
   // Never dig out the block it stands on when there's a long drop or lava under it (v1 fix).
   const dig = bot.dig.bind(bot)
@@ -1328,13 +1684,21 @@ bot.once('spawn', () => {
 bot.on('chat', (username, message) => {
   if (username === bot.username) return
   const [word, ...args] = message.trim().split(/\s+/)
-  const cmd = commands[(word || '').toLowerCase()]
-  if (!cmd) return
+  const w = (word || '').toLowerCase()
+  if (!commands[w]) return
   log(`${username}: ${message}`)
-  Promise.resolve(cmd(username, args)).catch((err) => log(`Command failed: ${err.message}`))
+  runCommand(username, w, args)
 })
 
-bot.on('death', () => { log('I died. Respawning.'); stopAll() })
+bot.on('death', () => {
+  log(`I died at ${fmt(bot.entity.position)}. Respawning.`)
+  const p = bot.entity.position.floored()
+  // go back for its things later, unless it died in lava or deep down
+  deathSpot = (p.y >= DEEP_Y && !inLava()) ? { p, t: Date.now(), tries: 0 } : null
+  shelter = null
+  surviving = null
+  stopAll()
+})
 bot.on('kicked', (reason) => log('Kicked: ' + JSON.stringify(reason)))
 bot.on('error', (err) => log('Error: ' + err.message))
 bot.on('end', (reason) => { log('Disconnected: ' + reason); process.exit(1) })

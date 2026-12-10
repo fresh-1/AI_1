@@ -1,9 +1,9 @@
 // AIBotV2 movement test course: commands to build it (all lanes, or one lane to reset it).
 // Area x 70..110, z 19..95, floor y 70 (stand at y 71). One station per walled lane.
-const X0 = 70; const X1 = 110; const Z0 = 19; const Z1 = 109
+const X0 = 70; const X1 = 110; const Z0 = 19; const Z1 = 127
 const lane = (i) => ({ z0: 20 + 6 * i, z1: 24 + 6 * i, zc: 22 + 6 * i })
 const LANES = {
-  pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11, trees: 13, crafting: 14
+  pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11, trees: 13, crafting: 14, arena: 15, farm: 16, field: 17
 }
 const f = (x0, y0, z0, x1, y1, z1, b, mode = '') => `fill ${x0} ${y0} ${z0} ${x1} ${y1} ${z1} minecraft:${b}${mode ? ' ' + mode : ''}`
 
@@ -50,12 +50,16 @@ const STATIONS = {
   wall: ({ z0, z1 }) => [f(88, 71, z0, 89, 78, z1, 'stone')],
   // 7b: a small cave (roofed tunnel) straight ahead, open ground beside it
   // Three real trees, and a log wall with no leaves (a "house") it must never cut.
-  trees: ({ zc }) => ['place feature minecraft:oak 80 71 ' + zc, 'place feature minecraft:birch 88 71 ' + zc,
+  trees: ({ z0, z1, zc }) => [f(X0, 67, z0, X1, 69, z1, 'dirt'), 'place feature minecraft:oak 80 71 ' + zc, 'place feature minecraft:birch 88 71 ' + zc,
     'place feature minecraft:oak 96 71 ' + zc, 'place feature minecraft:jungle_tree 101 71 ' + zc,
     f(105, 71, zc - 1, 105, 74, zc + 1, 'oak_log')],
   // Two trees and a stone boulder in the open: start with nothing, end with stone tools.
   crafting: ({ zc }) => ['place feature minecraft:oak 80 71 ' + zc, 'place feature minecraft:birch 87 71 ' + zc,
     f(96, 71, zc - 1, 99, 72, zc + 1, 'stone')],
+  // Staying alive: empty lanes; the test summons the mobs/animals and sets the time.
+  arena: () => [],
+  farm: () => [],
+  field: ({ z0, z1 }) => [f(X0, 67, z0, X1, 69, z1, 'dirt')], // plains: dirt under the grass
   cave: ({ z0 }) => [f(85, 71, z0, 95, 76, z0 + 5, 'stone'), f(85, 71, z0 + 2, 95, 73, z0 + 4, 'air')]
 }
 
@@ -65,10 +69,13 @@ function laneCommands (name) {
   const z1 = name === 'cave' ? l.z0 + 8 : l.z1 // the cave lane is wider (9)
   return [...blankLane(l.z0, z1), ...STATIONS[name]({ ...l, z1 })]
 }
+// Solid end walls and floor along the whole course, so no strip between lanes is left open.
+const ENDS = [f(X0 - 1, 60, Z0, X0 - 1, 78, Z1, 'stone_bricks'), f(X1 + 1, 60, Z0, X1 + 1, 78, Z1, 'stone_bricks'),
+  f(X0, 60, 95, X1, 69, 97, 'stone'), f(X0, 70, 95, X1, 70, 97, 'grass_block'), f(X0, 71, 95, X1, 78, 97, 'stone_bricks')]
 function allCommands () {
-  const out = []
+  const out = [...ENDS]
   for (const name of Object.keys(LANES)) out.push(...laneCommands(name))
   return out
 }
-module.exports = { LANES, lane, laneCommands, allCommands }
+module.exports = { LANES, lane, laneCommands, allCommands, ENDS }
 if (require.main === module) console.log(allCommands().join('\n'))

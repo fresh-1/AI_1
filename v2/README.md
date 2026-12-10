@@ -24,6 +24,23 @@ A small Minecraft bot that only moves, and moves safely. No wood, mining, crafti
   (never goes into caves), then makes a stone pickaxe and a stone axe (the axe is also its weapon).
   It picks the crafting table back up and carries it. If the server and the bot ever disagree about
   its inventory (a Minecraft 26.1 problem), it says so, rejoins, and carries on by itself.
+- `get food` - hunts cows, pigs, sheep, rabbits (and chickens) nearby with its axe and picks up the meat.
+
+## Staying alive (always on, no command needed)
+
+It pauses what it is doing, deals with it, then goes back to the job by itself:
+- **Eating:** eats when its food bar is at 14 or less, or when it is hurt. It skips bad food (rotten
+  flesh, spider eyes, raw chicken) unless it is starving.
+- **Hungry with no food** (in the day): hunts animals, eats, and keeps a little meat.
+- **Monsters:** fights zombies, skeletons, spiders and the like with its best axe (or sword), with
+  jump hits. Creepers: hit and back off. It runs away instead when its health is low, when it has no
+  weapon at night or against a group, and always from strong mobs (warden, ravager, ...).
+- **Night and thunderstorms:** digs 3 blocks into natural ground near where it is, closes the hole
+  over its head, and waits there. In full daylight with no monster near, it climbs out and fills the
+  hole back in. It never sits in there more than 11 minutes. (When it is following you it stays with
+  you and fights instead.)
+- **After dying:** goes back for its things in the day if it has enough health (3 tries, items only
+  last 5 minutes). Not if it died in lava or deep underground.
 - `help` - lists the commands
 
 ## How it stays safe
@@ -58,11 +75,13 @@ gives it dirt and cobblestone.
 
 ## Test course
 
-There's a test course in the world at x 70 to 110, z 19 to 109 (floor y 70), 14 lanes:
+There's a test course in the world at x 70 to 110, z 19 to 127 (floor y 70), 17 lanes:
 pit, roofed pockets (stone / gravel / water above), pillar with a player on top, cliff down and up,
 gap, river, high jump into water, jump trap (rock beside the water), lava, ravine edge, wall, cave,
 trees (oak, birch, a tall jungle tree, and a log wall with no leaves it must not cut), and crafting
-(two trees and a stone boulder: it starts with an empty inventory and must end with stone tools).
+(two trees and a stone boulder: it starts with an empty inventory and must end with stone tools),
+plus three empty lanes for staying alive: the test summons a zombie, a skeleton, a creeper or two
+zombies (arena), cows with the bot starving (farm), or sets the time to night (field).
 
 To run the tests again (server running, AIBotV2 online): `node test-course/run.js build` rebuilds the
 course, `node test-course/run.js` runs all stations (or name some: `node test-course/run.js gap river`).
