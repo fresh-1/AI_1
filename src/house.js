@@ -284,7 +284,11 @@ function createHouseBuilder (bot, s, village = null) {
   function logTest () {
     if (!site || !site.wood) return isLog
     const own = `${site.wood}_log`
-    if (s.findNear(own, 48, 15000)) return (name) => name === own
+    // (Only logs it can reach count: trunks left hanging in the air kept the house on acacia with no
+    // acacia it could chop.)
+    const ownIds = [bot.registry.blocksByName[own]?.id].filter((x) => x !== undefined)
+    const reachable = bot.findBlocks({ matching: ownIds, maxDistance: 48, count: 40 }).some((p) => !s.logReachable || s.logReachable(p))
+    if (reachable) return (name) => name === own
     // None of its own wood growing within 48 blocks: finish with the kind that grows here (Faze 2026-12-10:
     // "I will give you all perm, but you have to make it all done before 6AM": the acacia by the house ran out
     // and every trip went far). The old kind already built in still counts.

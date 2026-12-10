@@ -516,8 +516,20 @@ function addTimeouts () {
   bot.pathfinder.goto = async (goal, ms = WALK_TIMEOUT_MS) => {
     const restore = useGentlePath(goal)
     const started = Date.now()
+    // The path-finder's goto counts an empty path as arriving: with no way at all (in water, boxed in) it
+    // "got there" at once without moving. Seen: "cant click the bed" every night, 10 blocks from the bed.
+    const arrived = async (p) => {
+      const r = await p
+      const at = bot.entity.position.floored()
+      if (goal && typeof goal.isEnd === 'function' && !goal.isEnd(at) && !goal.isEnd(bot.entity.position)) {
+        const e = new Error('No path to the goal! (the path-finder found an empty path)')
+        e.name = 'NoPath'
+        throw e
+      }
+      return r
+    }
     try {
-      return await withTimeout(goto(goal), ms, 'walking', () => bot.pathfinder.setGoal(null))
+      return await withTimeout(arrived(goto(goal)), ms, 'walking', () => bot.pathfinder.setGoal(null))
     } catch (err) {
       // No way there with the normal settings (Faze: "if it fails to find the path but there's still a way
       // by placing blocks or breaking blocks, let the AI do it"): plan once more, this time also building
@@ -542,7 +554,7 @@ function addTimeouts () {
         return r
       }
       try {
-        return await withTimeout(goto(goal), left, 'walking', () => bot.pathfinder.setGoal(null))
+        return await withTimeout(arrived(goto(goal)), left, 'walking', () => bot.pathfinder.setGoal(null))
       } finally {
         bot.placeBlock = place
         bot.pathfinder.thinkTimeout = think

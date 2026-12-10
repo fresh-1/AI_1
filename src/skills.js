@@ -3285,6 +3285,7 @@ function createSkills (bot) {
     say,
     explore,
     collect,
+    logReachable,
     pickUpNearbyItems,
     craft,
     ensurePlanks,

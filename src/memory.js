@@ -42,6 +42,10 @@ function createMemory (bot, s, village) {
   function remember (type, pos, quiet = false) {
     const p = pos.floored()
     if (places.some((pl) => pl.type === type && !pl.done && new Vec3(pl.x, pl.y, pl.z).distanceTo(p) < SAME_PLACE)) return
+    // A wood it just found empty (only logs it can't reach left): not "found" again for 20 minutes (it went
+    // back and forth: found, walked there, nothing, found again).
+    if (type.endsWith(' wood') && places.some((pl) => pl.type === type && pl.done && pl.doneAt && Date.now() - pl.doneAt < 20 * 60000 &&
+      new Vec3(pl.x, pl.y, pl.z).distanceTo(p) < SAME_PLACE)) return
     places.push({ type, x: p.x, y: p.y, z: p.z, found: new Date().toISOString(), seen: true })
     save()
     console.log(`[memory] Found a ${type} at ${p}`)
@@ -106,6 +110,7 @@ function createMemory (bot, s, village) {
     const pl = places.find((p) => p.type === type && !p.done && Math.hypot(p.x - pos.x, p.y - pos.y, p.z - pos.z) < SAME_PLACE)
     if (!pl) return
     pl.done = true
+    pl.doneAt = Date.now()
     save()
     console.log(`[memory] Done with the ${type} at ${pl.x}, ${pl.y}, ${pl.z}`)
   }
