@@ -431,8 +431,18 @@ function suffocationGuard () {
     unburying = true
     try {
       console.log(`[bot] ${stuck.name} fell on me, digging it out`)
+      // Stop the path-finder too: its own digging and this one cancelled each other ("Digging aborted" 8
+      // times in 2 s) and it suffocated under gravel with its head free to dig.
+      bot.pathfinder.setGoal(null)
       bot.stopDigging()
-      await bot.dig(stuck, true)
+      for (let i = 0; i < 12; i++) {
+        const h = bot.blockAt(bot.entity.position.offset(0, 1.62, 0))
+        const f = bot.blockAt(bot.entity.position.offset(0, 0.2, 0))
+        const b = [h, f].find((x) => x && x.boundingBox === 'block' && x.diggable && /gravel|sand|concrete_powder/.test(x.name))
+        if (!b) break
+        bot.pathfinder.setGoal(null)
+        await bot.dig(b, true).catch(() => {})
+      }
     } catch (err) { /* try again next time */ } finally { unburying = false }
   }, 300)
 }
