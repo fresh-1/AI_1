@@ -757,6 +757,7 @@ function createHouseBuilder (bot, s, village = null) {
   }
 
   return {
+    isReserved,
     hasSite: () => !!site,
     isBuilt: () => !!(site && site.finished),
     isFurnished: () => !!(site && site.furnished),

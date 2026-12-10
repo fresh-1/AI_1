@@ -11,6 +11,7 @@ const { createBase } = require('./base')
 const { startDashboard } = require('./dashboard')
 const { createVillage } = require('./village')
 const { createMemory } = require('./memory')
+const { createBlackBox } = require('./blackbox')
 // In a console window: easier-to-read coloured lines with icons (log files keep the plain lines).
 require('./pretty').installPrettyConsole()
 const config = { ...require('../config.json') }
@@ -42,6 +43,7 @@ setInterval(() => {
 }, 5000).unref()
 let village = null
 let memory = null
+let blackBox = null
 
 bot.once('spawn', () => {
   // Keep a hair's breadth (0.01 block) between the bot and walls. With the exact player width,
@@ -128,6 +130,7 @@ bot.once('spawn', () => {
     return (bot.blockAt(block.position.offset(0, 1, 0))?.name || '').includes('water') ? 60 : 0
   })
   const house = createHouseBuilder(bot, skills, village)
+  blackBox = createBlackBox(bot, { house })
   const base = createBase(bot, skills)
   brain = createBrain(bot, skills, house, village, base)
   memory = createMemory(bot, skills, village)
@@ -563,7 +566,11 @@ function pauseBrain () {
 }
 
 const commands = {
-  help: () => bot.chat('Commands: play, stop, status, plan, places, learned, inventory, come, follow, where, village (stand in the village I should live in)'),
+  help: () => bot.chat('Commands: play, stop, status, plan, places, learned, inventory, come, follow, where, village (stand in the village I should live in), blackbox (save what just happened)'),
+  blackbox: () => {
+    const f = blackBox && blackBox.save('asked in chat')
+    bot.chat(f ? 'Saved what happened in the last minute (blackbox folder).' : 'Could not save the black box.')
+  },
   learned: () => {
     const l = brain.learned().lessons
     bot.chat(l.length ? ('What I learned: ' + l.slice(-4).join(' | ')).slice(0, 250) : "I haven't learned anything yet.")

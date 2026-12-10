@@ -4,6 +4,7 @@
 
 // [kind, icon, test]: the first match wins.
 const RULES = [
+  ['danger', '🚨', /^\[ALARM\]/],
   ['goal', '🎯', /\[brain\] New goal:/],
   ['danger', '💀', /died|death|drown|in lava|running out of air|on fire/i],
   ['learn', '💡', /^\[learn\]/],
