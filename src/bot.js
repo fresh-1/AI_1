@@ -124,6 +124,14 @@ bot.once('spawn', () => {
   // Keep off the rim of a drop it died falling into (see learn.js fallEdge).
   // (Drops it only saw cost less than ones it died in: 100 on hundreds of rim blocks made paths to nearby
   // trees take too long to work out.)
+  // Deep down (below y 52) costs more on paths unless the job is down there (mining, its base, its things):
+  // with no pickaxe it walked into the big cave by the house looking for wood and food, and skeletons
+  // there killed it again and again (black box: y 17-27, "gather wood", "find food").
+  const DEEP_JOBS = /mine|iron|coal|diamond|stone|base|come up|go up|get my things|rest underground|cave/
+  moves.exclusionAreasStep.push((block) => {
+    if (!block || block.position.y >= 52 || bot.entity.position.y < 40) return 0
+    return DEEP_JOBS.test(bot.currentGoal || '') ? 0 : 30
+  })
   // Only the rim costs more on paths (not the floor of a drop): with the floor too, getting home from inside
   // the ravine made the path-finder search so far that the bot ran out of memory in 90 s.
   moves.exclusionAreasStep.push((block) => {
