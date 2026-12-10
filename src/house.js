@@ -117,7 +117,7 @@ function createHouseBuilder (bot, s, village = null) {
   function loadSite () {
     try {
       const data = JSON.parse(fs.readFileSync(SAVE_FILE, 'utf8'))
-      const loaded = { origin: new Vec3(data.x, data.y, data.z), finished: !!data.finished, furnished: !!data.furnished, wood: data.wood }
+      const loaded = { origin: new Vec3(data.x, data.y, data.z), finished: !!data.finished, furnished: !!data.furnished, wood: data.wood, oldWoods: data.oldWoods || [] }
       if ((data.version || 1) < VERSION) {
         // Built with an older design: renovate it (wrong blocks get dug out and replaced).
         console.log(`[house] Renovating the house at ${loaded.origin} to design v${VERSION}`)
@@ -137,6 +137,7 @@ function createHouseBuilder (bot, s, village = null) {
       y: site.origin.y,
       z: site.origin.z,
       wood: site.wood,
+      oldWoods: site.oldWoods || [],
       finished: site.finished,
       furnished: site.furnished
     }
@@ -177,7 +178,9 @@ function createHouseBuilder (bot, s, village = null) {
   function matches (block, material, facing) {
     if (!block) return false
     if (!WOODEN.includes(material)) return block.name === material
-    if (block.name !== woodName(material)) return false
+    // Wood already built in from an earlier kind counts too (Faze 2026-12-10 let it finish with another wood
+    // when its own ran out nearby).
+    if (![site.wood, ...(site.oldWoods || [])].some((w) => block.name === `${w}_${material}`)) return false
     if (material === MATERIAL.STAIRS || material === MATERIAL.SLAB) {
       // Stairs the wrong way round, or upside down, get dug out and put back right.
       const p = block.getProperties ? block.getProperties() : {}
@@ -281,10 +284,14 @@ function createHouseBuilder (bot, s, village = null) {
   function logTest () {
     if (!site || !site.wood) return isLog
     const own = `${site.wood}_log`
-    if (s.findNear(own, 48, 15000) || woodBuilt()) return (name) => name === own
+    if (s.findNear(own, 48, 15000)) return (name) => name === own
+    // None of its own wood growing within 48 blocks: finish with the kind that grows here (Faze 2026-12-10:
+    // "I will give you all perm, but you have to make it all done before 6AM": the acacia by the house ran out
+    // and every trip went far). The old kind already built in still counts.
     const here = bot.findBlock({ matching: (b) => isLog(b.name), maxDistance: 48 })
     if (here && woodOf(here.name) !== site.wood && s.count(own) + s.count(`${site.wood}_planks`) / 4 < 4) {
-      console.log(`[house] No ${site.wood} trees here and nothing built yet: the house will be ${woodOf(here.name)} wood`)
+      console.log(`[house] No ${site.wood} trees here: the rest of the house will be ${woodOf(here.name)} wood`)
+      if (woodBuilt()) site.oldWoods = [...new Set([...(site.oldWoods || []), site.wood])]
       site.wood = woodOf(here.name)
       saveSite()
     }
@@ -416,8 +423,9 @@ function createHouseBuilder (bot, s, village = null) {
       const other = mostWood()
       const ownNearby = s.findNear(`${site.wood}_log`, 48, 15000)
       // (Only while no wood is built in yet: one kind of wood for the whole house.)
-      if (other !== site.wood && !ownNearby && !woodBuilt() && s.count((n) => n === `${other}_log`) >= 8) {
+      if (other !== site.wood && !ownNearby && s.count((n) => n === `${other}_log`) >= 8) {
         console.log(`[house] No ${site.wood} wood around, switching the house to ${other}`)
+        if (woodBuilt()) site.oldWoods = [...new Set([...(site.oldWoods || []), site.wood])]
         site.wood = other
         saveSite()
         return ensureItem(material)
@@ -771,12 +779,13 @@ function createHouseBuilder (bot, s, village = null) {
       if (!site) return null
       const all = targets()
       let miss = 0
+      const byMaterial = {}
       for (const t of all) {
         const block = bot.blockAt(t.pos)
         if (!block) { miss = null; break }
-        if (!matches(block, t.material, t.facing)) miss++
+        if (!matches(block, t.material, t.facing)) { miss++; byMaterial[t.material] = (byMaterial[t.material] || 0) + 1 }
       }
-      return { origin: site.origin, version: VERSION, wood: site.wood, total: all.length, missing: miss, finished: !!site.finished, furnished: !!site.furnished }
+      return { origin: site.origin, version: VERSION, wood: site.wood, total: all.length, missing: miss, missingBy: byMaterial, finished: !!site.finished, furnished: !!site.furnished }
     },
     // Start over somewhere else (the old house stays standing; its save is kept as house-<x>_<z>.json).
     abandon: (why) => {

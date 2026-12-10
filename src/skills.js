@@ -3009,7 +3009,8 @@ function createSkills (bot) {
       // (if the ground is solid and dry) and close the top; the rock all round is the wall.
       const feet = bot.entity.position.floored()
       const below = [1, 2, 3].map((i) => bot.blockAt(feet.offset(0, -i, 0)))
-      if (below.every((b) => !unsafeBelow(b)) && !below.slice(0, 2).some((b) => /sand|gravel/.test(b.name))) {
+      // (Never under its house: holes it dug there became gaps in the floor that it then had to fill.)
+      if (below.every((b) => !unsafeBelow(b) && !reserved(b.position)) && !below.slice(0, 2).some((b) => /sand|gravel/.test(b.name))) {
         console.log(`[bot] Could not close ${gaps} gap(s) around me, digging down 2 blocks to rest instead`)
         for (const b of below.slice(0, 2)) { await bot.dig(b, true); await sleep(600) }
         for (let t = 0; t < 20 && !bot.entity.onGround; t++) await sleep(100)

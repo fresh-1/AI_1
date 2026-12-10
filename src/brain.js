@@ -774,7 +774,8 @@ function createBrain (bot, s, house, village = null, base = null) {
     {
       name: 'mine iron for tools',
       // Caves first (iron shows on their walls), otherwise it digs down.
-      needed: () => bot.time.timeOfDay < 10000 && gearMissing(IRON_TOOLS).length > 0 && s.hasAny(STONE_OR_BETTER) && ironNeeded(IRON_TOOLS) > s.count('raw_iron'), // (not in the evening: see 'go up before dark')
+      // (After the house: it died at y 17 on this trip and lost 61 logs. Stone tools build a house fine.)
+      needed: () => house.isBuilt() && bot.time.timeOfDay < 10000 && gearMissing(IRON_TOOLS).length > 0 && s.hasAny(STONE_OR_BETTER) && ironNeeded(IRON_TOOLS) > s.count('raw_iron'), // (not in the evening: see 'go up before dark')
       run: () => s.mineIron()
     },
     {
