@@ -321,8 +321,25 @@ async function walk (goal, ms = 30000) {
   const started = Date.now()
   let last = bot.entity.position.clone()
   let lastMove = Date.now()
+  let onPath
   const timeout = new Promise((resolve, reject) => {
     timer = setTimeout(() => { bot.pathfinder.setGoal(null); reject(new Error('took too long')) }, ms)
+    // While still thinking, the path-finder starts down its best guess so far. If that guess breaks or
+    // places blocks it can dig the bot into a hole or up a corner the wrong way (Faze saw this at a wall):
+    // stop and let goTo choose (tunnel, build up, plan with blocks) instead.
+    onPath = (r) => {
+      if (r.status !== 'partial' || bot.pathfinder.movements !== moves) return // plain walking only
+      // Only the wrong-way guesses: going down while the goal isn't lower, or up while it isn't higher.
+      const y0 = Math.floor(bot.entity.position.y)
+      const gy = goal.y === undefined || goal.y === null ? y0 : goal.y
+      const wrongWay = (n) => ((n.toBreak && n.toBreak.length) || (n.toPlace && n.toPlace.length)) &&
+        ((n.y < y0 && gy >= y0) || (n.y > y0 && gy <= y0))
+      if (r.path.some(wrongWay)) {
+        bot.pathfinder.setGoal(null)
+        reject(new Error('its first guess dug the wrong way'))
+      }
+    }
+    bot.on('path_update', onPath)
     check = setInterval(() => {
       if (bot.entity.position.distanceTo(last) > 0.5) { last = bot.entity.position.clone(); lastMove = Date.now(); return }
       const limit = Math.max(8000, bot.pathfinder.thinkTimeout + 4000) // not while it is still thinking
@@ -334,7 +351,7 @@ async function walk (goal, ms = 30000) {
   going.catch(() => {})
   try {
     await Promise.race([going, timeout])
-  } finally { clearTimeout(timer); clearInterval(check) }
+  } finally { clearTimeout(timer); clearInterval(check); bot.removeListener('path_update', onPath) }
   // With no way at all the path-finder "arrives" at once without moving (v1 found this): that's a failure.
   if (!goal.isEnd(bot.entity.position.floored())) throw new Error('no path')
 }
@@ -371,6 +388,7 @@ async function goTo (where, j, range = 2) {
       // Target is up high (on a pillar, a ledge, out of a pit): build itself up with blocks
       // (break the block above, place a block below), then step over.
       const up = target.y !== null ? target.y - bot.entity.position.y : 0
+      if (inWater()) { fails++; if (fails >= 6) return false; await getOutOfLiquid(j); continue } // swim out first
       const buildUp = up > 2 && hasBuildBlocks() && fails < 3
       // A wall straight ahead, target at about the same height: tunnel through (faster than planning again).
       if (Math.abs(up) <= 1 && await tunnelThrough(target, j)) continue

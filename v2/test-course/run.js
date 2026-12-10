@@ -55,7 +55,8 @@ const TESTS = {
   trap: { lane: 'trap', bot: [82, 91, L('trap').zc], say: `goto 100 71 ${L('trap').zc}`, goal: [100, 71, L('trap').zc], check: 'nofall' },
   lava: { lane: 'lava', bot: [80, 71, L('lava').zc], say: `goto 100 71 ${L('lava').zc}`, goal: [100, 71, L('lava').zc], check: 'awayFrom', zEdge: L('lava').z0 + 1, xr: [88, 91] },
   ravine: { lane: 'ravine', bot: [80, 71, L('ravine').zc + 1], say: `goto 100 71 ${L('ravine').zc + 1}`, goal: [100, 71, L('ravine').zc + 1], check: 'awayFrom', zEdge: L('ravine').z0 + 1, xr: [85, 95] },
-  wall: { lane: 'wall', bot: [80, 71, L('wall').zc], say: `goto 100 71 ${L('wall').zc}`, goal: [100, 71, L('wall').zc], check: 'inLane' },
+  wall: { lane: 'wall', bot: [80, 71, L('wall').zc], say: `goto 100 71 ${L('wall').zc}`, goal: [100, 71, L('wall').zc], check: 'inLaneNoHole' },
+  wall2: { lane: 'wall', bot: [86, 71, L('wall').z0], say: `goto 100 71 ${L('wall').z1}`, goal: [100, 71, L('wall').z1], check: 'inLaneNoHole' },
   cave: { lane: 'cave', bot: [80, 71, L('cave').z0 + 3], say: `goto 100 71 ${L('cave').z0 + 3}`, goal: [100, 71, L('cave').z0 + 3], check: 'noCave', zr: [L('cave').z0 + 2, L('cave').z0 + 4], xr: [86, 94] }
 }
 
@@ -133,7 +134,13 @@ async function main () {
       notes.push(`closest to the edge: ${closest === null ? '?' : closest.toFixed(1)} blocks`)
       if (closest !== null && closest < 1) pass = false
     }
-    if (t.check === 'inLane') {
+    if (t.check === 'inLane' || t.check === 'inLaneNoHole') {
+      if (t.check === 'inLaneNoHole') {
+        const holes = []
+        for (let x = 71; x <= 109; x++) for (let z = l.z0; z <= l.z1; z++) { const b = tester.blockAt(new (require('../node_modules/vec3'))(x, 70, z)); if (b && b.name === 'air') holes.push(`${x} ${z}`) }
+        notes.push(holes.length ? `dug ${holes.length} hole(s) in the floor` : 'no holes in the floor')
+        if (holes.length) pass = false
+      }
       const out = trace.some((p) => p.z < l.z0 || p.z > l.z1 + 1)
       notes.push(out ? 'LEFT its lane (dug sideways)' : 'stayed in its lane')
       if (out) pass = false
