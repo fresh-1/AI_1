@@ -19,7 +19,10 @@ A small Minecraft bot that only moves, and moves safely. No wood, mining, crafti
 
 ## How it stays safe
 
-- Never drops more than 3 blocks (also not into water). Stops at edges.
+- Never drops more than 3 blocks onto ground. Stops at edges.
+- Jumps down into water from any height when that is faster, but only if it lands in water at least
+  2 deep (never on the rock beside it) and can climb out there. If the water starts one block past the
+  edge, it places one block out first and jumps from that.
 - Stays away from lava and keeps off ravine and cliff edges.
 - Stays out of deep caves (below y 52) unless you send it there.
 - Swims up for air, swims out of water to dry land.
@@ -32,12 +35,26 @@ It walks normally first. When there's no way by walking:
 
 - **You are higher up** (on a pillar, a ledge, or it is down in a pit): it goes next to you (or to the pit
   wall nearest you), builds itself up with blocks it carries (breaks the block above, places one below),
-  then steps across.
+  then steps across. It never breaks the block a player stands on or the pillar under a player.
+  When climbing it only breaks the blocks right above its head; if water, lava or sand/gravel is above
+  (or right beside that spot), it steps aside first.
 - **Otherwise** (you are down in a pit, a wall is in the way): it plans again, digging through blocks and
-  placing blocks (steps up, small bridges) where needed.
+  placing blocks (steps up, small bridges) where needed. Breaking costs more than walking around,
+  so it only digs when there's no better way. It bridges over gaps and deep water (crouched, so it
+  can't fall off) instead of swimming, if it has blocks.
 
 Blocks it builds with: dirt, cobblestone, stone, deepslate, andesite, diorite, granite, tuff, netherrack,
 sandstone and any planks. Give it some (for example `/give AIBotV2 minecraft:oak_planks 64`); digging also
 gives it dirt and cobblestone.
+
+## Test course
+
+There's a movement test course in the world at x 70 to 110, z 19 to 95 (floor y 70), 12 lanes:
+pit, roofed pockets (stone / gravel / water above), pillar with a player on top, cliff down and up,
+gap, river, high jump into water, jump trap (rock beside the water), lava, ravine edge, wall, cave.
+
+To run the tests again (server running, AIBotV2 online): `node test-course/run.js build` rebuilds the
+course, `node test-course/run.js` runs all stations (or name some: `node test-course/run.js gap river`).
+A helper player "TestPlayer" joins to give the orders; results go to `test-course/results.log`.
 
 Settings are in `config.json`. Set `BOT_DEBUG=1` to print what it is doing every second.

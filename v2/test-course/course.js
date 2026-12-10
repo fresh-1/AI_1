@@ -1,0 +1,67 @@
+// AIBotV2 movement test course: commands to build it (all lanes, or one lane to reset it).
+// Area x 70..110, z 19..95, floor y 70 (stand at y 71). One station per walled lane.
+const X0 = 70; const X1 = 110; const Z0 = 19; const Z1 = 95
+const lane = (i) => ({ z0: 20 + 6 * i, z1: 24 + 6 * i, zc: 22 + 6 * i })
+const LANES = {
+  pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11
+}
+const f = (x0, y0, z0, x1, y1, z1, b, mode = '') => `fill ${x0} ${y0} ${z0} ${x1} ${y1} ${z1} minecraft:${b}${mode ? ' ' + mode : ''}`
+
+// Plain lane: stone base, grass top, air above, walls on both sides.
+function blankLane (z0, z1) {
+  return [
+    f(X0, 40, z0, X1, 69, z1, 'stone'),
+    f(X0, 70, z0, X1, 70, z1, 'grass_block'),
+    f(X0, 71, z0, X1, 100, z1, 'air'),
+    f(X0 - 1, 79, z0 - 1, X1 + 1, 100, z1 + 1, 'air'), // leftovers on top of the walls
+    f(X0, 71, z0 - 1, X1, 78, z0 - 1, 'stone_bricks'),
+    f(X0, 71, z1 + 1, X1, 78, z1 + 1, 'stone_bricks'),
+    f(X0 - 1, 71, z0 - 1, X0 - 1, 78, z1 + 1, 'stone_bricks'),
+    f(X1 + 1, 71, z0 - 1, X1 + 1, 78, z1 + 1, 'stone_bricks')
+  ]
+}
+
+const STATIONS = {
+  // 1a: a deep pit (9 deep, 3x3) to climb out of
+  pits: ({ zc }) => [f(75, 62, zc - 1, 77, 70, zc + 1, 'air')],
+  // 1b: closed pockets (2 high) deep in rock: plain stone roof, gravel roof, water roof
+  pockets: ({ zc }) => [
+    f(76, 60, zc, 76, 61, zc, 'air'),
+    f(86, 60, zc, 86, 61, zc, 'air'), f(86, 63, zc, 86, 65, zc, 'gravel'),
+    f(96, 60, zc, 96, 61, zc, 'air'), f(96, 63, zc, 96, 64, zc, 'water')
+  ],
+  // 2: a 6-high stone pillar (a player stands on top)
+  pillar: ({ zc }) => [f(90, 71, zc, 90, 76, zc, 'stone')],
+  // 3: a 7-high plateau with a straight cliff at x 90
+  cliff: ({ z0, z1 }) => [f(90, 71, z0, X1, 77, z1, 'stone')],
+  // 4a: a gap 5 wide, 16 deep, across the whole lane
+  gap: ({ z0, z1 }) => [f(88, 55, z0, 92, 70, z1, 'air')],
+  // 4b: a river 6 wide, 4 deep, across the whole lane
+  river: ({ z0, z1 }) => [f(88, 66, z0, 93, 70, z1, 'water')],
+  // 5a: a 20-high tower with a water pool (4 deep) right beside it
+  jump: ({ z0, z1 }) => [f(80, 71, z0, 84, 90, z1, 'stone'), f(85, 67, z0, 88, 70, z1, 'water')],
+  // 5b: trap: same tower, but beside it is rock and the water starts one block further
+  trap: ({ z0, z1 }) => [f(80, 71, z0, 84, 90, z1, 'stone'), f(86, 67, z0, 88, 70, z1, 'water')],
+  // 6a: a lava pool on one side of the lane
+  lava: ({ z0 }) => [f(88, 70, z0, 91, 70, z0 + 1, 'lava')],
+  // 6b: a 20-deep ravine on one side of the lane
+  ravine: ({ z0 }) => [f(85, 50, z0, 95, 70, z0 + 1, 'air')],
+  // 7a: a wall right across the lane (no way round)
+  wall: ({ z0, z1 }) => [f(88, 71, z0, 89, 78, z1, 'stone')],
+  // 7b: a small cave (roofed tunnel) straight ahead, open ground beside it
+  cave: ({ z0 }) => [f(85, 71, z0, 95, 76, z0 + 5, 'stone'), f(85, 71, z0 + 2, 95, 73, z0 + 4, 'air')]
+}
+
+function laneCommands (name) {
+  const i = LANES[name]
+  const l = lane(i)
+  const z1 = name === 'cave' ? l.z0 + 8 : l.z1 // the cave lane is wider (9)
+  return [...blankLane(l.z0, z1), ...STATIONS[name]({ ...l, z1 })]
+}
+function allCommands () {
+  const out = []
+  for (const name of Object.keys(LANES)) out.push(...laneCommands(name))
+  return out
+}
+module.exports = { LANES, lane, laneCommands, allCommands }
+if (require.main === module) console.log(allCommands().join('\n'))

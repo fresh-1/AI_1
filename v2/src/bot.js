@@ -16,6 +16,8 @@ const log = (text) => console.log(`[${new Date().toLocaleTimeString()}] ${text}`
 const DEEP_Y = 52 // below this is "deep cave"
 const MAX_DROP = 3 // never drop further than this (also into water)
 const LEG = 40 // long walks go in legs of this many blocks
+const THINK_WALK = 3000 // ms to find a plain walking path before trying something else (Faze: it thought too long)
+const THINK_BUILD = 6000 // ms to plan a way breaking/placing blocks
 
 const bot = mineflayer.createBot({
   host: config.host,
@@ -37,8 +39,8 @@ const SIDES = [[1, 0], [-1, 0], [0, 1], [0, -1]]
 
 // How many empty blocks under spot p before something to land on (water or a solid block).
 // Lava or unknown (unloaded) ground counts as deadly: 99.
-function dropBelow (p) {
-  for (let d = 1; d <= 40; d++) {
+function dropBelow (p, max = 40) {
+  for (let d = 1; d <= max; d++) {
     const b = bot.blockAt(p.offset(0, -d, 0))
     if (!b || isLava(b)) return 99
     if (isWater(b) || solid(b)) return d - 1
@@ -50,7 +52,7 @@ function nearRim (p) {
   for (const [dx, dz] of SIDES) {
     const side = bot.blockAt(p.offset(dx, 0, dz))
     if (!side || solid(side) || isWater(side)) continue
-    if (dropBelow(side.position) > MAX_DROP) return true
+    if (dropBelow(side.position, MAX_DROP + 1) > MAX_DROP) return true
   }
   return false
 }
@@ -122,9 +124,19 @@ function makeMovements () {
   m.allow1by1towers = false // jump-and-place towers get refused on Paper; climbUp() does this carefully
   m.scafoldingBlocks = [] // no building while walking
   m.maxDropDown = MAX_DROP
-  m.infiniteLiquidDropdownDistance = false // no jumping down any height into water
+  // Jumping down into water is fine from any height (water stops the fall), but only when the landing
+  // block itself is water (not rock beside it) and there's dry land close by to climb out (see canClimbOut).
+  m.infiniteLiquidDropdownDistance = true
+  const land = m.getLandingBlock.bind(m)
+  m.getLandingBlock = (node, dir) => {
+    const b = land(node, dir)
+    if (!b || !b.liquid || node.y - b.position.y <= MAX_DROP) return b
+    return canClimbOut(b.position) ? b : null
+  }
   m.liquidCost = 50 // stay out of water
   m.allowSprinting = true
+  // Never break a block under a player (the block they stand on, the pillar they're on).
+  m.exclusionAreasBreak.push((block) => (block && block.position && underPlayer(block.position)) ? 100 : 0)
   // Extra cost for each spot it would stand on.
   m.exclusionAreasStep.push((block) => {
     if (!block || !block.position) return 0
@@ -132,13 +144,73 @@ function makeMovements () {
     if (!solid(bot.blockAt(p.offset(0, -1, 0))) && !isWater(block)) return 0 // not a standing spot (e.g. head height)
     let cost = 0
     if (nearLava(p)) cost += 100 // never next to lava
-    if (nearRim(p)) cost += 20 // keep off ravine and cliff edges
+    if (nearRim(p)) cost += m.rimCost // keep off ravine and cliff edges
     if (p.y < DEEP_Y && !targetIsDeep) cost += 40 // stay out of deep caves
-    if (isWater(block) && isWater(bot.blockAt(p.offset(0, 1, 0)))) cost += 60 // deep water (head under)
+    if (!targetIsDeep && covered(p)) cost += 10 // stay out of small caves and overhangs
+    // Water it can't stand in (more than 1 deep, or over its head): when walking that's too costly, so with
+    // blocks it bridges instead (builder); without blocks, it swims.
+    if (isWater(block) && (isWater(bot.blockAt(p.offset(0, -1, 0))) || isWater(bot.blockAt(p.offset(0, 1, 0))))) cost += m.deepWaterCost
     if (isFlowing(block)) cost += 60 // flowing water pushes it
     return cost
   })
+  m.deepWaterCost = 60
+  m.rimCost = 20
   return m
+}
+
+// Is block spot p in the column under a player (not the bot)? Those blocks are never broken.
+function underPlayer (p) {
+  for (const e of Object.values(bot.entities)) {
+    if (e === bot.entity || e.type !== 'player' || !e.position) continue
+    if (p.y < e.position.y && p.y >= e.position.y - 12 &&
+      Math.abs(p.x + 0.5 - e.position.x) < 0.9 && Math.abs(p.z + 0.5 - e.position.z) < 0.9) return true
+  }
+  return false
+}
+// Roof over this spot (rock within 8 blocks above; leaves and logs don't count)?
+function covered (p) {
+  for (let dy = 2; dy <= 8; dy++) {
+    const b = bot.blockAt(p.offset(0, dy, 0))
+    if (solid(b) && !/leaves|_log|_wood/.test(b.name)) return true
+  }
+  return false
+}
+// After landing in water at p: is there dry land within 6 blocks, at most 1 block above the water, to climb out?
+const climbOutCache = new Map()
+function canClimbOut (p) {
+  if (p.y < DEEP_Y && !targetIsDeep) return false // not into deep cave water
+  const key = `${p.x},${p.y},${p.z}`
+  const c = climbOutCache.get(key)
+  if (c && Date.now() - c.t < 30000) return c.ok
+  const ok = shoreSpots(p, 8).length > 0
+  climbOutCache.set(key, { ok, t: Date.now() })
+  return ok
+}
+// Dry spots on the shore of the water body that contains p (found by following the water itself, so a spot
+// behind a wall doesn't count), within `range` blocks sideways. Sorted nearest first.
+function shoreSpots (p, range = 10) {
+  const start = p.floored ? p.floored() : p
+  const seen = new Set()
+  const queue = [start]
+  const spots = []
+  const key = (q) => `${q.x},${q.y},${q.z}`
+  seen.add(key(start))
+  while (queue.length && seen.size < 600) {
+    const w = queue.shift()
+    for (const [dx, dz] of SIDES) {
+      for (const dy of [0, 1]) {
+        const n = w.offset(dx, dy, dz)
+        if (standable(n)) spots.push(n)
+      }
+      const n = w.offset(dx, 0, dz)
+      if (Math.abs(n.x - start.x) > range || Math.abs(n.z - start.z) > range || seen.has(key(n))) continue
+      if (isWater(bot.blockAt(n))) { seen.add(key(n)); queue.push(n) }
+    }
+    // also follow the water up (it may be standing in deeper water)
+    const up = w.offset(0, 1, 0)
+    if (!seen.has(key(up)) && isWater(bot.blockAt(up))) { seen.add(key(up)); queue.push(up) }
+  }
+  return spots.sort((a, b) => a.distanceTo(start) - b.distanceTo(start))
 }
 
 // For when there's no way otherwise: the same safe settings, but digging is cheap and it may place the
@@ -151,6 +223,7 @@ function builderMoves () {
     builder = makeMovements()
     builder.digCost = 1.5
     builder.placeCost = 2
+    builder.rimCost = 2 // bridging is all edges: a high edge cost made it place extra blocks (Faze: wasted blocks)
     builder.scafoldingBlocks = bot.registry.itemsArray.filter((i) => BUILD_BLOCKS.test(i.name)).map((i) => i.id)
   }
   return builder
@@ -187,10 +260,24 @@ function startSafety () {
     }
   })
 
+  // Crouch while building at an edge (bridging, steps): crouching keeps it from slipping off.
+  let crouching = false
+  bot.on('physicsTick', () => {
+    const building = builder && bot.pathfinder.movements === builder && bot.pathfinder.isMoving()
+    let edge = false
+    if (building && bot.entity.onGround) {
+      const feet = feetPos()
+      edge = SIDES.some(([dx, dz]) => { const s = at(feet, dx, 0, dz); return s && !solid(s) && !solid(at(feet, dx, -1, dz)) })
+    }
+    if (edge) { bot.setControlState('sneak', true); crouching = true } else if (crouching) { bot.setControlState('sneak', false); crouching = false }
+  })
+
   // When it steers by hand (not the path-finder), stop at the edge of a drop over MAX_DROP or lava.
   let edgeLogged = 0
   bot.on('physicsTick', () => {
     if (!bot.controlState.forward || bot.entity.isInWater || bot.pathfinder.isMoving()) return
+    if (bot.controlState.sneak && bot.entity.onGround) return // crouching: it can't walk off an edge anyway
+    if (allowDrop > Date.now()) return // a planned jump into water
     const me = bot.entity.position
     const yaw = bot.entity.yaw
     for (const r of [0.6, 1.2]) {
@@ -214,7 +301,7 @@ function newJob (name) {
   if (job) job.cancelled = true
   bot.pathfinder.setGoal(null)
   bot.clearControlStates()
-  if (moves && bot.pathfinder.movements !== moves) { bot.pathfinder.setMovements(moves); bot.pathfinder.thinkTimeout = 5000 }
+  if (moves && bot.pathfinder.movements !== moves) { bot.pathfinder.setMovements(moves); bot.pathfinder.thinkTimeout = THINK_WALK }
   job = { name, cancelled: false }
   return job
 }
@@ -274,6 +361,8 @@ async function goTo (where, j, range = 2) {
       const a = Math.atan2(target.z - me.z, target.x - me.x) + turn
       goal = new goals.GoalNearXZ(me.x + Math.cos(a) * LEG, me.z + Math.sin(a) * LEG, 4)
     }
+    // Far above the target with water below an edge nearby: jumping in is faster (Faze: water jumps).
+    if (target.y !== null && me.y - target.y > MAX_DROP && await waterJump(target, j)) continue
     try {
       await walk(goal, 40000)
       fails = 0
@@ -303,6 +392,80 @@ async function goTo (where, j, range = 2) {
     }
   }
   return false
+}
+
+// Jump off an edge into water, when: the water is below the edge (nothing in between), it lands in water
+// (never on the rock next to it), it can climb out there, and it gets it closer to the target.
+let allowDrop = 0
+async function waterJump (target, j) {
+  const me = feetPos()
+  const myDist = Math.hypot(target.x - me.x, target.z - me.z)
+  let best = null
+  for (let dx = -6; dx <= 6; dx++) {
+    for (let dz = -6; dz <= 6; dz++) {
+      const from = me.offset(dx, 0, dz)
+      if (!standable(from) || nearLava(from)) continue
+      for (const [sx, sz] of SIDES) {
+        // reach 1: step off right at the edge. reach 2: the water starts one block further out (rock
+        // right under the edge), so first it places one block out over the rock, then jumps from there.
+        for (const reach of [1, 2]) {
+          if (reach === 2 && !hasBuildBlocks()) continue
+          const edge = from.offset(sx * reach, 0, sz * reach)
+          if (solid(at(edge)) || solid(at(edge, 0, 1, 0))) continue
+          if (reach === 2 && (solid(at(from, sx, 0, sz)) || solid(at(from, sx, 1, sz)) || solid(at(from, sx, -1, sz)))) continue
+          let d = 1
+          let b = null
+          for (; d <= 60; d++) { b = at(edge, 0, -d, 0); if (!b || solid(b) || isWater(b) || isLava(b)) break }
+          if (!b || !isWater(b) || d <= MAX_DROP) continue
+          // It drifts a little while falling: the blocks around the landing spot must be water too.
+          const land = b.position
+          const around = [[sx, sz], [0, 0]].every(([ax, az]) => isWater(at(land, ax, 0, az)))
+          if (!around || !isWater(at(land, 0, -1, 0)) || !canClimbOut(land)) continue
+          const gain = myDist - Math.hypot(target.x - land.x, target.z - land.z)
+          if (gain < 2) continue
+          const score = from.distanceTo(me) - gain + (reach - 1) * 2
+          if (!best || score < best.score) best = { from, edge, land, score, reach, sx, sz }
+        }
+      }
+    }
+  }
+  if (!best) return false
+  log(`Jumping down into the water at ${fmt(best.land)} (${me.y - best.land.y} blocks)`)
+  if (!best.from.equals(me)) {
+    try { await walk(new goals.GoalBlock(best.from.x, best.from.y, best.from.z), 15000) } catch (e) {}
+    if (!feetPos().equals(best.from) && feetPos().distanceTo(best.from) < 4) await centerOnBlock(best.from, 4000)
+    if (!feetPos().equals(best.from)) { log(`Couldn't get to the edge to jump from (${fmt(best.from)})`); return false }
+  }
+  await centerOnBlock(best.from)
+  if (j.cancelled) return false
+  bot.pathfinder.setGoal(null)
+  if (best.reach === 2) {
+    // Place one block out over the rock (crouched at the edge), step onto it.
+    const step = best.from.offset(best.sx, 0, best.sz)
+    const item = climbBlock()
+    if (!item) return false
+    await bot.equip(item, 'hand')
+    bot.setControlState('sneak', true)
+    try {
+      await bot.placeBlock(at(best.from, 0, -1, 0), new Vec3(best.sx, 0, best.sz))
+    } catch (e) { bot.setControlState('sneak', false); log(`Couldn't place a block to jump from (${e.message})`); return false }
+    const placedBy = Date.now() + 800
+    while (!solid(at(step, 0, -1, 0)) && Date.now() < placedBy) await sleep(50)
+    if (!solid(at(step, 0, -1, 0))) { bot.setControlState('sneak', false); log('The block to jump from did not appear'); return false }
+    await centerOnBlock(step, 2500)
+    bot.setControlState('sneak', false)
+    if (!feetPos().equals(step)) { log("Couldn't step onto the block to jump from"); return false }
+  }
+  await bot.lookAt(new Vec3(best.edge.x + 0.5, bot.entity.position.y + 1.6, best.edge.z + 0.5), true)
+  allowDrop = Date.now() + 4000
+  bot.setControlState('forward', true)
+  const until = Date.now() + 1500
+  while (bot.entity.onGround && Date.now() < until) await sleep(20)
+  bot.setControlState('forward', false)
+  const landBy = Date.now() + 6000
+  while (!bot.entity.isInWater && Date.now() < landBy) await sleep(50)
+  allowDrop = 0
+  return bot.entity.isInWater
 }
 
 // A safe spot on the ground right beside the column below target (nearest to the bot).
@@ -345,7 +508,7 @@ function wallSpotToward (target) {
 async function walkBuilding (goal, j, why) {
   log(`No way by walking (${why.message}): trying again, breaking${hasBuildBlocks() ? ' and placing' : ''} blocks`)
   const think = bot.pathfinder.thinkTimeout
-  bot.pathfinder.thinkTimeout = 10000
+  bot.pathfinder.thinkTimeout = THINK_BUILD
   bot.pathfinder.setMovements(builderMoves())
   try {
     await walk(goal, 60000)
@@ -365,7 +528,9 @@ async function getOutOfLiquid (j) {
   const me = feetPos()
   let best = null
   let bestD = Infinity
-  for (let dx = -10; dx <= 10; dx++) {
+  // In water: the nearest shore of this water (never a spot behind a wall).
+  if (!inLava()) best = shoreSpots(me, 10).find((p) => !nearLava(p)) || null
+  if (!best) for (let dx = -10; dx <= 10; dx++) {
     for (let dz = -10; dz <= 10; dz++) {
       for (let dy = -2; dy <= 3; dy++) {
         const p = me.offset(dx, dy, dz)
@@ -442,25 +607,109 @@ function dropName (b) {
 
 // Climb straight up safely, one block at a time: break the block above with the right tool (pickaxe),
 // jump, and place a block under its feet. Never digs into water, lava or falling sand/gravel.
+const falls = (b) => solid(b) && /sand|gravel|powder/.test(b.name) && !b.name.includes('stone')
+// What makes climbing straight up from feet unsafe: water or lava in the 2 blocks above its head,
+// or sand/gravel there (it would fall on it). null = safe.
+function badAbove (feet) {
+  for (const dy of [2, 3]) {
+    const b = at(feet, 0, dy, 0)
+    if (isWater(b)) return 'Water'
+    if (isLava(b)) return 'Lava'
+    if (falls(b)) return 'Sand or gravel'
+    // Water/lava right beside a block it will break would pour into the hole.
+    for (const [sx, sz] of SIDES) {
+      const n = at(feet, sx, dy, sz)
+      if (isWater(n)) return 'Water'
+      if (isLava(n)) return 'Lava'
+    }
+  }
+  return null
+}
+// Dig into the wall beside it (feet and head height) where climbing up is safe, and step in.
+// origin: where the trouble was. If no spot right beside is fully safe, it steps one block further away
+// from origin (where the next step aside can find a safe one).
+async function stepAside (feet, origin = feet) {
+  const columnBad = (p) => [2, 3].some((dy) => { const b = at(p, 0, dy, 0); return isWater(b) || isLava(b) || falls(b) })
+  const options = []
+  for (const [dx, dz] of SIDES) {
+    const s = feet.offset(dx, 0, dz)
+    if (!badAbove(s)) options.push({ s, rank: 0 })
+    else if (!columnBad(s) && s.distanceTo(origin) > feet.distanceTo(origin)) options.push({ s, rank: 1 })
+  }
+  options.sort((a, b) => a.rank - b.rank)
+  for (const { s } of options) {
+    const cells = [at(s, 0, 1, 0), at(s)]
+    if (!solid(at(s, 0, -1, 0)) || underPlayer(s)) continue
+    if (cells.some((b) => !b || isWater(b) || isLava(b) || falls(b) || (solid(b) && !b.diggable))) continue
+    if (SIDES.some(([ex, ez]) => isWater(at(s, ex, 0, ez)) || isLava(at(s, ex, 0, ez)) ||
+      isWater(at(s, ex, 1, ez)) || isLava(at(s, ex, 1, ez)))) continue // digging in would let water/lava in
+    for (const b of cells) {
+      if (solid(b)) { await holdBestToolFor(b); await bot.dig(b, true) }
+    }
+    await sleep(300)
+    const until = Date.now() + 3000
+    while (Date.now() < until && !feetPos().equals(s)) {
+      await bot.lookAt(s.offset(0.5, 1.6, 0.5), true)
+      bot.setControlState('forward', true)
+      await sleep(100)
+    }
+    bot.setControlState('forward', false)
+    if (feetPos().equals(s)) return true
+  }
+  return false
+}
+
 // untilY: stop once its feet are this high (else: once out under open sky, above the deep caves).
+// Walk to the middle of block spot `feet` (hand steering, at most 1 s).
+async function centerOnBlock (feet, ms = 1000) {
+  const until = Date.now() + ms
+  while (Date.now() < until) {
+    const p = bot.entity.position
+    const dx = feet.x + 0.5 - p.x
+    const dz = feet.z + 0.5 - p.z
+    if (Math.abs(dx) < 0.2 && Math.abs(dz) < 0.2) break
+    await bot.lookAt(new Vec3(feet.x + 0.5, p.y + 1.6, feet.z + 0.5), true)
+    bot.setControlState('sneak', true)
+    bot.setControlState('forward', true)
+    await sleep(50)
+  }
+  bot.setControlState('forward', false)
+  bot.setControlState('sneak', false)
+}
+
 async function climbUp (j, maxLevels = 40, untilY = null) {
   log('Climbing up')
   bot.pathfinder.setGoal(null)
+  let sidesteps = 0
+  let badJumps = 0
+  let origin = null
   for (let level = 0; level < maxLevels; level++) {
     if (j && j.cancelled) return false
     const feet = feetPos()
     if (untilY !== null && feet.y >= untilY) return true
     if (untilY === null && openSky(feet) && feet.y >= DEEP_Y) { log('Out in the open'); return true }
     const above = at(feet, 0, 2, 0)
-    const twoUp = at(feet, 0, 3, 0)
-    if (isWater(twoUp) || isLava(twoUp) || isLava(above) || isWater(above)) { log('Water or lava above: not climbing here'); return false }
-    if (solid(twoUp) && /sand|gravel|powder/.test(twoUp.name) && !twoUp.name.includes('stone')) { log('Sand or gravel above would fall on me: not climbing here'); return false }
-    if (solid(above)) {
-      if (!above.diggable) { log(`Can't break ${above.name} above me`); return false }
-      await holdBestToolFor(above) // 1) the pickaxe (or best tool) to break the block above
-      await bot.dig(above, true)
+    const bad = badAbove(feet)
+    if (process.env.BOT_DEBUG) log(`[debug] climb: feet ${fmt(bot.entity.position)} (${feet}) +2=${above && above.name} +3=${at(feet, 0, 3, 0) && at(feet, 0, 3, 0).name} bad=${bad}`)
+    if (bad) {
+      // Water, lava, or sand/gravel that would fall on it: move one block sideways and climb there.
+      if (sidesteps >= 4) { log(`${bad} above and nowhere to step aside: not climbing here`); return false }
+      sidesteps++
+      log(`${bad} above me: stepping aside`)
+      if (!origin) origin = feet
+      if (!(await stepAside(feet, origin))) { log('No safe place to step aside'); return false }
+      level--
+      continue
+    }
+    // 1) Break the block above its head, and the one above that too, so the jump has room.
+    for (const b of [above, at(feet, 0, 3, 0)]) {
+      if (!solid(b)) continue
+      if (!b.diggable || underPlayer(b.position)) { if (b === above) { log(`Can't break ${b.name} above me`); return false } continue }
+      await holdBestToolFor(b)
+      await bot.dig(b, true)
       await sleep(400) // let the dropped item fall to me and be picked up
     }
+    await centerOnBlock(feet) // stand in the middle, so no block next door is over its head
     if (!climbBlock()) await mineBlockFromWall()
     const item = climbBlock()
     if (!item) { log('No blocks to put under me: stopping the climb'); return false }
@@ -472,7 +721,11 @@ async function climbUp (j, maxLevels = 40, untilY = null) {
     const until = Date.now() + 1500
     while (bot.entity.position.y < startY + 1.05 && Date.now() < until) await sleep(20)
     bot.setControlState('jump', false)
-    if (bot.entity.position.y < startY + 1.05) continue // didn't get high enough; try again
+    if (bot.entity.position.y < startY + 1.05) { // didn't get high enough
+      if (++badJumps >= 3) { log("Can't jump high enough here: stopping the climb"); return false }
+      continue
+    }
+    badJumps = 0
     // The server sometimes still has it where the block goes ("the block is still air"): try once more.
     for (let tryNo = 1; tryNo <= 2; tryNo++) {
       try {
@@ -561,12 +814,12 @@ function startWatchdog () {
       if (bot.pathfinder.movements !== builder) {
         log('Can\'t reach you by walking: breaking/placing blocks for a while')
         const j = job
-        bot.pathfinder.thinkTimeout = 10000
+        bot.pathfinder.thinkTimeout = THINK_BUILD
         bot.pathfinder.setMovements(builderMoves())
         if (job.goal) bot.pathfinder.setGoal(job.goal, true)
         setTimeout(() => {
           if (bot.pathfinder.movements !== builder) return
-          bot.pathfinder.thinkTimeout = 5000
+          bot.pathfinder.thinkTimeout = THINK_WALK
           bot.pathfinder.setMovements(moves)
           if (job === j && j.goal && !j.cancelled) bot.pathfinder.setGoal(j.goal, true)
         }, 30000)
@@ -629,8 +882,12 @@ const commands = {
 // ---------- start ----------
 bot.once('spawn', () => {
   moves = makeMovements()
+  moves.deepWaterCost = 150 // walking: avoid deep water, so with blocks it bridges (builder) rather than swim
+  // Walking: breaking a block costs a lot, so it walks around or builds up first (Faze: place blocks to go
+  // up rather than break them). It still digs through when there is no other way (a wall across the path).
+  moves.digCost = 15 // (above ~35 a stone block costs over 100 and the path-finder never digs at all)
   bot.pathfinder.setMovements(moves)
-  bot.pathfinder.thinkTimeout = 5000
+  bot.pathfinder.thinkTimeout = THINK_WALK
   bot.pathfinder.tickTimeout = 20 // smooth movement (v1)
   startSafety()
   startWatchdog()
@@ -641,6 +898,7 @@ bot.once('spawn', () => {
     const p = block && block.position
     if (p && p.y === Math.floor(me.y) - 1 && Math.abs(me.x - (p.x + 0.5)) < 0.8 && Math.abs(me.z - (p.z + 0.5)) < 0.8 &&
       dropBelow(p) > MAX_DROP) throw new Error(`digging ${block.name} under me would drop me too far`)
+    if (p && underPlayer(p)) throw new Error(`not breaking ${block.name}: a player is standing on it`)
     return dig(block, ...rest)
   }
   log(`Joined ${config.host}:${config.port} as ${bot.username} at ${fmt(bot.entity.position)}`)
