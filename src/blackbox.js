@@ -231,7 +231,7 @@ function createBlackBox (bot, { house } = {}) {
     const R = 15
     const walked = new Set(trail.map((t) => `${Math.floor(t.pos.x)},${Math.floor(t.pos.z)}`))
     const lines = [`--- map from above round ${p3(c)}, north at the top (feet level y ${c.y}) ---`,
-      '@ bot   * where it walked   # wall   . floor   ~ water   L lava   v drop (2-5 down)   V deep drop (6+)   ^ step up   T tree   H house   ? not loaded']
+      '@ bot   * where it walked   # wall   . floor   ~ water   L lava   v drop (2-5 down)   V deep drop (6+)   ^ step up   T tree   H house   r rim of a deep drop   p deep drop (ravine) below   ? not loaded']
     for (let dz = -R; dz <= R; dz++) {
       let row = ''
       for (let dx = -R; dx <= R; dx++) {
@@ -258,6 +258,8 @@ function createBlackBox (bot, { house } = {}) {
     const solid = (b) => b && b.boundingBox === 'block'
     const name = feet.name
     if (house && house.isReserved && house.isReserved(feet.position) && solid(feet)) return 'H'
+    if (bot.drops && bot.drops.inPit(new Vec3(x, -64, z))) return 'p' // (a ravine below this spot)
+    if (bot.drops && bot.drops.nearRim(feet.position)) return 'r'
     if (name.includes('lava')) return 'L'
     if (name.includes('water')) return '~'
     if (/_log$|_leaves$/.test(name)) return 'T'

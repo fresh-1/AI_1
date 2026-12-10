@@ -30,12 +30,18 @@ const LONG_JOBS = ['shelter for the night', 'sleep in the village', 'sleep in my
 const NEVER_PAUSE = ['get air', 'get unstuck', 'stay safe', 'eat', 'rest underground', 'go up to heal', 'shelter for the night', 'go home for the night',
   'go to my base for the night', 'find food']
 
+const { createDrops } = require('./drops')
+
 function createBrain (bot, s, house, village = null, base = null) {
   let villageSearches = 0
   const learn = createLearning()
   s.setTuner(learn)
   s.setAvoidCheck((pos) => learn.deathZone(pos)) // explore keeps away from where it died twice
-  bot.fallEdge = (pos) => learn.fallEdge(pos) // paths and digging keep off the rim of a drop it fell into twice
+  // Paths and digging keep off the rim of a deep drop: one it fell into twice, or one it sees round its home
+  // (the ravine next to the house). Paths also avoid a ravine floor.
+  const drops = createDrops(bot, { home: () => house.home() || (village && village.center && village.center()) || null })
+  bot.drops = drops
+  bot.fallEdge = (pos) => learn.fallEdge(pos) || drops.nearRim(pos) || drops.inPit(pos)
   let memory = null // set by bot.js once it exists (diamonds it saw before)
   let diamondPausedUntil = 0
   // Diamond ore within 16 blocks (either kind), or null.

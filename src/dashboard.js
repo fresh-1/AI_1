@@ -160,7 +160,10 @@ function startDashboard (bot, { port = 3000, brain, house, village = null, memor
     if (req.method === 'POST' && req.url.startsWith('/command/')) {
       const cmd = decodeURIComponent(req.url.slice('/command/'.length))
       let result = 'unknown command'
-      if (['play', 'stop', 'come', 'follow'].includes(cmd)) {
+      if (cmd === 'blackbox') {
+        runCommand(cmd, null)
+        result = 'black box saved'
+      } else if (['play', 'stop', 'come', 'follow'].includes(cmd)) {
         // "come"/"follow": go to the nearest player.
         const player = bot.nearestEntity((e) => e.type === 'player' && e !== bot.entity)
         runCommand(cmd, player ? player.username : null)
