@@ -25,6 +25,7 @@ const SAVE_FILE = path.join(__dirname, '..', 'house.json')
 const VERSION = 4 // houses saved by an older version get renovated to this design
 
 // Material types in the blueprint. Logs, planks, stairs and slabs are the house's own kind of wood.
+const DEBUG = !!process.env.BOT_DEBUG
 const MATERIAL = { LOG: 'log', PLANKS: 'planks', STAIRS: 'stairs', SLAB: 'slab', STONE: 'cobblestone', GLASS: 'glass_pane' }
 const WOODEN = [MATERIAL.LOG, MATERIAL.PLANKS, MATERIAL.STAIRS, MATERIAL.SLAB]
 
@@ -472,10 +473,20 @@ function createHouseBuilder (bot, s, village = null) {
   }
 
   const YAW = { north: 0, west: Math.PI / 2, south: Math.PI, east: -Math.PI / 2 }
+  const wrongWay = new Map() // spot -> times it dug out its own stair/slab to put it back the right way
   async function placeAt (pos, itemOrMaterial, refOverride, facing) {
     const target = bot.blockAt(pos)
     // Clear anything in the spot, also flowers and grass: some (like wildflowers) can't be built over.
     if (target && !target.name.endsWith('air') && target.name !== 'water') {
+      // Its own stair the wrong way round: it dug one out and put it back wrong 14 times in 25 s (and
+      // lost 36 stairs that way). After 3 tries, leave it as it is.
+      if (/_stairs$|_slab$/.test(target.name)) {
+        const k = key(pos)
+        const n = (wrongWay.get(k) || 0) + 1
+        wrongWay.set(k, n)
+        if (DEBUG) console.log(`[debug] ${target.name} at ${pos} is ${JSON.stringify(target.getProperties())}, want facing ${facing}: putting it back (try ${n})`)
+        if (n > 3) throw new Error(`the ${target.name.replace(/_/g, ' ')} at ${pos} keeps going on the wrong way round, leaving it`)
+      }
       await goNear(pos)
       await bot.dig(target)
     }
@@ -489,7 +500,10 @@ function createHouseBuilder (bot, s, village = null) {
     if (shaped) {
       // Stairs face the way the player looks: turn that way first, then place without looking at the
       // spot (that would turn it again), clicking the lower half so they sit the right way up.
-      if (facing) await bot.look(YAW[facing], 0, true)
+      if (facing) {
+        await bot.look(YAW[facing], 0, true)
+        await bot.waitForTicks(2) // (the server takes the facing from the last look it got)
+      }
       await bot._placeBlockWithOptions(r.ref, r.face, { half: 'bottom', forceLook: 'ignore', swingArm: 'right' })
       return
     }
@@ -498,6 +512,51 @@ function createHouseBuilder (bot, s, village = null) {
 
   async function goNear (pos) {
     await bot.pathfinder.goto(new goals.GoalNear(pos.x, pos.y, pos.z, 3))
+  }
+
+  // Water got into the house (from a spring it dug open): it ran through the front wall and the floor, and
+  // the bot couldn't find a path to half the walls ("No path to the goal", 5 times in a row). Fill each
+  // water source on the site with dirt or stone; inside the house, dig the block out again afterwards.
+  const FILLERS = ['dirt', 'cobblestone', 'cobbled_deepslate', 'andesite', 'diorite', 'granite']
+  let drainTries = 0
+  async function drainSite () {
+    if (drainTries >= 12) return false
+    const sources = []
+    for (let y = 0; y <= WALL_HEIGHT; y++) {
+      for (let x = -2; x <= W + 1; x++) {
+        for (let z = -4; z <= L + 1; z++) {
+          const b = bot.blockAt(site.origin.offset(x, y, z))
+          if (b && b.name === 'water' && (b.getProperties().level ?? 0) === 0) sources.push(b)
+        }
+      }
+    }
+    if (sources.length === 0) return false
+    const item = bot.inventory.items().find((i) => FILLERS.includes(i.name))
+    if (!item) return false
+    drainTries++
+    const me = bot.entity.position
+    const w = sources.sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0]
+    console.log(`[house] Water on the house site at ${w.position} (${sources.length} sources): filling it in`)
+    try {
+      await goNear(w.position)
+      for (const [x, y, z] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) {
+        const ref = bot.blockAt(w.position.offset(x, y, z))
+        if (!ref || ref.boundingBox !== 'block') continue
+        try {
+          await bot.equip(item, 'hand')
+          await bot.placeBlock(ref, new Vec3(-x, -y, -z))
+          break
+        } catch (err) { /* another side */ }
+      }
+      // A filler block inside the house would be in the way: take it out (the water is gone now).
+      const o = w.position.minus(site.origin)
+      const inside = o.x >= 1 && o.x <= W - 2 && o.z >= 1 && o.z <= L - 2 && o.y >= 1
+      const placed = bot.blockAt(w.position)
+      if (inside && placed && FILLERS.includes(placed.name)) await bot.dig(placed).catch(() => {})
+    } catch (err) {
+      if (DEBUG) console.log(`[debug] couldn't fill the water at ${w.position}: ${err.message}`)
+    }
+    return true
   }
 
   // Clear anything inside the house that would be in the way.
@@ -647,6 +706,7 @@ function createHouseBuilder (bot, s, village = null) {
     if (!treesGivenUp() && await clearTrees()) return
 
     if (await clearLeftover(false)) return
+    if (await drainSite()) return
     const todo = missing().filter((t) => (failedSpots.get(key(t.pos)) || 0) < 3)
     if (todo.length === 0 && await clearLeftover(true)) return
     if (todo.length === 0) {
@@ -672,6 +732,7 @@ function createHouseBuilder (bot, s, village = null) {
       failedSpots.delete(key(next.pos))
     } catch (err) {
       if (err.message.startsWith('I need more')) throw err
+      if (DEBUG) console.log(`[debug] couldn't put ${next.material} at ${next.pos} (try ${(failedSpots.get(key(next.pos)) || 0) + 1}): ${err.message}`)
       failedSpots.set(key(next.pos), (failedSpots.get(key(next.pos)) || 0) + 1)
       throw err
     }
