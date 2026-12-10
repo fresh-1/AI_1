@@ -74,6 +74,21 @@ function createMemory (bot, s, village) {
       const sum = pillagers.reduce((a, e) => a.plus(e.position), new Vec3(0, 0, 0))
       remember('pillager outpost', sum.scaled(1 / pillagers.length))
     }
+    // Woods: 15+ logs of one kind within 24 blocks, on the surface (for the house's wood: it walked 100+
+    // blocks at random looking for oak while it had passed an oak wood the day before).
+    const logIds = Object.values(bot.registry.blocksByName).filter((b) => /_log$/.test(b.name) && !b.name.startsWith('stripped')).map((b) => b.id)
+    const logs = bot.findBlocks({ matching: logIds, maxDistance: 24, count: 120 })
+    const kinds = {}
+    for (const p of logs) {
+      if (p.y < me.y - 8) continue // (not in a ravine or cave below)
+      const k = bot.blockAt(p)?.name.replace(/_log$/, '')
+      if (k) (kinds[k] = kinds[k] || []).push(p)
+    }
+    for (const [k, ps] of Object.entries(kinds)) {
+      if (ps.length < 15) continue
+      const mid = ps.reduce((a, p) => a.plus(p), new Vec3(0, 0, 0)).scaled(1 / ps.length)
+      remember(`${k} wood`, mid, true)
+    }
     // A village also shows by its villagers (see village.js); note it here too.
     if (village && village.center()) remember('village', village.center(), true)
   }

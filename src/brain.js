@@ -31,6 +31,7 @@ const NEVER_PAUSE = ['get air', 'get unstuck', 'stay safe', 'eat', 'rest undergr
   'go to my base for the night', 'find food']
 
 const { createDrops } = require('./drops')
+const Vec3 = require('vec3')
 
 function createBrain (bot, s, house, village = null, base = null) {
   let villageSearches = 0
@@ -42,6 +43,7 @@ function createBrain (bot, s, house, village = null, base = null) {
   const drops = createDrops(bot, { home: () => house.home() || (village && village.center && village.center()) || null })
   bot.drops = drops
   bot.fallEdge = (pos) => learn.fallEdge(pos) || drops.nearRim(pos) || drops.inPit(pos)
+  bot.diedFallingNear = (pos) => learn.fallEdge(pos)
   let memory = null // set by bot.js once it exists (diamonds it saw before)
   let diamondPausedUntil = 0
   // Diamond ore within 16 blocks (either kind), or null.
@@ -848,7 +850,7 @@ function createBrain (bot, s, house, village = null, base = null) {
           const before = woodHave()
           try { await gather(house.logTest(), 'logs') } catch (err) { if (woodHave() <= before) woodPausedUntil = Date.now() + 3 * 60000; throw err }
           if (woodHave() <= before) { woodPausedUntil = Date.now() + 3 * 60000; break } // nothing this time: build with what it has
-        } while (!interrupted && woodHave() < woodNeed() && Date.now() - start < 4 * 60000 && bot.time.timeOfDay < 10000)
+        } while (!interrupted && woodHave() < woodNeed() && Date.now() - start < 8 * 60000 && bot.time.timeOfDay < 10000)
       }
     },
     {
@@ -973,6 +975,26 @@ function createBrain (bot, s, house, village = null, base = null) {
     const got = await s.collect(test, 3)
     if (got > 0) { gatherMisses[label] = 0; return }
     gatherMisses[label] = (gatherMisses[label] || 0) + 1
+    // A wood of the house's kind it passed before (memory.js): go straight there instead of searching.
+    if (label === 'logs' && memory && house.wood && house.wood()) {
+      const type = `${house.wood()} wood`
+      const me = bot.entity.position
+      const from = house.home() || me
+      const woods = memory.places().filter((p) => p.type === type && !p.done)
+        .map((p) => ({ p, at: new Vec3(p.x, p.y, p.z) }))
+        .sort((a, b) => a.at.distanceTo(from) - b.at.distanceTo(from))
+      const wood = woods[0]
+      if (wood) {
+        if (wood.at.distanceTo(me) < 16) {
+          memory.markDone(type, wood.at) // here, and nothing left to chop
+        } else {
+          console.log(`[bot] Going to the ${type} I found before at ${wood.at} (${Math.round(wood.at.distanceTo(me))} blocks)`)
+          gatherMisses[label] = 0
+          await s.walkToward(wood.at, 32)
+          return
+        }
+      }
+    }
     const far = gatherMisses[label] >= 3
     // The house takes one kind of wood only (Faze), and the acacia trees by the village ran out: search
     // in a spiral round where it is now, not round where the village search once started (far away).
