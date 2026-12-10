@@ -8,3 +8,4 @@ learned.json
 base.json
 base-*.json
 blackbox/
+logs/

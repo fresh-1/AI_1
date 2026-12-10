@@ -368,7 +368,9 @@ function createBrain (bot, s, house, village = null, base = null) {
       // Faze: badly hurt underground with nothing to eat, it kept exploring caves and died. Wall itself in
       // where it stands and rest instead (see restUnderground in skills.js). Not again for 3 minutes after.
       name: 'rest underground',
-      needed: () => !s.isSheltered() && (Date.now() > restPausedUntil || darkHours()) && bot.health <= 10 && !s.hasFood() &&
+      // (In the day only with food 18+: below that health doesn't come back, and it rested a whole day at
+      // food 16, health 7.)
+      needed: () => !s.isSheltered() && (Date.now() > restPausedUntil || darkHours()) && bot.health <= 10 && !s.hasFood() && (bot.food >= 18 || darkHours()) &&
         (s.isDark() || bot.entity.position.y < 50) && !bot.entity.isInWater, // (a ravine floor counts: open sky, still deep)
       run: async () => {
         restPausedUntil = Date.now() + 3 * 60000
@@ -502,6 +504,16 @@ function createBrain (bot, s, house, village = null, base = null) {
         console.log(`[bot] It's getting late and I'm underground (y ${Math.floor(bot.entity.position.y)}), going up before dark`)
         const ok = await s.climbOutSafely().catch(() => false)
         if (!ok) upBeforeDarkPausedUntil = Date.now() + 60000
+      }
+    },
+    {
+      // Evening at home (Faze): turn the logs it carries into the planks, stairs and slabs the house needs.
+      name: 'evening jobs at home',
+      needed: () => evening() && bot.time.timeOfDay < 12600 && !!house.home() && bot.entity.position.distanceTo(house.home()) < 32 && house.canPrepare(),
+      run: async () => {
+        console.log('[bot] Evening at home: making planks, stairs and slabs for the house from my logs')
+        const n = await house.prepareMaterials()
+        if (!n) throw new Error('nothing to make')
       }
     },
     {
@@ -1104,6 +1116,16 @@ function createBrain (bot, s, house, village = null, base = null) {
       setTimeout(() => process.exit(0), 1500)
     } catch (err) { console.log(`[bot] Couldn't rejoin: ${err.message}`) }
   }
+  // Evening and night, once it has a house: no jobs that take it away from home (Faze: "when it goes home it
+  // keeps trying to go to another goal": it headed home, then straight out again for wood). It does the
+  // jobs at home instead ('evening jobs at home', building, cooking, torches), then rests inside.
+  const AWAY = /^(gather|find|mine|look for|explore|get wool|hunt|stock up|go to the village|get my things|go back for|make an underground|collect|fish)/
+  const evening = () => bot.time.timeOfDay >= 10000 && bot.time.timeOfDay < 23500
+  function awayAtNight (name) {
+    if (!evening() || !house.home() || !AWAY.test(name)) return false
+    if (name === 'find food' && bot.food < 6) return false // starving: food first
+    return true
+  }
   let focus = null // { name, since, limit }: the job it's sticking with
   let recovery = null // { goal, exp, pick }: what it chose after the last failure, scored on the next try
   const RECOVERIES = ['try again', 'go somewhere new', 'wait a bit', 'do something else']
@@ -1111,7 +1133,7 @@ function createBrain (bot, s, house, village = null, base = null) {
     while (running) {
       await s.tidyInventory().catch(() => {}) // only does something when the inventory is nearly full
       moveHouseToVillage()
-      const usable = (g) => (NEVER_PAUSE.includes(g.name) || !learn.isPaused(g.name)) && g.needed()
+      const usable = (g) => (NEVER_PAUSE.includes(g.name) || !learn.isPaused(g.name)) && !awayAtNight(g.name) && g.needed()
       let goal = goalsList.find(usable)
       // Stick with the job it's on while it still needs doing, unless something urgent comes up. It used to
       // switch whenever a goal higher in the list became possible, e.g. dropping the house wood to pick up

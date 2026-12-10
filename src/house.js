@@ -756,8 +756,45 @@ function createHouseBuilder (bot, s, village = null) {
     site.lootStored = true
   }
 
+  // Evening job at home (Faze: "add things to do when it's in the house"): turn the logs it carries into the
+  // planks, stairs and slabs the house still needs, ready for building. Returns how many crafts it did.
+  async function prepareMaterials () {
+    if (!site || !site.wood) return 0
+    const needs = remainingNeeds()
+    const missingNow = missing()
+    const want = { stairs: 0, slab: 0 }
+    for (const t of missingNow) if (t.material === MATERIAL.STAIRS || t.material === MATERIAL.SLAB) want[t.material]++
+    let crafts = 0
+    const log = woodName(MATERIAL.LOG)
+    const planks = woodName(MATERIAL.PLANKS)
+    const planksWanted = needs.planks + 6 // (a few spare for a crafting table or a door)
+    for (let i = 0; i < 8; i++) {
+      const stairsShort = want.stairs - s.count(woodName(MATERIAL.STAIRS))
+      const slabShort = want.slab - s.count(woodName(MATERIAL.SLAB))
+      if (stairsShort > 0 && s.count(planks) >= 6) { await s.craft(woodName(MATERIAL.STAIRS)); crafts++; continue }
+      if (slabShort > 0 && s.count(planks) >= 3) { await s.craft(woodName(MATERIAL.SLAB)); crafts++; continue }
+      if (s.count(log) > 0 && s.count(planks) < planksWanted) { await s.craft(planks, Math.min(4, s.count(log))); crafts++; continue }
+      break
+    }
+    return crafts
+  }
+  // Something it could make for the house from what it carries.
+  function canPrepare () {
+    if (!site || !site.wood) return false
+    const log = s.count(woodName(MATERIAL.LOG))
+    const planks = s.count(woodName(MATERIAL.PLANKS))
+    if (log === 0 && planks < 3) return false
+    const m = missing()
+    const stairs = m.filter((t) => t.material === MATERIAL.STAIRS).length - s.count(woodName(MATERIAL.STAIRS))
+    const slab = m.filter((t) => t.material === MATERIAL.SLAB).length - s.count(woodName(MATERIAL.SLAB))
+    const plank = m.filter((t) => t.material === MATERIAL.PLANKS).length - planks
+    return (stairs > 0 && (planks >= 6 || log > 0)) || (slab > 0 && (planks >= 3 || log > 0)) || (plank > 0 && log > 0)
+  }
+
   return {
     isReserved,
+    prepareMaterials,
+    canPrepare,
     wood: () => site && site.wood,
     hasSite: () => !!site,
     isBuilt: () => !!(site && site.finished),

@@ -36,6 +36,7 @@ let brain = null
 let memoryWarned = 0
 setInterval(() => {
   const mb = Math.round(process.memoryUsage().heapUsed / 1048576)
+  if (process.env.BOT_DEBUG && mb > 400 && Date.now() - memoryWarned > 10000) { memoryWarned = Date.now(); console.log(`[debug] memory ${mb} MB during "${brain ? brain.status() : '?'}"`) }
   if (mb > 1500 && Date.now() - memoryWarned > 60000) {
     memoryWarned = Date.now()
     console.log(`[bot] Using a lot of memory (${mb} MB) during "${brain ? brain.status() : '?'}"`)
@@ -123,9 +124,12 @@ bot.once('spawn', () => {
   // Keep off the rim of a drop it died falling into (see learn.js fallEdge).
   // (Drops it only saw cost less than ones it died in: 100 on hundreds of rim blocks made paths to nearby
   // trees take too long to work out.)
+  // Only the rim costs more on paths (not the floor of a drop): with the floor too, getting home from inside
+  // the ravine made the path-finder search so far that the bot ran out of memory in 90 s.
   moves.exclusionAreasStep.push((block) => {
-    if (!block || !bot.fallEdge || !bot.fallEdge(block.position)) return 0
-    return bot.diedFallingNear && bot.diedFallingNear(block.position) ? 100 : 15
+    if (!block) return 0
+    if (bot.diedFallingNear && bot.diedFallingNear(block.position)) return 100
+    return bot.drops && bot.drops.nearRim(block.position) && !bot.drops.inPit(bot.entity.position) ? 15 : 0
   })
   // Deep water (head under water too) costs a lot extra: it used to walk along lake beds, run out of air,
   // swim up and walk straight back in. Shallow water is fine.
@@ -532,6 +536,25 @@ function addTimeouts () {
   // list. Every later trip then first waits for that old one to finish, which never happens: in the new
   // world it stood still and "Gave up gathering after 90s" on stone, wood and the furnace, one after
   // another. Clearing the list and saying it's finished lets the next trip start.
+  // mineflayer-tool: with no item that can harvest the block (stone and no pickaxe) and no chests listed,
+  // equipForBlock calls itself again forever without ever waiting: the bot froze and ran out of memory
+  // (4 GB) within a minute, every time it started next to stone with no pickaxe. Stop it with an error.
+  if (bot.tool && !bot.tool.equipForBlockGuarded) {
+    const equip = bot.tool.equipForBlock.bind(bot.tool)
+    bot.tool.equipForBlock = async (block, options = {}, cb) => {
+      if (options.requireHarvest && !(bot.tool.chestLocations || []).length) {
+        const items = bot.inventory.items().map((i) => i.type)
+        if (bot.inventory.emptySlotCount() >= 1) items.push(null)
+        if (!items.some((t) => block.canHarvest(t))) {
+          const err = new Error(`I have no tool that can mine ${block.name}`)
+          if (cb) cb(err)
+          throw err
+        }
+      }
+      return equip(block, options, cb)
+    }
+    bot.tool.equipForBlockGuarded = true
+  }
   const resetCollect = () => {
     bot.collectBlock.targets.clear()
     bot.emit('collectBlock_finished')

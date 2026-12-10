@@ -38,10 +38,20 @@ function createBlackBox (bot, { house } = {}) {
 
   // ---------- recording ----------
   // Every log line (they say what it decided and what went wrong).
+  // Every line also goes to logs/bot-<date>.log, written by the bot itself: after a rejoin (a new process
+  // started by a helper) the console output went nowhere, and the record of what it did was lost.
+  const LOG_DIR = path.join(__dirname, '..', 'logs')
+  try { fs.mkdirSync(LOG_DIR, { recursive: true }) } catch (err) {}
   const log = console.log
   console.log = (...args) => {
     log.apply(console, args)
     const line = args.map(String).join(' ')
+    try {
+      const d = new Date()
+      const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      fs.appendFileSync(path.join(LOG_DIR, `bot-${day}.log`), `${d.toTimeString().slice(0, 8)} ${line}
+`)
+    } catch (err) {}
     if (!line.startsWith('[ALARM]')) add('log', line.length > 220 ? line.slice(0, 220) + '...' : line)
     watchLine(line)
   }
@@ -172,7 +182,7 @@ function createBlackBox (bot, { house } = {}) {
   function alarm (kind, text, pos) {
     if (kind !== 'death' && Date.now() - (lastAlarm[kind] || 0) < ALARM_GAP_MS) return
     lastAlarm[kind] = Date.now()
-    log.call(console, `[ALARM] ${kind}: ${text}`)
+    console.log(`[ALARM] ${kind}: ${text}`)
     add('alarm', `${kind}: ${text}`)
     try {
       fs.mkdirSync(DIR, { recursive: true })
@@ -189,10 +199,10 @@ function createBlackBox (bot, { house } = {}) {
       fs.writeFileSync(file, report(kind, text, pos))
       const files = fs.readdirSync(DIR).filter((f) => f.endsWith('.txt')).sort()
       for (const f of files.slice(0, Math.max(0, files.length - KEEP_FILES))) fs.unlinkSync(path.join(DIR, f))
-      log.call(console, `[bot] Black box saved: blackbox/${path.basename(file)}`)
+      console.log(`[bot] Black box saved: blackbox/${path.basename(file)}`)
       return file
     } catch (err) {
-      log.call(console, `[bot] Could not save the black box: ${err.message}`)
+      console.log(`[bot] Could not save the black box: ${err.message}`)
       return null
     }
   }
