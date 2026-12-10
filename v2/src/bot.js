@@ -372,6 +372,8 @@ async function goTo (where, j, range = 2) {
       // (break the block above, place a block below), then step over.
       const up = target.y !== null ? target.y - bot.entity.position.y : 0
       const buildUp = up > 2 && hasBuildBlocks() && fails < 3
+      // A wall straight ahead, target at about the same height: tunnel through (faster than planning again).
+      if (Math.abs(up) <= 1 && await tunnelThrough(target, j)) continue
       // Otherwise: plan again, breaking blocks and placing the blocks it carries where needed.
       if (!buildUp && await walkBuilding(goal, j, err)) { fails = 0; continue }
       if (j.cancelled) return false
@@ -392,6 +394,62 @@ async function goTo (where, j, range = 2) {
     }
   }
   return false
+}
+
+// If the way straight toward target (along x or z, whichever is longer) is blocked right in front by a
+// wall, dig a 2-high tunnel through it (at most 6 blocks) and walk through. Only safe blocks: nothing
+// under a player, no liquid or sand/gravel coming in, solid floor all the way.
+async function tunnelThrough (target, j) {
+  const me = feetPos()
+  const ddx = Math.floor(target.x) - me.x
+  const ddz = Math.floor(target.z) - me.z
+  const [sx, sz] = Math.abs(ddx) >= Math.abs(ddz) ? [Math.sign(ddx), 0] : [0, Math.sign(ddz)]
+  if (!sx && !sz) return false
+  // The wall may start up to 3 blocks ahead (open floor up to it).
+  let start = me
+  for (let k = 1; k <= 3; k++) {
+    const c = me.offset(sx * k, 0, sz * k)
+    if (solid(at(c)) && solid(at(c, 0, 1, 0))) break
+    if (!standable(c) || k === 3) return false // not a wall straight ahead
+    start = c
+  }
+  if (!start.equals(me)) {
+    await centerOnBlock(start, 3000)
+    if (!feetPos().equals(start)) return false
+  }
+  return digTunnel(start, sx, sz, j)
+}
+async function digTunnel (me, sx, sz, j) {
+  // Check the whole tunnel first.
+  let len = 0
+  for (let i = 1; i <= 6; i++) {
+    const c = me.offset(sx * i, 0, sz * i)
+    if (!solid(at(c)) && !solid(at(c, 0, 1, 0))) break // out the other side
+    if (!solid(at(c, 0, -1, 0))) return false
+    for (const b of [at(c), at(c, 0, 1, 0)]) {
+      if (!b || isWater(b) || isLava(b)) return false
+      if (solid(b) && (!b.diggable || underPlayer(b.position))) return false
+    }
+    if (falls(at(c, 0, 2, 0)) || isWater(at(c, 0, 2, 0)) || isLava(at(c, 0, 2, 0))) return false
+    for (const [ax, az] of SIDES) {
+      for (const dy of [0, 1]) { const n = at(c, ax, dy, az); if (isWater(n) || isLava(n)) return false }
+    }
+    len = i
+  }
+  const exit = me.offset(sx * (len + 1), 0, sz * (len + 1))
+  if (len === 0 || len === 6 || !standable(exit)) return false
+  log(`Wall in the way: digging through (${len} block${len > 1 ? 's' : ''})`)
+  bot.pathfinder.setGoal(null)
+  for (let i = 1; i <= len; i++) {
+    if (j.cancelled) return false
+    const c = me.offset(sx * i, 0, sz * i)
+    for (const b of [at(c, 0, 1, 0), at(c)]) {
+      if (solid(b)) { await holdBestToolFor(b); await bot.dig(b, true) }
+    }
+    await centerOnBlock(c, 2000) // step in, so the next block is in reach
+  }
+  await centerOnBlock(exit, 3000 + len * 600)
+  return feetPos().equals(exit)
 }
 
 // Jump off an edge into water, when: the water is below the edge (nothing in between), it lands in water

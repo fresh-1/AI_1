@@ -40,7 +40,7 @@ It walks normally first. When there's no way by walking:
   (or right beside that spot), it steps aside first.
 - **Otherwise** (you are down in a pit, a wall is in the way): it plans again, digging through blocks and
   placing blocks (steps up, small bridges) where needed. Breaking costs more than walking around,
-  so it only digs when there's no better way. It bridges over gaps and deep water (crouched, so it
+  so it only digs when there's no better way. A wall straight in its way: it tunnels through (2 high). It bridges over gaps and deep water (crouched, so it
   can't fall off) instead of swimming, if it has blocks.
 
 Blocks it builds with: dirt, cobblestone, stone, deepslate, andesite, diorite, granite, tuff, netherrack,
