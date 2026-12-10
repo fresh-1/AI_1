@@ -3172,12 +3172,12 @@ function createSkills (bot) {
     }
     const block = await getFurnace()
     const furnace = await bot.openFurnace(block)
+    let taken = 0
+    const outName = { chicken: 'cooked_chicken', beef: 'cooked_beef', porkchop: 'cooked_porkchop', mutton: 'cooked_mutton', rabbit: 'cooked_rabbit', cod: 'cooked_cod', salmon: 'cooked_salmon', sand: 'glass', raw_iron: 'iron_ingot', raw_gold: 'gold_ingot', raw_copper: 'copper_ingot', cobblestone: 'stone' }[inputName]
+    const outBefore = outName ? count(outName) : 0
     try {
       await furnace.putFuel(fuel.type, null, Math.min(fuelNeeded, fuel.count))
       await furnace.putInput(input.type, null, amount)
-      let taken = 0
-      const outName = { chicken: 'cooked_chicken', beef: 'cooked_beef', porkchop: 'cooked_porkchop', mutton: 'cooked_mutton', rabbit: 'cooked_rabbit', cod: 'cooked_cod', salmon: 'cooked_salmon', sand: 'glass', raw_iron: 'iron_ingot', raw_gold: 'gold_ingot', raw_copper: 'copper_ingot', cobblestone: 'stone' }[inputName]
-      const outBefore = outName ? count(outName) : 0
       const deadline = Date.now() + amount * 11000 + 5000
       while (taken < amount && Date.now() < deadline) {
         await sleep(2000)

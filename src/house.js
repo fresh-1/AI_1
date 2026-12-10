@@ -402,6 +402,27 @@ function createHouseBuilder (bot, s, village = null) {
     return items.find((i) => i.name === material)
   }
 
+  // 1 when it has this material, or the wood to make it right now.
+  function canPlaceNow (material) {
+    if (itemFor(material)) return 1
+    const logs = WOODEN.includes(material) ? s.count(woodName(MATERIAL.LOG)) : 0
+    const planks = WOODEN.includes(material) ? s.count(woodName(MATERIAL.PLANKS)) : 0
+    if (material === MATERIAL.PLANKS) return logs > 0 ? 1 : 0
+    if (material === MATERIAL.STAIRS) return planks >= 6 || logs >= 2 ? 1 : 0
+    if (material === MATERIAL.SLAB) return planks >= 3 || logs >= 1 ? 1 : 0
+    if (material === MATERIAL.GLASS) return s.count('glass') >= 6 ? 1 : 0
+    return 0
+  }
+
+  // How many of the missing blocks it could put on with what it carries now (stairs and slabs it holds).
+  function placeableNow () {
+    if (!site || !site.wood || site.finished) return 0
+    const m = missing()
+    const n = (mat) => m.filter((t) => t.material === mat).length
+    return Math.min(n(MATERIAL.STAIRS), s.count(woodName(MATERIAL.STAIRS))) + Math.min(n(MATERIAL.SLAB), s.count(woodName(MATERIAL.SLAB))) +
+      Math.min(n(MATERIAL.PLANKS), s.count(woodName(MATERIAL.PLANKS)) + 4 * s.count(woodName(MATERIAL.LOG)))
+  }
+
   async function ensureItem (material) {
     let item = itemFor(material)
     if (!item && material === MATERIAL.PLANKS && s.count(woodName(MATERIAL.LOG)) > 0) {
@@ -639,7 +660,9 @@ function createHouseBuilder (bot, s, village = null) {
     const me = bot.entity.position
     const next = todo
       .filter((t) => reference(t.pos, t.material === MATERIAL.STAIRS || t.material === MATERIAL.SLAB))
-      .sort((a, b) => (a.pos.y - b.pos.y) || (a.pos.distanceTo(me) - b.pos.distanceTo(me)))[0]
+      // What it carries (or can make on the spot) first: with 52 stairs in its bag and no planks it gave up
+      // ("I need more acacia_planks") and walked off for wood instead of putting the stairs on.
+      .sort((a, b) => (canPlaceNow(b.material) - canPlaceNow(a.material)) || (a.pos.y - b.pos.y) || (a.pos.distanceTo(me) - b.pos.distanceTo(me)))[0]
     if (!next) throw new Error('no block I can reach to place next')
 
     if (next.pos.y - site.origin.y >= ROOF_TOP && !onRoof()) await climbToRoof()
@@ -799,6 +822,7 @@ function createHouseBuilder (bot, s, village = null) {
     isReserved,
     prepareMaterials,
     canPrepare,
+    placeableNow,
     wood: () => site && site.wood,
     hasSite: () => !!site,
     isBuilt: () => !!(site && site.finished),

@@ -860,7 +860,9 @@ function createBrain (bot, s, house, village = null, base = null) {
       name: 'gather wood for the house',
       // (A trip that came back with nothing: build with what it has first, look again in 3 minutes. With 62
       // logs in its bag but 5 short of everything, it kept searching and never built.)
-      needed: () => !house.isFurnished() && woodHave() < woodNeed() && !(Date.now() < woodPausedUntil && woodHave() >= 8),
+      // (Not while it carries 8+ blocks it can put on first: it walked off for wood with 52 stairs in its bag.)
+      needed: () => !house.isFurnished() && woodHave() < woodNeed() && !(Date.now() < woodPausedUntil && woodHave() >= 8) &&
+        !(house.placeableNow() >= 8 && house.home() && bot.entity.position.distanceTo(house.home()) < 64),
       // One big trip: tree after tree until it has all the wood it still needs (or 4 minutes, or evening).
       // It used to chop one tree, walk back, place a few blocks, run out ("I need more planks") and walk
       // out again: 49 of those round trips in the new world.
