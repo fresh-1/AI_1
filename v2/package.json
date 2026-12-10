@@ -1,0 +1,27 @@
+﻿{
+    "name":  "minecraft-ai-bot-v2",
+    "version":  "2.0.0",
+    "description":  "AIBotV2: a small Minecraft bot that only moves, safely",
+    "main":  "src/bot.js",
+    "scripts":  {
+                    "start":  "node src/bot.js"
+                },
+    "repository":  {
+                       "type":  "git",
+                       "url":  "git+https://github.com/fresh-1/AI_1.git"
+                   },
+    "author":  "",
+    "license":  "ISC",
+    "bugs":  {
+                 "url":  "https://github.com/fresh-1/AI_1/issues"
+             },
+    "homepage":  "https://github.com/fresh-1/AI_1#readme",
+    "dependencies":  {
+                         "mineflayer":  "^4.39.0",
+                         "mineflayer-collectblock":  "^1.6.0",
+                         "mineflayer-pathfinder":  "^2.4.5",
+                         "mineflayer-pvp":  "^1.3.2",
+                         "prismarine-viewer":  "^1.33.0"
+                     },
+    "private":  true
+}
