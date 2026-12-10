@@ -647,7 +647,13 @@ async function holdBestToolFor (block) {
   if (best && (!bot.heldItem || bot.heldItem.type !== best.type)) await bot.equip(best, 'hand')
 }
 const CLIMB_BLOCKS = BUILD_BLOCKS
-const climbBlock = () => bot.inventory.items().find((i) => CLIMB_BLOCKS.test(i.name))
+// Prefer blocks that are quick to break again by hand (dirt), planks last (slow without an axe).
+const CLIMB_ORDER = ['dirt', 'coarse_dirt', 'netherrack', 'cobblestone', 'cobbled_deepslate', 'andesite', 'diorite', 'granite', 'stone', 'tuff', 'deepslate', 'sandstone']
+const climbBlock = () => {
+  const items = bot.inventory.items().filter((i) => CLIMB_BLOCKS.test(i.name))
+  const rank = (i) => { const k = CLIMB_ORDER.indexOf(i.name); return k < 0 ? 99 : k }
+  return items.sort((a, b) => rank(a) - rank(b))[0]
+}
 
 // No block to stand on: break one out of the wall beside its head (never one with water,
 // lava or an opening behind it) and pick up what drops.
@@ -914,8 +920,181 @@ function playerEntity (name) {
   const p = bot.players[name]
   return p && p.entity ? p.entity : null
 }
+
+// ---------- gathering: wood ----------
+const isLog = (b) => !!b && /_log$/.test(b.name) && !b.name.startsWith('stripped_')
+const isLeaves = (b) => !!b && b.name.endsWith('_leaves')
+const logCount = () => bot.inventory.items().filter((i) => /_log$/.test(i.name)).reduce((n, i) => n + i.count, 0)
+const REACH = 4.5
+const inReach = (b) => b.position.offset(0.5, 0.5, 0.5).distanceTo(bot.entity.position.offset(0, 1.62, 0)) <= REACH
+const badTrees = new Map() // "x,y,z" of a tree base -> time it failed (skip it for 5 minutes)
+
+// The trunk: logs in the column above base, and the 3x3 around it (2x2 trees), up to 14 high.
+function trunkLogs (base) {
+  const logs = []
+  let empty = 0
+  for (let dy = 0; dy <= 16; dy++) {
+    let any = false
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const b = at(base, dx, dy, dz)
+        if (isLog(b)) { logs.push(b); any = true }
+      }
+    }
+    // The bottom logs may be cut already: allow a few empty levels before the trunk is "done".
+    if (any) empty = 0
+    else if (++empty > 10) break
+  }
+  return logs
+}
+// A real tree (not a log in a player's house): standing on dirt-like ground, with natural leaves at the top.
+function isTree (base) {
+  const ground = at(base, 0, -1, 0)
+  if (!ground || !/dirt|grass_block|podzol|mycelium|moss|mud|rooted/.test(ground.name)) return false
+  const logs = trunkLogs(base)
+  if (!logs.length) return false
+  // A trunk is 1x1 or 2x2 at every height: logs on two opposite sides (a wall of logs) is a build.
+  for (const b of logs) {
+    const p = b.position
+    if ((isLog(at(p, -1, 0, 0)) && isLog(at(p, 1, 0, 0))) || (isLog(at(p, 0, 0, -1)) && isLog(at(p, 0, 0, 1)))) return false
+  }
+  // Natural leaves right on top of or beside the top log (not just some other tree's leaves nearby).
+  const top = logs.reduce((a, b) => (b.position.y > a.position.y ? b : a)).position
+  const natural = (b) => { if (!isLeaves(b)) return false; const pr = b.getProperties(); return !pr || (pr.persistent !== true && pr.persistent !== 'true') }
+  let leaves = 0
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = 0; dy <= 1; dy++) {
+      for (let dz = -1; dz <= 1; dz++) if (natural(at(top, dx, dy, dz))) leaves++
+    }
+  }
+  return leaves >= 3
+}
+// Nearest tree within maxDist blocks: the bottom log of its trunk.
+function findTree (maxDist = 64) {
+  const ids = bot.registry.blocksArray.filter((b) => /_log$/.test(b.name) && !b.name.startsWith('stripped_')).map((b) => b.id)
+  const found = bot.findBlocks({ matching: ids, maxDistance: maxDist, count: 300 })
+  const seen = new Set()
+  const me = bot.entity.position
+  const bases = []
+  for (const p of found) {
+    let base = p
+    while (isLog(at(base, 0, -1, 0))) base = base.offset(0, -1, 0)
+    // A tree whose bottom was cut already: its base is where the trunk stood on the ground.
+    for (let k = 0; k < 5 && at(base, 0, -1, 0) && at(base, 0, -1, 0).boundingBox === 'empty'; k++) base = base.offset(0, -1, 0)
+    const key = `${base.x},${base.y},${base.z}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (badTrees.has(key) && Date.now() - badTrees.get(key) < 300000) continue
+    if (base.y < DEEP_Y || underPlayer(base) || nearLava(base)) continue
+    bases.push(base)
+  }
+  bases.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
+  if (process.env.BOT_DEBUG) log(`[debug] trees: ${bases.slice(0, 5).map((b) => `${fmt(b)}=${isTree(b)}`).join(' ')}`)
+  return bases.find(isTree) || null
+}
+// Walk to dropped items near p and pick them up.
+async function pickUpItems (p, j, radius = 8) {
+  await sleep(700) // let them fall
+  const skipped = new Set()
+  for (let tries = 0; tries < 8 && !j.cancelled; tries++) {
+    const items = Object.values(bot.entities).filter((e) => e.name === 'item' && e.position.distanceTo(p) <= radius &&
+      e.position.distanceTo(bot.entity.position) > 1 && !skipped.has(e.id))
+    if (!items.length) return
+    items.sort((a, b) => a.position.distanceTo(bot.entity.position) - b.position.distanceTo(bot.entity.position))
+    const it = items[0].position
+    // Only walk to it: never dig or build for a dropped item (Faze saw it break the floor).
+    if (!pickMoves) { pickMoves = makeMovements(); pickMoves.canDig = false; pickMoves.allow1by1towers = false; pickMoves.scafoldingBlocks = [] }
+    bot.pathfinder.setMovements(pickMoves)
+    try { await walk(new goals.GoalNear(it.x, it.y, it.z, 0), 6000) } catch (e) { skipped.add(items[0].id) }
+    bot.pathfinder.setMovements(moves)
+    await sleep(250)
+  }
+}
+let pickMoves = null
+async function cutLog (b) {
+  await holdBestToolFor(b)
+  if (process.env.BOT_DEBUG) log(`[debug] cut ${b.name} at ${fmt(b.position)} from ${fmt(bot.entity.position)}`)
+  await bot.dig(b, true)
+}
+// Chop one tree down: the logs it can reach from the ground, then from inside the trunk, then climbing
+// up the trunk (breaking the log above, placing a block below) and coming back down.
+async function chopTree (base, j) {
+  const before = logCount()
+  log(`Chopping the tree at ${fmt(base)}`)
+  const ok = await goTo({ x: base.x, y: base.y, z: base.z }, j, 2)
+  if (j.cancelled || !ok) return 0
+  // 1) from the ground
+  for (const b of trunkLogs(base).sort((a, c) => a.position.y - c.position.y)) {
+    if (j.cancelled) return 0
+    if (inReach(b) && !underPlayer(b.position)) await cutLog(b).catch((e) => log(`Couldn't cut ${b.name}: ${e.message}`))
+  }
+  // 2) step into the trunk's spot and cut what's above
+  let left = trunkLogs(base)
+  if (left.length && standable(base)) {
+    await centerOnBlock(base, 3000)
+    for (const b of left.sort((a, c) => a.position.y - c.position.y)) {
+      if (j.cancelled) return 0
+      if (inReach(b)) await cutLog(b).catch(() => {})
+    }
+  }
+  // 3) still logs up high: climb up the trunk column and come back down
+  left = trunkLogs(base)
+  if (left.length) log(`${left.length} logs still up the tree (I'm at ${fmt(bot.entity.position)}, trunk at ${fmt(base)})`)
+  if (left.length && !feetPos().equals(base) && standable(base)) await centerOnBlock(base, 3000)
+  if (left.length && feetPos().equals(base) && hasBuildBlocks()) {
+    const topY = Math.max(...left.map((b) => b.position.y))
+    const startY = feetPos().y
+    await climbUp(j, Math.min(12, topY - startY), topY - 3)
+    for (const b of trunkLogs(base).sort((a, c) => c.position.y - a.position.y)) {
+      if (j.cancelled) break
+      if (inReach(b)) await cutLog(b).catch(() => {})
+    }
+    await comeDown(startY, j, base)
+  }
+  // anything left that it can reach now
+  for (const b of trunkLogs(base)) if (!j.cancelled && inReach(b) && !underPlayer(b.position)) await cutLog(b).catch(() => {})
+  await pickUpItems(base.offset(0.5, 0, 0.5), j)
+  return logCount() - before
+}
+// Come back down a pillar it built: break the block under its feet, one at a time (only its own blocks).
+async function comeDown (toY, j, base = null) {
+  for (let i = 0; i < 16 && !j.cancelled && feetPos().y > toY; i++) {
+    if (base) for (const b of trunkLogs(base)) if (inReach(b) && !underPlayer(b.position)) await cutLog(b).catch(() => {})
+    const under = at(feetPos(), 0, -1, 0)
+    if (!under || !BUILD_BLOCKS.test(under.name)) break
+    await holdBestToolFor(under)
+    await bot.dig(under, true).catch(() => {})
+    const until = Date.now() + 1500
+    const y = bot.entity.position.y
+    while (bot.entity.position.y > y - 0.9 && Date.now() < until) await sleep(50)
+  }
+}
+async function getWood (want, j) {
+  const goal = logCount() + want
+  const started = Date.now()
+  while (!j.cancelled && logCount() < goal && Date.now() - started < 300000) {
+    const base = findTree()
+    if (!base) { bot.chat('No trees near me (64 blocks).'); return false }
+    const got = await chopTree(base, j)
+    if (got <= 0 && !j.cancelled) badTrees.set(`${base.x},${base.y},${base.z}`, Date.now())
+  }
+  return logCount() >= goal
+}
+
 const commands = {
-  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where'),
+  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many]'),
+  get: async (who, args) => {
+    const what = (args[0] || '').toLowerCase()
+    if (what !== 'wood' && what !== 'logs') return bot.chat('I can get: wood. Say: get wood 16')
+    const n = Math.max(1, Math.min(256, Number(args[1]) || 16))
+    const j = newJob('wood')
+    bot.chat(`Getting ${n} wood.`)
+    const before = logCount()
+    const ok = await getWood(n, j)
+    if (j.cancelled) return
+    bot.chat(ok ? `Got ${logCount() - before} wood. I have ${logCount()} logs now.` : `I got ${logCount() - before} wood (I have ${logCount()}).`)
+    if (job === j) job = null
+  },
   where: () => bot.chat(`I'm at ${fmt(bot.entity.position)}`),
   stop: () => { stopAll(); bot.chat('Stopped.') },
   come: async (who) => {

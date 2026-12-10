@@ -39,7 +39,7 @@ async function blocksAre (list, name) { // list of [x,y,z]; how many are `name`
   return lines.filter((l) => l.includes('Test passed')).length
 }
 
-const L = (n) => lane({ pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11 }[n])
+const L = (n) => lane({ pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11, trees: 13 }[n])
 // Each test: lane, where the bot starts, where the tester stands, what to say, how to judge.
 const TESTS = {
   pit: { lane: 'pits', bot: [76, 62, L('pits').zc], say: `goto 82 71 ${L('pits').zc}`, goal: [82, 71, L('pits').zc] },
@@ -57,6 +57,9 @@ const TESTS = {
   ravine: { lane: 'ravine', bot: [80, 71, L('ravine').zc + 1], say: `goto 100 71 ${L('ravine').zc + 1}`, goal: [100, 71, L('ravine').zc + 1], check: 'awayFrom', zEdge: L('ravine').z0 + 1, xr: [85, 95] },
   wall: { lane: 'wall', bot: [80, 71, L('wall').zc], say: `goto 100 71 ${L('wall').zc}`, goal: [100, 71, L('wall').zc], check: 'inLaneNoHole' },
   wall2: { lane: 'wall', bot: [86, 71, L('wall').z0], say: `goto 100 71 ${L('wall').z1}`, goal: [100, 71, L('wall').z1], check: 'inLaneNoHole' },
+  wood_all: { lane: 'trees', bot: [98, 71, L('trees').z0], say: 'get wood 60', goal: null, check: 'wood', all: true, xs: [94, 103] },
+  wood_tall: { lane: 'trees', bot: [101, 71, L('trees').z0], say: 'get wood 60', goal: null, check: 'wood', all: true, xs: [99, 103] },
+  wood: { lane: 'trees', bot: [74, 71, L('trees').zc], say: 'get wood 10', goal: null, check: 'wood' },
   cave: { lane: 'cave', bot: [80, 71, L('cave').z0 + 3], say: `goto 100 71 ${L('cave').z0 + 3}`, goal: [100, 71, L('cave').z0 + 3], check: 'noCave', zr: [L('cave').z0 + 2, L('cave').z0 + 4], xr: [86, 94] }
 }
 
@@ -89,25 +92,29 @@ async function main () {
       'effect give AIBotV2 minecraft:instant_health 1 10 true', 'effect give AIBotV2 minecraft:saturation 1 10 true',
       'clear AIBotV2', 'give AIBotV2 minecraft:stone_pickaxe', 'give AIBotV2 minecraft:oak_planks 64', 'give AIBotV2 minecraft:dirt 64'])
     await sleep(3500)
+    const Vec3w = require('../node_modules/vec3')
+    const countLogs = (x0, x1) => { let n = 0; for (let x = x0; x <= x1; x++) for (let y = 71; y <= 90; y++) for (let z = l.z0; z <= l.z1; z++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && /_log$/.test(b.name)) n++ } return n }
+    const treeLogsBefore = t.check === 'wood' ? countLogs(71, 103) : 0
     lastReply = null
     const started = Date.now()
     tester.chat(t.say)
     const trace = []
     let minHealth = 20
     let n = 0
-    while (Date.now() - started < 150000) {
+    while (Date.now() - started < (t.all ? 240000 : 150000)) {
       await sleep(500)
       const e = tester.players.AIBotV2 && tester.players.AIBotV2.entity
       if (e) trace.push(e.position.clone())
       if (++n % 3 === 0) { const h = await health(); if (h !== null) minHealth = Math.min(minHealth, h) }
-      if (lastReply && /I'm at|I'm here|couldn't/.test(lastReply)) break
+      if (lastReply && /I'm at|I'm here|couldn't|Got \d|I got|No trees/.test(lastReply)) break
+      if (t.all && n % 6 === 0 && countLogs(t.xs[0], t.xs[1]) === 0) { await sleep(3000); break }
     }
     const secs = Math.round((Date.now() - started) / 1000)
     const end = trace[trace.length - 1]
-    const goal = t.goal === 'tester' ? tester.entity.position : { x: t.goal[0] + 0.5, y: t.goal[1], z: t.goal[2] + 0.5 }
-    const dist = end ? Math.hypot(end.x - goal.x, end.z - goal.z) : 99
-    const dy = end ? Math.abs(end.y - goal.y) : 99
-    let pass = !!lastReply && !/couldn't/.test(lastReply) && dist <= 3.5 && dy <= 2.5 && minHealth >= 10
+    const goal = t.goal === null ? null : t.goal === 'tester' ? tester.entity.position : { x: t.goal[0] + 0.5, y: t.goal[1], z: t.goal[2] + 0.5 }
+    const dist = !goal ? 0 : end ? Math.hypot(end.x - goal.x, end.z - goal.z) : 99
+    const dy = !goal ? 0 : end ? Math.abs(end.y - goal.y) : 99
+    let pass = (!!lastReply || t.all) && !/couldn't/.test(lastReply) && dist <= 3.5 && dy <= 2.5 && minHealth >= 10
     const notes = [`${secs}s`, `ended ${end ? `${end.x.toFixed(0)} ${end.y.toFixed(0)} ${end.z.toFixed(0)}` : '?'}`, `min health ${minHealth}`]
     if (t.check === 'pillar') {
       const Vec3 = require('../node_modules/vec3')
@@ -133,6 +140,18 @@ async function main () {
       const closest = near.length ? Math.min(...near) : null
       notes.push(`closest to the edge: ${closest === null ? '?' : closest.toFixed(1)} blocks`)
       if (closest !== null && closest < 1) pass = false
+    }
+    if (t.check === 'wood') {
+      const cut = treeLogsBefore - countLogs(71, 103)
+      const house = countLogs(105, 105)
+      notes.push(`trees had ${treeLogsBefore} logs, cut ${cut}`, `house logs left ${house}/12`, `reply: ${lastReply}`)
+      const left = t.xs ? countLogs(t.xs[0], t.xs[1]) : countLogs(71, 103)
+      let holes = 0
+      for (let x = 70; x <= 110; x++) for (let z = l.z0; z <= l.z1; z++) { const b = tester.blockAt(new Vec3w(x, 70, z)); if (b && b.name === 'air') holes++ }
+      notes.push(holes ? `dug ${holes} hole(s) in the floor` : 'no holes in the floor')
+      if (holes) pass = false
+      notes.push(`tree logs left ${left}`)
+      if (t.all ? (left > 0 || house < 12) : (!/Got \d/.test(lastReply || '') || cut < 10 || house < 12)) pass = false
     }
     if (t.check === 'inLane' || t.check === 'inLaneNoHole') {
       if (t.check === 'inLaneNoHole') {

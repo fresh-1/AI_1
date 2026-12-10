@@ -15,6 +15,10 @@ A small Minecraft bot that only moves, and moves safely. No wood, mining, crafti
 - `stop` - stops
 - `goto x y z` (or `goto x z`) - walks to that spot
 - `where` - says where it is
+- `get wood` (or `get wood 32`) - chops trees nearby until it has that many more logs (16 if you
+  don't say). It only cuts real trees (a trunk with natural leaves on top), never logs in houses or
+  other builds, and never under a player. Tall trees: it climbs up the trunk and comes back down.
+  It picks up the logs. An axe makes it faster.
 - `help` - lists the commands
 
 ## How it stays safe
@@ -49,9 +53,10 @@ gives it dirt and cobblestone.
 
 ## Test course
 
-There's a movement test course in the world at x 70 to 110, z 19 to 95 (floor y 70), 12 lanes:
+There's a test course in the world at x 70 to 110, z 19 to 103 (floor y 70), 13 lanes:
 pit, roofed pockets (stone / gravel / water above), pillar with a player on top, cliff down and up,
-gap, river, high jump into water, jump trap (rock beside the water), lava, ravine edge, wall, cave.
+gap, river, high jump into water, jump trap (rock beside the water), lava, ravine edge, wall, cave,
+and trees (oak, birch, a tall jungle tree, and a log wall with no leaves it must not cut).
 
 To run the tests again (server running, AIBotV2 online): `node test-course/run.js build` rebuilds the
 course, `node test-course/run.js` runs all stations (or name some: `node test-course/run.js gap river`).
