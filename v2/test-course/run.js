@@ -55,7 +55,7 @@ const TESTS = {
   trap: { lane: 'trap', bot: [82, 91, L('trap').zc], say: `goto 100 71 ${L('trap').zc}`, goal: [100, 71, L('trap').zc], check: 'nofall' },
   lava: { lane: 'lava', bot: [80, 71, L('lava').zc], say: `goto 100 71 ${L('lava').zc}`, goal: [100, 71, L('lava').zc], check: 'awayFrom', zEdge: L('lava').z0 + 1, xr: [88, 91] },
   ravine: { lane: 'ravine', bot: [80, 71, L('ravine').zc + 1], say: `goto 100 71 ${L('ravine').zc + 1}`, goal: [100, 71, L('ravine').zc + 1], check: 'awayFrom', zEdge: L('ravine').z0 + 1, xr: [85, 95] },
-  wall: { lane: 'wall', bot: [80, 71, L('wall').zc], say: `goto 100 71 ${L('wall').zc}`, goal: [100, 71, L('wall').zc] },
+  wall: { lane: 'wall', bot: [80, 71, L('wall').zc], say: `goto 100 71 ${L('wall').zc}`, goal: [100, 71, L('wall').zc], check: 'inLane' },
   cave: { lane: 'cave', bot: [80, 71, L('cave').z0 + 3], say: `goto 100 71 ${L('cave').z0 + 3}`, goal: [100, 71, L('cave').z0 + 3], check: 'noCave', zr: [L('cave').z0 + 2, L('cave').z0 + 4], xr: [86, 94] }
 }
 
@@ -132,6 +132,11 @@ async function main () {
       const closest = near.length ? Math.min(...near) : null
       notes.push(`closest to the edge: ${closest === null ? '?' : closest.toFixed(1)} blocks`)
       if (closest !== null && closest < 1) pass = false
+    }
+    if (t.check === 'inLane') {
+      const out = trace.some((p) => p.z < l.z0 || p.z > l.z1 + 1)
+      notes.push(out ? 'LEFT its lane (dug sideways)' : 'stayed in its lane')
+      if (out) pass = false
     }
     if (t.check === 'noCave') {
       const inside = trace.some((p) => p.x >= t.xr[0] && p.x <= t.xr[1] && p.z >= t.zr[0] && p.z <= t.zr[1] + 1)
