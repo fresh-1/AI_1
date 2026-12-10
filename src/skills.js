@@ -3175,6 +3175,8 @@ function createSkills (bot) {
       await furnace.putFuel(fuel.type, null, Math.min(fuelNeeded, fuel.count))
       await furnace.putInput(input.type, null, amount)
       let taken = 0
+      const outName = { chicken: 'cooked_chicken', beef: 'cooked_beef', porkchop: 'cooked_porkchop', mutton: 'cooked_mutton', rabbit: 'cooked_rabbit', cod: 'cooked_cod', salmon: 'cooked_salmon', sand: 'glass', raw_iron: 'iron_ingot', raw_gold: 'gold_ingot', raw_copper: 'copper_ingot', cobblestone: 'stone' }[inputName]
+      const outBefore = outName ? count(outName) : 0
       const deadline = Date.now() + amount * 11000 + 5000
       while (taken < amount && Date.now() < deadline) {
         await sleep(2000)
@@ -3187,6 +3189,12 @@ function createSkills (bot) {
       console.log(`[bot] Smelted ${taken} ${inputName}`)
     } finally {
       furnace.close()
+    }
+    // Taken out of the furnace but not in its bag (the 26.1 inventory bug): it cooked chicken twice, had none,
+    // and went hunting at health 2. Rejoining shows the bag as the server has it.
+    if (outName && taken > 0) {
+      await sleep(1500)
+      if (count(outName) <= outBefore) bot.emit('outOfStep', `took ${taken} ${outName} out of the furnace and it never arrived`)
     }
     await pickUpFurnace(block).catch((err) => console.log(`[bot] Couldn't pick up my furnace: ${err.message}`))
   }

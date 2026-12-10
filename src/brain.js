@@ -213,6 +213,14 @@ function createBrain (bot, s, house, village = null, base = null) {
     bedTries++
     console.log(`[bot] Going to sleep in a village bed at ${bed.position}`)
     await bot.pathfinder.goto(new GoalNear(bed.position.x, bed.position.y, bed.position.z, 2))
+    // The walk can end early (it said "cant click the bed" every night, 9 blocks away): it has to be within
+    // reach (5 blocks) to lie down. Walk again, closer, and say plainly when it can't get there.
+    const reach = () => bed.position.offset(0.5, 0.5, 0.5).distanceTo(bot.entity.position.offset(0, 1.65, 0))
+    if (reach() > 4.5) {
+      if (process.env.BOT_DEBUG) console.log(`[debug] bed walk ended ${reach().toFixed(1)} blocks from the bed, walking again`)
+      await bot.pathfinder.goto(new GoalNear(bed.position.x, bed.position.y, bed.position.z, 1))
+    }
+    if (reach() > 5) throw new Error(`couldn't get next to the bed (${reach().toFixed(1)} blocks away)`)
     await bot.sleep(bed)
     s.say('Good night!')
     bedTries = 0
