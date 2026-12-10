@@ -1224,8 +1224,12 @@ function createSkills (bot) {
     return false
   }
 
+  // (Only a log at most 2 above a spot it can stand on. A higher one, left hanging once the trunk under it
+  // was chopped, it was sent to with the path-finder, which looks for a spot to see it from; through acacia
+  // leaves it found none: "Took too long to decide path" on tree after tree, 12 s each. Those go to
+  // climbForLogs, which builds up to them.)
   function logReachable (pos) {
-    for (let up = 0; up <= 4; up++) {
+    for (let up = 0; up <= 2; up++) {
       for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
         const feet = pos.offset(dx, -up, dz)
         const below = bot.blockAt(feet.offset(0, -1, 0))
