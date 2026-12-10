@@ -1081,8 +1081,163 @@ async function getWood (want, j) {
   return logCount() >= goal
 }
 
+
+// ---------- crafting: tools ----------
+const countItem = (re) => bot.inventory.items().filter((i) => (typeof re === 'string' ? i.name === re : re.test(i.name))).reduce((n, i) => n + i.count, 0)
+const hasItem = (name) => countItem(name) > 0
+async function waitFor (test, ms) {
+  const until = Date.now() + ms
+  while (Date.now() < until) { if (test()) return true; await sleep(100) }
+  return test()
+}
+// Craft `times` times (each gives the recipe's amount). table: a crafting table block, or null (2x2 grid).
+// On 26.1 the crafted item sometimes shows up seconds late, or the bot's idea of its inventory goes out of
+// step with the server's (v1 found this). Never craft again right away (that wasted materials); wait up to
+// 6 s, and if it still isn't there, rejoin the server fresh and carry on with the job.
+async function craftItem (name, times = 1, table = null) {
+  const item = bot.registry.itemsByName[name]
+  const recipe = bot.recipesFor(item.id, null, 1, table)[0]
+  if (!recipe) throw new Error(`I don't have the things to make ${name.replace(/_/g, ' ')}`)
+  const before = countItem(name)
+  try {
+    await bot.craft(recipe, times, table)
+  } catch (e) {
+    log(`Crafting ${name}: ${e.message}`)
+  }
+  if (await waitFor(() => countItem(name) > before, 6000)) { log(`Made ${name}`); return }
+  rejoin(`made ${name} but it never showed up in my inventory`)
+  throw new Error('rejoining')
+}
+// Leave and come back (start-v2.bat starts it again); the job in hand is picked up again after joining.
+const RESUME_FILE = require('path').join(__dirname, '..', 'resume.json')
+function rejoin (why) {
+  log(`Out of step with the server (${why}): rejoining`)
+  try { require('fs').writeFileSync(RESUME_FILE, JSON.stringify({ job: job && job.name, who: job && job.who, t: Date.now() })) } catch (e) {}
+  bot.chat('Hold on, my inventory got mixed up. I will rejoin and carry on.')
+  if (job) job.cancelled = true
+  setTimeout(() => { bot.quit('rejoining'); setTimeout(() => process.exit(0), 1000) }, 500)
+}
+// Logs -> planks of the same wood, as many as needed.
+async function makePlanks (needed) {
+  while (countItem(/_planks$/) < needed) {
+    const logItem = bot.inventory.items().find((i) => /_log$/.test(i.name) && bot.registry.itemsByName[i.name.replace(/_log$/, '_planks')])
+    if (!logItem) throw new Error('I have no logs left for planks')
+    await craftItem(logItem.name.replace(/_log$/, '_planks'), 1)
+  }
+}
+async function makeSticks (needed) {
+  while (countItem('stick') < needed) {
+    await makePlanks(2)
+    await craftItem('stick', 1)
+  }
+}
+// Put the crafting table down right next to it, on the ground.
+async function placeTable () {
+  const me = feetPos()
+  for (const [dx, dz] of [...SIDES, [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    const p = me.offset(dx, 0, dz)
+    const ground = at(p, 0, -1, 0)
+    if (!standable(p) || !solid(ground) || underPlayer(p)) continue
+    await bot.equip(bot.inventory.items().find((i) => i.name === 'crafting_table'), 'hand')
+    try { await bot.placeBlock(ground, new Vec3(0, 1, 0)) } catch (e) {}
+    if (await waitFor(() => (at(p) || {}).name === 'crafting_table', 1500)) return at(p)
+  }
+  throw new Error("I couldn't find a spot to put the crafting table")
+}
+// Break the crafting table again and take it along.
+async function takeTable (table, j) {
+  await holdBestToolFor(table)
+  await bot.dig(table, true).catch(() => {})
+  await pickUpItems(table.position.offset(0.5, 0, 0.5), j, 4)
+  if (!hasItem('crafting_table')) log('I lost the crafting table')
+}
+async function atTable (j, work) {
+  if (!hasItem('crafting_table')) { await makePlanks(4); await craftItem('crafting_table', 1) }
+  const table = await placeTable()
+  try { await work(table) } finally { if (!j.cancelled) await takeTable(table, j) }
+}
+// Stone it can mine without going into a cave: a stone block with open sky above one of its sides.
+function findSurfaceStone (maxDist = 48) {
+  const ids = ['stone', 'cobblestone'].map((n) => bot.registry.blocksByName[n].id)
+  const me = bot.entity.position
+  const surface = (p) => {
+    if (p.y < DEEP_Y || underPlayer(p) || nearLava(p)) return false
+    return [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]].some(([dx, dy, dz]) => {
+      const n = p.offset(dx, dy, dz)
+      const b = bot.blockAt(n)
+      return b && b.boundingBox === 'empty' && !isWater(b) && !isLava(b) && openSky(n.offset(0, -2, 0))
+    })
+  }
+  // (checked while searching: the nearest stone is mostly underground, so a plain "nearest 400" misses it)
+  const ok = bot.findBlocks({ matching: ids, useExtraInfo: (b) => surface(b.position), maxDistance: maxDist, count: 40 })
+  ok.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
+  return ok
+}
+const badStone = new Map() // stone it couldn't mine, skipped for 5 minutes
+async function mineCobble (want, j) {
+  const started = Date.now()
+  while (!j.cancelled && countItem('cobblestone') < want && Date.now() - started < 180000) {
+    const p = findSurfaceStone().find((q) => !(Date.now() - (badStone.get(`${q.x},${q.y},${q.z}`) || 0) < 300000))
+    if (!p) throw new Error("I can't find stone I can reach without going into a cave")
+    const key = `${p.x},${p.y},${p.z}`
+    const before = countItem('cobblestone')
+    if (!pickMoves) { pickMoves = makeMovements(); pickMoves.canDig = false; pickMoves.allow1by1towers = false; pickMoves.scafoldingBlocks = [] }
+    bot.pathfinder.setMovements(pickMoves) // walk there, don't dig to get there
+    try { await walk(new goals.GoalNear(p.x, p.y, p.z, 2), 20000) } catch (e) {}
+    bot.pathfinder.setMovements(moves)
+    bot.pathfinder.setGoal(null) // a path-finder still busy cancels the dig ("Digging aborted")
+    await sleep(200)
+    const b = bot.blockAt(p)
+    if (!b || !/stone/.test(b.name) || !inReach(b)) { badStone.set(key, Date.now()); continue }
+    for (let tries = 0; tries < 3; tries++) {
+      await holdBestToolFor(b)
+      try { await bot.dig(b, true); break } catch (e) { log(`Couldn't mine stone: ${e.message}`); await sleep(300) }
+    }
+    await pickUpItems(p.offset(0.5, 0, 0.5), j, 4)
+    if (countItem('cobblestone') <= before && (bot.blockAt(p) || {}).name !== 'air') badStone.set(key, Date.now())
+  }
+  return countItem('cobblestone') >= want
+}
+// wood -> planks -> sticks -> crafting table -> wooden pickaxe -> cobblestone -> stone pickaxe + stone axe
+async function makeTools (j) {
+  const say = (t) => { log(t); bot.chat(t) }
+  const needStone = !hasItem('stone_pickaxe') || !hasItem('stone_axe')
+  if (!needStone) { say('I already have a stone pickaxe and a stone axe.'); return true }
+  // wood: about 4 logs (16 planks) is enough for everything
+  const planksWanted = 13
+  const logsNeeded = Math.max(0, Math.ceil((planksWanted - countItem(/_planks$/)) / 4) - countItem(/_log$/))
+  if (logsNeeded > 0) { say(`Getting ${logsNeeded} wood first.`); if (!(await getWood(logsNeeded, j))) throw new Error("I couldn't get enough wood") }
+  if (j.cancelled) return false
+  await makeSticks(6)
+  if (!hasItem('wooden_pickaxe') && !hasItem('stone_pickaxe')) {
+    await makePlanks(3 + (hasItem('crafting_table') ? 0 : 4))
+    await atTable(j, async (table) => { await craftItem('wooden_pickaxe', 1, table) })
+    say('Made a wooden pickaxe.')
+  }
+  if (j.cancelled) return false
+  const cobbleNeeded = (hasItem('stone_pickaxe') ? 0 : 3) + (hasItem('stone_axe') ? 0 : 3)
+  if (countItem('cobblestone') < cobbleNeeded) { say('Mining some stone.'); await mineCobble(cobbleNeeded, j) }
+  if (j.cancelled) return false
+  await atTable(j, async (table) => {
+    if (!hasItem('stone_pickaxe')) await craftItem('stone_pickaxe', 1, table)
+    if (!hasItem('stone_axe')) await craftItem('stone_axe', 1, table)
+  })
+  return hasItem('stone_pickaxe') && hasItem('stone_axe')
+}
+
 const commands = {
-  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many]'),
+  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], make tools'),
+  make: async (who, args) => {
+    if (!/^tools?$/i.test(args[0] || '')) return bot.chat('I can make: tools. Say: make tools')
+    const j = newJob('tools')
+    j.who = who
+    bot.chat('Making tools: wooden pickaxe, then stone pickaxe and stone axe.')
+    let ok = false
+    try { ok = await makeTools(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't finish: ${e.message}.`); if (job === j) job = null; return }
+    if (j.cancelled) return
+    bot.chat(ok ? 'Done! I have a stone pickaxe and a stone axe.' : "I couldn't make all the tools.")
+    if (job === j) job = null
+  },
   get: async (who, args) => {
     const what = (args[0] || '').toLowerCase()
     if (what !== 'wood' && what !== 'logs') return bot.chat('I can get: wood. Say: get wood 16')
@@ -1146,6 +1301,16 @@ bot.once('spawn', () => {
   bot.pathfinder.tickTimeout = 20 // smooth movement (v1)
   startSafety()
   startWatchdog()
+  // 26.1: inventory clicks sent back to back get lost (a stick craft left one plank in the grid and the
+  // sticks arrived late or never). A short pause around each click fixed it every time in tests.
+  const click = bot.clickWindow.bind(bot)
+  bot.clickWindow = async (...a) => { await sleep(250); const r = await click(...a); await sleep(250); return r }
+  // Picked up again after a rejoin (see rejoin()).
+  try {
+    const r = JSON.parse(require('fs').readFileSync(RESUME_FILE, 'utf8'))
+    require('fs').unlinkSync(RESUME_FILE)
+    if (r.job === 'tools' && Date.now() - r.t < 120000) setTimeout(() => { log('Carrying on: make tools'); commands.make(r.who || '', ['tools']) }, 4000)
+  } catch (e) {}
   // Never dig out the block it stands on when there's a long drop or lava under it (v1 fix).
   const dig = bot.dig.bind(bot)
   bot.dig = async (block, ...rest) => {

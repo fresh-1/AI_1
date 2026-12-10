@@ -1,9 +1,9 @@
 // AIBotV2 movement test course: commands to build it (all lanes, or one lane to reset it).
 // Area x 70..110, z 19..95, floor y 70 (stand at y 71). One station per walled lane.
-const X0 = 70; const X1 = 110; const Z0 = 19; const Z1 = 103
+const X0 = 70; const X1 = 110; const Z0 = 19; const Z1 = 109
 const lane = (i) => ({ z0: 20 + 6 * i, z1: 24 + 6 * i, zc: 22 + 6 * i })
 const LANES = {
-  pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11, trees: 13
+  pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11, trees: 13, crafting: 14
 }
 const f = (x0, y0, z0, x1, y1, z1, b, mode = '') => `fill ${x0} ${y0} ${z0} ${x1} ${y1} ${z1} minecraft:${b}${mode ? ' ' + mode : ''}`
 
@@ -53,6 +53,9 @@ const STATIONS = {
   trees: ({ zc }) => ['place feature minecraft:oak 80 71 ' + zc, 'place feature minecraft:birch 88 71 ' + zc,
     'place feature minecraft:oak 96 71 ' + zc, 'place feature minecraft:jungle_tree 101 71 ' + zc,
     f(105, 71, zc - 1, 105, 74, zc + 1, 'oak_log')],
+  // Two trees and a stone boulder in the open: start with nothing, end with stone tools.
+  crafting: ({ zc }) => ['place feature minecraft:oak 80 71 ' + zc, 'place feature minecraft:birch 87 71 ' + zc,
+    f(96, 71, zc - 1, 99, 72, zc + 1, 'stone')],
   cave: ({ z0 }) => [f(85, 71, z0, 95, 76, z0 + 5, 'stone'), f(85, 71, z0 + 2, 95, 73, z0 + 4, 'air')]
 }
 

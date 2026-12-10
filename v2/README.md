@@ -19,6 +19,11 @@ A small Minecraft bot that only moves, and moves safely. No wood, mining, crafti
   don't say). It only cuts real trees (a trunk with natural leaves on top), never logs in houses or
   other builds, and never under a player. Tall trees: it climbs up the trunk and comes back down.
   It picks up the logs. An axe makes it faster.
+- `make tools` - starting from nothing: gets 4 wood, makes planks, sticks and a crafting table, puts the
+  table down, makes a wooden pickaxe, mines a few cobblestone from stone it can reach from the surface
+  (never goes into caves), then makes a stone pickaxe and a stone axe (the axe is also its weapon).
+  It picks the crafting table back up and carries it. If the server and the bot ever disagree about
+  its inventory (a Minecraft 26.1 problem), it says so, rejoins, and carries on by itself.
 - `help` - lists the commands
 
 ## How it stays safe
@@ -53,10 +58,11 @@ gives it dirt and cobblestone.
 
 ## Test course
 
-There's a test course in the world at x 70 to 110, z 19 to 103 (floor y 70), 13 lanes:
+There's a test course in the world at x 70 to 110, z 19 to 109 (floor y 70), 14 lanes:
 pit, roofed pockets (stone / gravel / water above), pillar with a player on top, cliff down and up,
 gap, river, high jump into water, jump trap (rock beside the water), lava, ravine edge, wall, cave,
-and trees (oak, birch, a tall jungle tree, and a log wall with no leaves it must not cut).
+trees (oak, birch, a tall jungle tree, and a log wall with no leaves it must not cut), and crafting
+(two trees and a stone boulder: it starts with an empty inventory and must end with stone tools).
 
 To run the tests again (server running, AIBotV2 online): `node test-course/run.js build` rebuilds the
 course, `node test-course/run.js` runs all stations (or name some: `node test-course/run.js gap river`).

@@ -39,7 +39,7 @@ async function blocksAre (list, name) { // list of [x,y,z]; how many are `name`
   return lines.filter((l) => l.includes('Test passed')).length
 }
 
-const L = (n) => lane({ pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11, trees: 13 }[n])
+const L = (n) => lane({ pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11, trees: 13, crafting: 14 }[n])
 // Each test: lane, where the bot starts, where the tester stands, what to say, how to judge.
 const TESTS = {
   pit: { lane: 'pits', bot: [76, 62, L('pits').zc], say: `goto 82 71 ${L('pits').zc}`, goal: [82, 71, L('pits').zc] },
@@ -57,6 +57,7 @@ const TESTS = {
   ravine: { lane: 'ravine', bot: [80, 71, L('ravine').zc + 1], say: `goto 100 71 ${L('ravine').zc + 1}`, goal: [100, 71, L('ravine').zc + 1], check: 'awayFrom', zEdge: L('ravine').z0 + 1, xr: [85, 95] },
   wall: { lane: 'wall', bot: [80, 71, L('wall').zc], say: `goto 100 71 ${L('wall').zc}`, goal: [100, 71, L('wall').zc], check: 'inLaneNoHole' },
   wall2: { lane: 'wall', bot: [86, 71, L('wall').z0], say: `goto 100 71 ${L('wall').z1}`, goal: [100, 71, L('wall').z1], check: 'inLaneNoHole' },
+  tools: { lane: 'crafting', bot: [74, 71, L('crafting').zc], say: 'make tools', goal: null, check: 'tools', empty: true, time: 300000 },
   wood_all: { lane: 'trees', bot: [98, 71, L('trees').z0], say: 'get wood 60', goal: null, check: 'wood', all: true, xs: [94, 103] },
   wood_tall: { lane: 'trees', bot: [101, 71, L('trees').z0], say: 'get wood 60', goal: null, check: 'wood', all: true, xs: [99, 103] },
   wood: { lane: 'trees', bot: [74, 71, L('trees').zc], say: 'get wood 10', goal: null, check: 'wood' },
@@ -90,7 +91,7 @@ async function main () {
     const tp = t.tester || [t.bot[0] + 4, 79, l.z0 - 1 + 0.5] // stand on the lane wall
     send([`tp TestPlayer ${tp[0]} ${tp[1]} ${tp[2]}`, `tp AIBotV2 ${t.bot[0] + 0.5} ${t.bot[1]} ${t.bot[2] + 0.5}`,
       'effect give AIBotV2 minecraft:instant_health 1 10 true', 'effect give AIBotV2 minecraft:saturation 1 10 true',
-      'clear AIBotV2', 'give AIBotV2 minecraft:stone_pickaxe', 'give AIBotV2 minecraft:oak_planks 64', 'give AIBotV2 minecraft:dirt 64'])
+      'clear AIBotV2', ...(t.empty ? [] : ['give AIBotV2 minecraft:stone_pickaxe', 'give AIBotV2 minecraft:oak_planks 64', 'give AIBotV2 minecraft:dirt 64'])])
     await sleep(3500)
     const Vec3w = require('../node_modules/vec3')
     const countLogs = (x0, x1) => { let n = 0; for (let x = x0; x <= x1; x++) for (let y = 71; y <= 90; y++) for (let z = l.z0; z <= l.z1; z++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && /_log$/.test(b.name)) n++ } return n }
@@ -101,12 +102,12 @@ async function main () {
     const trace = []
     let minHealth = 20
     let n = 0
-    while (Date.now() - started < (t.all ? 240000 : 150000)) {
+    while (Date.now() - started < (t.time || (t.all ? 240000 : 150000))) {
       await sleep(500)
       const e = tester.players.AIBotV2 && tester.players.AIBotV2.entity
       if (e) trace.push(e.position.clone())
       if (++n % 3 === 0) { const h = await health(); if (h !== null) minHealth = Math.min(minHealth, h) }
-      if (lastReply && /I'm at|I'm here|couldn't|Got \d|I got|No trees/.test(lastReply)) break
+      if (lastReply && /I'm at|I'm here|couldn't|Got \d|I got|No trees|Done!/.test(lastReply)) break
       if (t.all && n % 6 === 0 && countLogs(t.xs[0], t.xs[1]) === 0) { await sleep(3000); break }
     }
     const secs = Math.round((Date.now() - started) / 1000)
@@ -140,6 +141,20 @@ async function main () {
       const closest = near.length ? Math.min(...near) : null
       notes.push(`closest to the edge: ${closest === null ? '?' : closest.toFixed(1)} blocks`)
       if (closest !== null && closest < 1) pass = false
+    }
+    if (t.check === 'tools') {
+      // the server's own record of its inventory (not what the bot thinks it has)
+      const inv = (await query(['data get entity AIBotV2 Inventory'], 1500)).filter((x) => x.includes('AIBotV2 has the following')).join(' ')
+      const has = (item) => inv.includes(`minecraft:${item}"`)
+      const sp = has('stone_pickaxe'); const sa = has('stone_axe'); const ct = has('crafting_table')
+      const Vt = require('../node_modules/vec3')
+      let tablesLeft = 0; let holes = 0
+      for (let x = 70; x <= 110; x++) for (let z = l.z0; z <= l.z1; z++) {
+        if ((tester.blockAt(new Vt(x, 70, z)) || {}).name === 'air') holes++
+        for (let y = 71; y <= 80; y++) if ((tester.blockAt(new Vt(x, y, z)) || {}).name === 'crafting_table') tablesLeft++
+      }
+      notes.push(`stone pickaxe ${sp ? 'yes' : 'NO'}`, `stone axe ${sa ? 'yes' : 'NO'}`, `carries table ${ct ? 'yes' : 'NO'}`, `tables left on the ground ${tablesLeft}`, `floor holes ${holes}`, `reply: ${lastReply}`)
+      if (!sp || !sa || !ct || tablesLeft || holes || !/Done!/.test(lastReply || '')) pass = false
     }
     if (t.check === 'wood') {
       const cut = treeLogsBefore - countLogs(71, 103)
