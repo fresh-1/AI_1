@@ -77,13 +77,33 @@ const TESTS = {
     pre: [`summon minecraft:skeleton 89 71 ${L('arena').zc} ${HELMET}`] },
   creeper: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe'], check: 'mob', mob: 'creeper', minH: 12, time: 60000,
     pre: [`summon minecraft:creeper 88 71 ${L('arena').zc} {PersistenceRequired:1b}`] },
+  // Advanced combat (Faze: spacing, crits, crowds, edges)
+  three_zombies: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe'], check: 'mob', mob: 'zombie', minH: 6, time: 90000,
+    pre: [0, 1, 2].map((k) => `summon minecraft:zombie ${90 + k * 2} 71 ${L('arena').z0 + 1 + k} ${HELMET}`) },
+  far_skeleton: { lane: 'arena', bot: [74, 71, L('arena').zc], say: null, give: ['stone_axe'], check: 'mob', mob: 'skeleton', minH: 8, time: 60000,
+    pre: [`summon minecraft:skeleton 90 71 ${L('arena').zc} ${HELMET}`] },
+  creeper_zombie: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe'], check: 'mob', mob: 'zombie|creeper', minH: 8, time: 80000,
+    pre: [`summon minecraft:creeper 90 71 ${L('arena').z0 + 1} {PersistenceRequired:1b}`, `summon minecraft:zombie 92 71 ${L('arena').z1 - 1} ${HELMET}`] },
+  spider: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe'], check: 'mob', mob: 'spider', minH: 8, time: 60000,
+    pre: [`summon minecraft:spider 90 71 ${L('arena').zc} {PersistenceRequired:1b}`] },
+  baby_zombie: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe'], check: 'mob', mob: 'zombie', minH: 8, time: 60000,
+    pre: [`summon minecraft:zombie 90 71 ${L('arena').zc} {IsBaby:1b,PersistenceRequired:1b,equipment:{head:{id:"minecraft:leather_helmet",count:1}}}`] },
+  edge_fight: { lane: 'ravine', bot: [80, 71, L('ravine').z0 + 2], say: null, give: ['stone_axe'], check: 'mob', mob: 'zombie', minH: 8, time: 60000, edge: true,
+    pre: [`summon minecraft:zombie 92 71 ${L('ravine').z1} ${HELMET}`] },
+  // With a shield (Faze allowed /give for this: a shield needs iron, which the bot can't get yet)
+  shield_skeleton: { lane: 'arena', bot: [74, 71, L('arena').zc], say: null, give: ['stone_axe', 'shield'], check: 'mob', mob: 'skeleton', minH: 8, time: 60000,
+    pre: [`summon minecraft:skeleton 90 71 ${L('arena').zc} ${HELMET}`] },
+  shield_creeper: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe', 'shield'], check: 'mob', mob: 'creeper', minH: 12, time: 60000,
+    pre: [`summon minecraft:creeper 88 71 ${L('arena').zc} {PersistenceRequired:1b}`] },
+  shield_three_zombies: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe', 'shield'], check: 'mob', mob: 'zombie', minH: 6, time: 90000,
+    pre: [0, 1, 2].map((k) => `summon minecraft:zombie ${90 + k * 2} 71 ${L('arena').z0 + 1 + k} ${HELMET}`) },
   two_zombies: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe'], check: 'mob', mob: 'zombie', minH: 6, time: 80000,
     pre: [`summon minecraft:zombie 92 71 ${L('arena').z0 + 1} ${HELMET}`, `summon minecraft:zombie 94 71 ${L('arena').z1 - 1} ${HELMET}`] },
   eat: { lane: 'farm', bot: [76, 71, L('farm').zc], say: null, give: ['bread 8'], check: 'food', time: 40000, hungry: true, foodTo: 12 },
   hunger: { lane: 'farm', bot: [76, 71, L('farm').zc], say: null, give: ['stone_axe'], check: 'food', time: 150000, hungry: true,
     pre: [90, 96, 102].map((x) => `summon minecraft:cow ${x} 71 ${L('farm').zc}`) },
   hurt_hungry: { lane: 'farm', bot: [76, 71, L('farm').zc], say: null, give: ['stone_axe'], check: 'food', time: 150000, hungry: true, hurt: true,
-    pre: [90, 96, 102].map((x) => `summon minecraft:cow ${x} 71 ${L('farm').zc}`) },
+    pre: [88, 94, 100, 106].map((x) => `summon minecraft:cow ${x} 71 ${L('farm').zc}`) },
   night: { lane: 'field', bot: [90, 71, L('field').zc], say: null, check: 'night', time: 60000 },
   working_night: { lane: 'trees', bot: [74, 71, L('trees').zc], say: 'get wood 10', check: 'night', time: 60000 },
   cave: { lane: 'cave', bot: [80, 71, L('cave').z0 + 3], say: `goto 100 71 ${L('cave').z0 + 3}`, goal: [100, 71, L('cave').z0 + 3], check: 'noCave', zr: [L('cave').z0 + 2, L('cave').z0 + 4], xr: [86, 94] }
@@ -136,16 +156,23 @@ async function main () {
     const before = t.check === 'night' ? snap() : null
     if (t.say) tester.chat(t.say)
     if (t.check === 'night') send(['time set 13000'])
-    const mobsLeft = () => Object.values(tester.entities).filter((e) => e.name === t.mob && e.position.z >= l.z0 && e.position.z <= l.z1 + 1 && e.position.x >= 69 && e.position.x <= 111).length
+    const mobRe = new RegExp(`^(${t.mob})$`)
+    const mobsLeft = () => Object.values(tester.entities).filter((e) => mobRe.test(e.name || '') && e.position.z >= l.z0 && e.position.z <= l.z1 + 1 && e.position.x >= 69 && e.position.x <= 111).length
     const botPos = () => { const e = tester.players.AIBotV2 && tester.players.AIBotV2.entity; return e ? e.position.clone() : null }
     let nightPhase = 0; let sheltered = null; let cameOut = false
     const trace = []
+    const chase = []
     let minHealth = 20
     let n = 0
     while (Date.now() - started < (t.time || (t.all ? 240000 : 150000))) {
       await sleep(500)
       const e = tester.players.AIBotV2 && tester.players.AIBotV2.entity
       if (e) trace.push(e.position.clone())
+      // walking smoothness while chasing an animal: distance to the nearest cow with each sample
+      if (e && t.check === 'food' && t.pre) {
+        const cows = Object.values(tester.entities).filter((c) => c.name === 'cow')
+        chase.push({ p: e.position.clone(), cow: cows.length ? Math.min(...cows.map((c) => c.position.distanceTo(e.position))) : 99 })
+      }
       if (++n % 3 === 0) { const h = await health(); if (h !== null) minHealth = Math.min(minHealth, h) }
       if (t.say && lastReply && /I'm at|I'm here|couldn't|Got \d|I got|No trees|Done!/.test(lastReply) && t.check !== 'night') break
       if (t.check === 'mob' && n > 4 && mobsLeft() === 0) { await sleep(1000); break }
@@ -195,14 +222,24 @@ async function main () {
     }
     const holesIn = () => { let h = 0; for (let x = 70; x <= 110; x++) for (let z = l.z0; z <= l.z1; z++) for (let y = 66; y <= 70; y++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && b.name === 'air') h++ } return h }
     if (t.check === 'mob') {
-      const left = mobsLeft(); const holes = holesIn()
+      const left = mobsLeft(); const holes = t.edge ? 0 : holesIn()
       notes.push(`${t.mob}s left ${left}`, `holes ${holes}`)
       if (left || holes) pass = false
+      if (t.edge) { const low = Math.min(...trace.map((q) => q.y)); notes.push(low < 70.5 ? `FELL to y ${low.toFixed(1)}` : 'stayed on the ledge'); if (low < 70.5) pass = false }
     }
     if (t.check === 'food') {
       const f = await food()
       notes.push(`food ${foodStart} -> ${f}`)
-      if (!f || f < 14 || (name !== 'eat' && (!foodStart || foodStart > (t.foodTo || 6) + 2))) pass = false
+      // first run at a cow: from when it starts moving until it is next to one (more than 5 blocks away the whole time)
+      if (t.pre) {
+        let i = chase.findIndex((c, k) => k > 0 && c.p.distanceTo(chase[k - 1].p) > 0.15)
+        let moved = 0; let n2 = 0
+        for (i = Math.max(1, i); i > 0 && i < chase.length && chase[i].cow > 5; i++) { moved += chase[i].p.distanceTo(chase[i - 1].p); n2++ }
+        const speed = n2 ? moved / (n2 * 0.5) : 0
+        notes.push(`chase speed ${speed.toFixed(1)} blocks/s over ${(n2 * 0.5).toFixed(1)}s`)
+        if (n2 >= 4 && speed < 2.5) pass = false // walking is about 4.3, sprinting 5.6: jerky walking was 1
+      }
+      if (!f || f < 14 || (name !== 'eat' && (foodStart === null || foodStart > (t.foodTo || 6) + 2))) pass = false
     }
     if (t.check === 'night') {
       send(['time set 1000'])

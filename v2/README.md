@@ -32,9 +32,21 @@ It pauses what it is doing, deals with it, then goes back to the job by itself:
 - **Eating:** eats when its food bar is at 14 or less, or when it is hurt. It skips bad food (rotten
   flesh, spider eyes, raw chicken) unless it is starving.
 - **Hungry with no food** (in the day): hunts animals, eats, and keeps a little meat.
-- **Monsters:** fights zombies, skeletons, spiders and the like with its best axe (or sword), with
-  jump hits. Creepers: hit and back off. It runs away instead when its health is low, when it has no
-  weapon at night or against a group, and always from strong mobs (warden, ravager, ...).
+- **Monsters:** fights zombies, skeletons, spiders and the like with its best axe (or sword), like a
+  player, every game tick:
+  - critical hits: it jumps just before the weapon is charged and hits on the way down;
+  - spacing: it stays at the edge of its reach while the weapon charges and side-steps left and right;
+  - several at once: it always hits the closest, backs off so they line up in front, and uses
+    knock-back hits instead of jump hits;
+  - creepers first: it stands still and hits from the very edge of reach (so the creeper doesn't
+    light), backs off while charging, and sprints away if one lights;
+  - skeletons: zig-zags in (or walks straight in behind its shield);
+  - it never steps back or sideways off an edge, into water or next to lava.
+  It runs away instead when its health is low (eats, then comes back), when 3 or more gang up on it
+  while hurt, when it has no weapon at night or against a group, and always from strong mobs.
+- **Shield** (it can't make one yet, that needs iron: give it one): goes in its other hand by itself;
+  up while the weapon charges, down just to swing; up while walking at a skeleton; faces a creeper
+  behind it if one lights too close to run; blocks arrows flying at it while it works.
 - **Night and thunderstorms:** digs 3 blocks into natural ground near where it is, closes the hole
   over its head, and waits there. In full daylight with no monster near, it climbs out and fills the
   hole back in. It never sits in there more than 11 minutes. (When it is following you it stays with
@@ -82,6 +94,18 @@ trees (oak, birch, a tall jungle tree, and a log wall with no leaves it must not
 (two trees and a stone boulder: it starts with an empty inventory and must end with stone tools),
 plus three empty lanes for staying alive: the test summons a zombie, a skeleton, a creeper or two
 zombies (arena), cows with the bot starving (farm), or sets the time to night (field).
+
+Fight stations (arena lane): one zombie, skeleton, creeper, 2 and 3 zombies, a skeleton further off,
+creeper + zombie, spider, baby zombie, the same with a shield, and a fight beside the ravine.
+
+**Random test** (`node test-course/dyn.js [rounds] [seed]`): drops the bot at random dry spots in the
+wild with an empty or small kit, gives it a job (go somewhere, get wood, make tools, get food, come
+to a player, or a whole day: tools, food, wood) and throws surprises at it (night, thunder, zombies,
+a zombie horde, skeleton, spider, creeper, creeper + zombie, hunger, the ground opening under it).
+It logs deaths, 60 s stuck, the time per job, and stumps or floating logs it leaves; results go to
+`test-course/dynamic.log`.
+
+If the bot program ever freezes for 30 s, a watcher restarts it and it carries on with its command.
 
 To run the tests again (server running, AIBotV2 online): `node test-course/run.js build` rebuilds the
 course, `node test-course/run.js` runs all stations (or name some: `node test-course/run.js gap river`).
