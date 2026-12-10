@@ -141,6 +141,22 @@ function makeMovements () {
   return m
 }
 
+// For when there's no way otherwise: the same safe settings, but digging is cheap and it may place the
+// blocks it carries (dirt, stone, planks...) to build steps up and bridges. Not used all the time: on Paper
+// placing sometimes gets refused (v1), so plain walking comes first.
+const BUILD_BLOCKS = /^(dirt|coarse_dirt|cobblestone|cobbled_deepslate|stone|deepslate|andesite|diorite|granite|tuff|netherrack|sandstone|.*_planks)$/
+let builder = null
+function builderMoves () {
+  if (!builder) {
+    builder = makeMovements()
+    builder.digCost = 1.5
+    builder.placeCost = 2
+    builder.scafoldingBlocks = bot.registry.itemsArray.filter((i) => BUILD_BLOCKS.test(i.name)).map((i) => i.id)
+  }
+  return builder
+}
+const hasBuildBlocks = () => bot.inventory.items().some((i) => BUILD_BLOCKS.test(i.name))
+
 // ---------- always-on safety (every physics tick) ----------
 function startSafety () {
   // Keep a hair (0.01 block) between the bot and walls: with the exact width Paper keeps
@@ -198,6 +214,7 @@ function newJob (name) {
   if (job) job.cancelled = true
   bot.pathfinder.setGoal(null)
   bot.clearControlStates()
+  if (moves && bot.pathfinder.movements !== moves) { bot.pathfinder.setMovements(moves); bot.pathfinder.thinkTimeout = 5000 }
   job = { name, cancelled: false }
   return job
 }
@@ -221,7 +238,8 @@ async function walk (goal, ms = 30000) {
     timer = setTimeout(() => { bot.pathfinder.setGoal(null); reject(new Error('took too long')) }, ms)
     check = setInterval(() => {
       if (bot.entity.position.distanceTo(last) > 0.5) { last = bot.entity.position.clone(); lastMove = Date.now(); return }
-      if (Date.now() - lastMove > 8000 && Date.now() - started > 8000) { bot.pathfinder.setGoal(null); reject(new Error('not moving')) }
+      const limit = Math.max(8000, bot.pathfinder.thinkTimeout + 4000) // not while it is still thinking
+      if (Date.now() - lastMove > limit && Date.now() - started > limit) { bot.pathfinder.setGoal(null); reject(new Error('not moving')) }
     }, 500)
   })
   if (process.env.BOT_DEBUG) log(`[debug] walk to ${JSON.stringify({ x: goal.x, y: goal.y, z: goal.z })}`)
@@ -235,10 +253,13 @@ async function walk (goal, ms = 30000) {
 }
 
 // Go to x y z (y may be null): long walks in legs of LEG blocks; when a leg fails, get unstuck and try another way.
-async function goTo (target, j, range = 2) {
-  targetIsDeep = target.y !== null && target.y < DEEP_Y
+// target may be a function (for "come": where the player is now).
+async function goTo (where, j, range = 2) {
   let fails = 0
   while (!j.cancelled) {
+    const target = typeof where === 'function' ? where() : where
+    if (!target) return false
+    targetIsDeep = target.y !== null && target.y < DEEP_Y
     const me = bot.entity.position
     // Distance to the middle of the target block.
     const dist = Math.hypot(Math.floor(target.x) + 0.5 - me.x, Math.floor(target.z) + 0.5 - me.z)
@@ -258,6 +279,23 @@ async function goTo (target, j, range = 2) {
       fails = 0
     } catch (err) {
       if (j.cancelled) return false
+      // Target is up high (on a pillar, a ledge, out of a pit): build itself up with blocks
+      // (break the block above, place a block below), then step over.
+      const up = target.y !== null ? target.y - bot.entity.position.y : 0
+      const buildUp = up > 2 && hasBuildBlocks() && fails < 3
+      // Otherwise: plan again, breaking blocks and placing the blocks it carries where needed.
+      if (!buildUp && await walkBuilding(goal, j, err)) { fails = 0; continue }
+      if (j.cancelled) return false
+      if (buildUp) {
+        fails++
+        log(`You're ${Math.round(up)} blocks above me: building up`)
+        // Close: stand right next to the spot. Further: stand against the wall nearest the target
+        // (e.g. the side of a pit), so at the top it can step off onto the rim.
+        const spot = dist <= 5 ? groundBeside(target) : wallSpotToward(target)
+        if (spot) { try { await walk(new goals.GoalBlock(spot.x, spot.y, spot.z), 15000) } catch (e) {} }
+        await climbUp(j, Math.ceil(up) + 1, Math.floor(target.y))
+        continue
+      }
       fails++
       log(`Walk failed (${err.message}), try ${fails}`)
       if (fails >= 6) return false
@@ -265,6 +303,60 @@ async function goTo (target, j, range = 2) {
     }
   }
   return false
+}
+
+// A safe spot on the ground right beside the column below target (nearest to the bot).
+function groundBeside (target) {
+  const col = new Vec3(Math.floor(target.x), Math.floor(target.y), Math.floor(target.z))
+  const me = bot.entity.position
+  let best = null
+  for (const [dx, dz] of SIDES) {
+    for (let dy = 0; dy >= -12; dy--) {
+      const p = col.offset(dx, dy, dz)
+      if (!standable(p)) continue
+      if (!best || p.distanceTo(me) < best.distanceTo(me)) best = p
+      break
+    }
+  }
+  return best
+}
+
+// A safe spot within 6 blocks, right against a wall (solid at feet and head height), closest to the target.
+function wallSpotToward (target) {
+  const me = feetPos()
+  let best = null
+  let bestScore = Infinity
+  for (let dx = -6; dx <= 6; dx++) {
+    for (let dz = -6; dz <= 6; dz++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const p = me.offset(dx, dy, dz)
+        if (!standable(p)) continue
+        const againstWall = SIDES.some(([sx, sz]) => solid(at(p, sx, 0, sz)) && solid(at(p, sx, 1, sz)) &&
+          Math.hypot(target.x - (p.x + sx), target.z - (p.z + sz)) < Math.hypot(target.x - p.x, target.z - p.z))
+        if (!againstWall) continue
+        const score = Math.hypot(target.x - p.x, target.z - p.z) + Math.hypot(dx, dz) * 0.5
+        if (score < bestScore) { bestScore = score; best = p }
+      }
+    }
+  }
+  return best
+}
+
+async function walkBuilding (goal, j, why) {
+  log(`No way by walking (${why.message}): trying again, breaking${hasBuildBlocks() ? ' and placing' : ''} blocks`)
+  const think = bot.pathfinder.thinkTimeout
+  bot.pathfinder.thinkTimeout = 10000
+  bot.pathfinder.setMovements(builderMoves())
+  try {
+    await walk(goal, 60000)
+    return true
+  } catch (err) {
+    if (!j.cancelled) log(`Breaking/placing didn't work either (${err.message})`)
+    return false
+  } finally {
+    bot.pathfinder.thinkTimeout = think
+    bot.pathfinder.setMovements(moves)
+  }
 }
 
 // ---------- getting out of trouble ----------
@@ -313,7 +405,7 @@ async function holdBestToolFor (block) {
   if (!best && block.harvestTools) best = items.filter((i) => i.name.endsWith('_pickaxe')).sort((a, b) => PICK_TIER.indexOf(a.name.split('_')[0]) - PICK_TIER.indexOf(b.name.split('_')[0]))[0]
   if (best && (!bot.heldItem || bot.heldItem.type !== best.type)) await bot.equip(best, 'hand')
 }
-const CLIMB_BLOCKS = /^(dirt|coarse_dirt|cobblestone|cobbled_deepslate|stone|deepslate|andesite|diorite|granite|tuff|netherrack|sandstone|.*_planks)$/
+const CLIMB_BLOCKS = BUILD_BLOCKS
 const climbBlock = () => bot.inventory.items().find((i) => CLIMB_BLOCKS.test(i.name))
 
 // No block to stand on: break one out of the wall beside its head (never one with water,
@@ -350,13 +442,15 @@ function dropName (b) {
 
 // Climb straight up safely, one block at a time: break the block above with the right tool (pickaxe),
 // jump, and place a block under its feet. Never digs into water, lava or falling sand/gravel.
-async function climbUp (j, maxLevels = 40) {
+// untilY: stop once its feet are this high (else: once out under open sky, above the deep caves).
+async function climbUp (j, maxLevels = 40, untilY = null) {
   log('Climbing up')
   bot.pathfinder.setGoal(null)
   for (let level = 0; level < maxLevels; level++) {
     if (j && j.cancelled) return false
     const feet = feetPos()
-    if (openSky(feet) && feet.y >= DEEP_Y) { log('Out in the open'); return true }
+    if (untilY !== null && feet.y >= untilY) return true
+    if (untilY === null && openSky(feet) && feet.y >= DEEP_Y) { log('Out in the open'); return true }
     const above = at(feet, 0, 2, 0)
     const twoUp = at(feet, 0, 3, 0)
     if (isWater(twoUp) || isLava(twoUp) || isLava(above) || isWater(above)) { log('Water or lava above: not climbing here'); return false }
@@ -463,6 +557,21 @@ function startWatchdog () {
       job.target.position.distanceTo(pos) < 4) { stillFor = 0; return }
     if (stillFor >= 5) {
       stillFor = 0
+      // First: allow breaking and placing blocks for 30 s (e.g. the player is down in a pit).
+      if (bot.pathfinder.movements !== builder) {
+        log('Can\'t reach you by walking: breaking/placing blocks for a while')
+        const j = job
+        bot.pathfinder.thinkTimeout = 10000
+        bot.pathfinder.setMovements(builderMoves())
+        if (job.goal) bot.pathfinder.setGoal(job.goal, true)
+        setTimeout(() => {
+          if (bot.pathfinder.movements !== builder) return
+          bot.pathfinder.thinkTimeout = 5000
+          bot.pathfinder.setMovements(moves)
+          if (job === j && j.goal && !j.cancelled) bot.pathfinder.setGoal(j.goal, true)
+        }, 30000)
+        return
+      }
       log('Not moving for 5 s: getting unstuck')
       await getUnstuck(job)
       // "follow" keeps one goal: put it back. ("goto" picks its own next leg.)
@@ -485,8 +594,10 @@ const commands = {
     if (!e) return bot.chat("I can't see you. Come closer, or use: goto x y z")
     const j = newJob('come')
     bot.chat('Coming!')
-    const p = e.position
-    const ok = await goTo({ x: p.x, y: p.y, z: p.z }, j, 2)
+    const ok = await goTo(() => {
+      const now = playerEntity(who) || e
+      return { x: now.position.x, y: now.position.y, z: now.position.z }
+    }, j, 2)
     if (j.cancelled) return
     bot.chat(ok ? "I'm here." : "I couldn't find a safe way to you.")
     if (job === j) job = null
