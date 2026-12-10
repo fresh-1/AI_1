@@ -1,15 +1,16 @@
 // AIBotV2 movement test course: commands to build it (all lanes, or one lane to reset it).
 // Area x 70..110, z 19..95, floor y 70 (stand at y 71). One station per walled lane.
-const X0 = 70; const X1 = 110; const Z0 = 19; const Z1 = 127
+const X0 = 70; const X1 = 110; const Z0 = 19; const Z1 = 151
 const lane = (i) => ({ z0: 20 + 6 * i, z1: 24 + 6 * i, zc: 22 + 6 * i })
 const LANES = {
-  pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11, trees: 13, crafting: 14, arena: 15, farm: 16, field: 17
+  pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11, trees: 13, crafting: 14, arena: 15, farm: 16, field: 17, lake: 18, dive: 19, ledge: 20, tunnel: 21
 }
 const f = (x0, y0, z0, x1, y1, z1, b, mode = '') => `fill ${x0} ${y0} ${z0} ${x1} ${y1} ${z1} minecraft:${b}${mode ? ' ' + mode : ''}`
 
 // Plain lane: stone base, grass top, air above, walls on both sides.
 function blankLane (z0, z1) {
   return [
+    f(X0 - 1, 40, z0 - 1, X1 + 1, 70, z1 + 1, 'stone_bricks'), // under the walls too (bricks: not stone to mine) (water must not leak out)
     f(X0, 40, z0, X1, 69, z1, 'stone'),
     f(X0, 70, z0, X1, 70, z1, 'grass_block'),
     f(X0, 71, z0, X1, 100, z1, 'air'),
@@ -60,6 +61,14 @@ const STATIONS = {
   arena: () => [],
   farm: () => [],
   field: ({ z0, z1 }) => [f(X0, 67, z0, X1, 69, z1, 'dirt')], // plains: dirt under the grass
+  // Swimming (no blocks to bridge with): a wide deep lake right across the lane
+  lake: ({ z0, z1 }) => [f(80, 60, z0, 104, 70, z1, 'water')],
+    // a lake with a wall right across it down to 5 blocks under the water: it must dive under (obsidian: no digging)
+  dive: ({ z0, z1 }) => [f(80, 60, z0, 104, 70, z1, 'water'), f(91, 65, z0, 93, 78, z1, 'obsidian')],
+  // a pool whose far side is a ledge one block above the water
+  ledge: ({ z0, z1 }) => [f(80, 62, z0, 100, 70, z1, 'water'), f(101, 71, z0, X1, 71, z1, 'grass_block'), f(101, 70, z0, X1, 70, z1, 'stone')], // water to the brim, the far bank one block higher
+  // a long flooded tunnel: water 2 high under a roof for 30 blocks, open water at both ends
+  tunnel: ({ z0, z1 }) => [f(76, 61, z0, 108, 70, z1, 'water'), f(79, 61, z0, 105, 78, z1, 'obsidian'), f(79, 62, z0 + 1, 105, 63, z1 - 1, 'water')],
   cave: ({ z0 }) => [f(85, 71, z0, 95, 76, z0 + 5, 'stone'), f(85, 71, z0 + 2, 95, 73, z0 + 4, 'air')]
 }
 

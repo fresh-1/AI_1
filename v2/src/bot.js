@@ -137,6 +137,8 @@ function makeMovements () {
   m.allowSprinting = true
   // Never break a block under a player (the block they stand on, the pillar they're on).
   m.exclusionAreasBreak.push((block) => (block && block.position && underPlayer(block.position)) ? 100 : 0)
+  // Never break into something a player built (walls, houses) just to get past or to reach a tree.
+  m.exclusionAreasBreak.push((block) => (block && BUILT.test(block.name || '')) ? Infinity : 0)
   // Extra cost for each spot it would stand on.
   m.exclusionAreasStep.push((block) => {
     if (!block || !block.position) return 0
@@ -393,32 +395,248 @@ function waterAhead (target, steps = 20) {
   }
   return false
 }
-async function swimAcross (target, j) {
-  log('Water in the way: swimming across')
+// ---------- swimming ----------
+// mineflayer's physics has no sprint-swimming (Java 1.13+). Under water with sprint on, a player swims
+// twice as fast (water drag 0.9 instead of 0.8) and goes up or down the way it looks. Add that.
+const eyesInWater = (pos) => isWater(bot.blockAt(pos.offset(0, 1.62, 0).floored()))
+function installSwimPhysics () {
+  const ph = bot.physics
+  const sim = ph.simulatePlayer
+  ph.simulatePlayer = (state, world) => {
+    // sneak in water goes down (Java: goDownInWater, -0.04 a tick)
+    if (state.isInWater && state.control && state.control.sneak) state.vel.y -= 0.04
+    const swim = state.isInWater && state.control && state.control.sprint && state.control.forward && eyesInWater(state.pos)
+    if (!swim) return sim(state, world)
+    const lookY = Math.sin(state.pitch) // (mineflayer: pitch up is positive)
+    const q = lookY < -0.2 ? 0.085 : 0.06
+    if (lookY <= 0 || state.control.jump || isWater(bot.blockAt(state.pos.offset(0, 0.9, 0).floored()))) state.vel.y += (lookY - state.vel.y) * q
+    const was = ph.waterInertia
+    ph.waterInertia = 0.9
+    try { return sim(state, world) } finally { ph.waterInertia = was }
+  }
+}
+// Its own air count (26.1 reports oxygen wrongly): 300 ticks under water, refills fast above.
+let air = 300
+function startAirCount () {
+  bot.on('physicsTick', () => {
+    if (!bot.entity) return
+    if (eyesInWater(bot.entity.position)) air = Math.max(0, air - 1)
+    else air = Math.min(300, air + 5)
+  })
+}
+// Water all the way from here to p at about this depth (blocks at body height are water)?
+function waterRoute (p, maxLen = 40, fromY = null) {
+  const a = fromY === null ? bot.entity.position : new Vec3(bot.entity.position.x, fromY, bot.entity.position.z)
+  const dx = p.x - a.x; const dz = p.z - a.z; const len = Math.hypot(dx, dz)
+  if (len > maxLen) return null
+  let covered = 0
+  for (let t = 1; t < len; t += 1) {
+    const q = new Vec3(Math.floor(a.x + dx * t / len), Math.floor(a.y), Math.floor(a.z + dz * t / len))
+    const b = bot.blockAt(q); const h = bot.blockAt(q.offset(0, 1, 0))
+    if (!isWater(b) || !(isWater(h) || !solid(h))) return null
+    if (solid(bot.blockAt(q.offset(0, 2, 0))) || (isWater(h) && solid(bot.blockAt(q.offset(0, 3, 0))))) covered++
+  }
+  return { len, covered }
+}
+// Something solid across the way at swimming height (a wall into the water, a flooded tunnel's roof):
+// the depth where water goes all the way under it, and how far it is to the open water past it.
+function underpass (target) {
+  const a = bot.entity.position; const y0 = Math.floor(a.y)
+  const dx = target.x - a.x; const dz = target.z - a.z; const len = Math.hypot(dx, dz)
+  const cell = (t, y) => new Vec3(Math.floor(a.x + dx * t / len), y, Math.floor(a.z + dz * t / len))
+  const blocked = (t) => solid(bot.blockAt(cell(t, y0))) || solid(bot.blockAt(cell(t, y0 + 1)))
+  let i = -1
+  for (let t = 1; t < Math.min(len, 40); t++) if (blocked(t)) { i = t; break }
+  if (i < 0) return null
+  let jEnd = -1
+  for (let t = i + 1; t < Math.min(len + 2, 60); t++) if (!blocked(t) && (isWater(bot.blockAt(cell(t, y0))) || isWater(bot.blockAt(cell(t, y0 - 1))))) { jEnd = t; break }
+  if (jEnd < 0) return null
+  for (let y = y0 - 1; y >= y0 - 12; y--) {
+    let ok = true
+    for (let t = 0; t <= jEnd + 1 && ok; t++) {
+      const b = bot.blockAt(cell(t, y)); const h = bot.blockAt(cell(t, y + 1))
+      if (!isWater(b) || !(isWater(h) || (t >= jEnd && !solid(h)))) ok = false
+    }
+    // and water straight down from here to that depth
+    for (let yy = y; yy < y0 && ok; yy++) if (!isWater(bot.blockAt(new Vec3(Math.floor(a.x), yy, Math.floor(a.z))))) ok = false
+    if (ok) return { y, len: jEnd + 1 }
+  }
+  return null
+}
+// Blocks along the way to p (at this height) until a spot with air straight above (null: none within 40).
+function openAhead (p) {
+  const a = bot.entity.position
+  const dx = p.x - a.x; const dz = p.z - a.z; const len = Math.hypot(dx, dz) || 1
+  for (let t = 1; t <= 40; t++) {
+    const c = new Vec3(Math.floor(a.x + dx * t / len), Math.floor(a.y), Math.floor(a.z + dz * t / len))
+    if (solid(bot.blockAt(c))) return null
+    for (let dy = 1; dy <= 24; dy++) {
+      const b = bot.blockAt(c.offset(0, dy, 0))
+      if (!b || solid(b)) break
+      if (!isWater(b)) return t
+    }
+  }
+  return null
+}
+// Nearest air to breathe: straight up (no roof) within a few blocks.
+function breathUp () {
+  const p = bot.entity.position.floored()
+  for (let dy = 1; dy <= 24; dy++) {
+    const b = bot.blockAt(p.offset(0, dy, 0))
+    if (!b) return null
+    if (solid(b)) return null
+    if (!isWater(b) && b.name !== 'bubble_column') return p.offset(0, dy, 0)
+  }
+  return null
+}
+// Swim to target (x, z, and y if known), like a player, every game tick:
+// - on the surface it swims with its head up; to cross fast it dives a little and sprint-swims
+//   (about twice as fast), coming up to breathe when its own air count gets low;
+// - under a roof (a flooded tunnel) it only goes in when its air lasts the whole way (with room to spare),
+//   and turns back to where it came from if it can't get through;
+// - at the far side it jumps out onto a ledge one block up; up a waterfall it holds jump;
+// - drowned close by: it heads for the nearest bank instead;
+// - bobbing against a wall without getting anywhere: tries jumping out, then sliding along it, then gives up.
+async function swimTo (target, j, ms = 60000) {
   swimming = true
   const start = bot.entity.position.clone()
-  const until = Date.now() + 60000
+  const until = Date.now() + ms
   let wasIn = false
+  let lastProgress = Date.now(); let bestDist = 99; let slide = null; let slideUntil = 0
+  let lastSurface = bot.entity.position.clone()
+  let tunnelOk = null
+  let tick = 0
+  let said = false
+  let notched = false
+  let plan = null
+  const flat = (p) => Math.hypot(target.x - p.x, target.z - p.z)
   try {
     bot.pathfinder.setGoal(null)
     while (!j.cancelled && Date.now() < until) {
+      await bot.waitForTicks(1); tick++
       const me = bot.entity.position
-      if (Math.hypot(target.x - me.x, target.z - me.z) < 2) break
+      const d = flat(me)
+      if (d < 1.5 && (target.y == null || Math.abs(target.y - me.y) < 2)) return true
       const inW = bot.entity.isInWater
       if (inW) wasIn = true
-      // out of the water on the far side, on solid ground: done
-      if (wasIn && !inW && bot.entity.onGround && me.distanceTo(start) > 4) break
-      if (inLava() || bot.health < 8 || (bot.oxygenLevel !== undefined && bot.oxygenLevel < 6)) break
-      await bot.lookAt(new Vec3(target.x, me.y + 1.2, target.z), true)
+      // out on solid ground past the water (or near the target): done
+      if (wasIn && !inW && bot.entity.onGround && me.distanceTo(start) > 3) return true
+      if (inLava() || bot.health < 6) return false
+      if (!eyesInWater(me)) lastSurface = me.clone()
+      // progress
+      if (d < bestDist - 0.7) { bestDist = d; lastProgress = Date.now() }
+      // drowned near: make for the closest bank
+      const drowned = mobsNear(10, /^drowned$/)[0]
+      // where to look: straight at the target, at a height that keeps it at the depth it wants
+      // the way at this depth; a wall or roof in the way: the depth where it can pass under it
+      let route = waterRoute(new Vec3(target.x, me.y, target.z))
+      let routeY = Math.floor(me.y)
+      const under = route ? null : underpass(target)
+      if (under && !plan) plan = { y: under.y, len: under.len, from: me.clone() }
+      // keep to the plan (the depth under the wall) until it is past the wall
+      if (plan && Math.hypot(me.x - plan.from.x, me.z - plan.from.z) > plan.len + 0.5) plan = null
+      if (plan) { route = { len: plan.len, covered: plan.len }; routeY = plan.y }
+      const underRoof = !breathUp() && eyesInWater(me)
+      if (route && route.covered > 0 && tunnelOk === null) {
+        // a roof ahead: only if the air lasts the whole way, with a third to spare (sprint-swim ~0.19/tick)
+        tunnelOk = air > (route.len / 0.19) * 1.35 + 20
+        if (!tunnelOk) log(`Flooded tunnel ahead (${Math.round(route.len)} blocks): not enough air to swim it`)
+      }
+      if (tunnelOk === false && route && route.covered > 0) return false
+      if (process.env.BOT_DEBUG && tick % 20 === 0) log(`[debug] swim at ${fmt(me)} air ${air} route ${route ? Math.round(route.len) + '/' + route.covered : 'none'} routeY ${routeY} under ${JSON.stringify(under)} tunnelOk ${tunnelOk} vy ${bot.entity.velocity.y.toFixed(3)} jump ${bot.controlState.jump} sprint ${bot.controlState.sprint} pitch ${bot.entity.pitch.toFixed(2)} eyes ${eyesInWater(me)}`)
+      const needAir = air < 120 && !underRoof
+      // under a roof and air getting low: make for the nearer open water, ahead or back where it came from
+      let turnBack = false
+      if (underRoof && air < 120) {
+        const ahead = openAhead(new Vec3(target.x, me.y, target.z))
+        const back = me.distanceTo(lastSurface)
+        turnBack = ahead === null || back < ahead - 1
+      }
+      let aim = new Vec3(target.x, me.y, target.z)
+      // under a roof it keeps sprint-swimming (no way up here anyway)
+      let dive = (underRoof && !drowned) || (plan && !drowned && !needAir) || (!drowned && d > 4 && !needAir && route !== null && (route.covered > 0 || air > 120))
+      if (turnBack) { aim = lastSurface; dive = true; if (!said) { said = true; log('Low on air under the roof: back the way I came') } }
+      if (drowned) {
+        const away = me.minus(drowned.position); away.y = 0
+        aim = me.plus(away.scaled(8 / Math.max(0.1, away.norm())))
+      }
+      // climbing out at the far side: land ahead within 1.5 blocks, head-height free
+      const ahead = me.plus(aim.minus(me).scaled(1.2 / Math.max(0.1, aim.minus(me).norm()))).floored()
+      const landAhead = solid(bot.blockAt(ahead.offset(0, 0, 0))) || solid(bot.blockAt(ahead.offset(0, -1, 0)))
+      const exitNow = landAhead && !solid(bot.blockAt(ahead.offset(0, 1, 0))) && !solid(bot.blockAt(ahead.offset(0, 2, 0))) && d < 8
+      if (process.env.BOT_DEBUG && tick % 20 === 10) log(`[debug] swim mode: dive ${!!dive} exit ${exitNow} needAir ${needAir} drowned ${!!drowned} plan ${!!plan} roof ${underRoof}`)
+      let lookY
+      if (exitNow || needAir || drowned || !dive) {
+        // surface swimming: head up, jump held (bobs up, and jumps out onto a ledge when it bumps it)
+        lookY = me.y + 1.6
+        bot.setControlState('sneak', false)
+        bot.setControlState('jump', true)
+        // head under water: sprint-swim up at a slant (much faster than bobbing up), unless climbing out
+        const sub = eyesInWater(me) && !exitNow && breathUp()
+        bot.setControlState('sprint', !!sub)
+        if (sub) { const dir = aim.minus(me); dir.y = 0; const n = dir.norm() || 1; const k = (bot.entity.isCollidedHorizontally || air < 60) ? 0.3 : 1.5; aim = me.plus(dir.scaled(Math.min(k, n) / n)); lookY = me.y + 1.62 + 2 } // against a wall or short of air: straight up
+      } else {
+        // sprint-swim a block or so down (or along a tunnel): look a little down/up to hold that depth
+        const surface = (() => { let y = Math.floor(me.y); while (isWater(bot.blockAt(new Vec3(Math.floor(me.x), y + 1, Math.floor(me.z))))) y++; return y })()
+        const wantY = routeY < Math.floor(me.y) || plan ? routeY + (isWater(bot.blockAt(new Vec3(Math.floor(me.x), routeY - 1, Math.floor(me.z)))) ? -0.4 : 0.05) : underRoof || (route && route.covered) ? Math.floor(me.y) + 0.2 : surface - 1.2
+        lookY = me.y + 1.62 + Math.max(-4, Math.min(1.5, (wantY - me.y) * 1.5))
+        bot.setControlState('sprint', true)
+        bot.setControlState('jump', false)
+        // well above the depth it wants: sneak to sink, and look at a point close ahead (steeper)
+        const deep = wantY < me.y - 0.6
+        bot.setControlState('sneak', deep)
+        if (deep) { const dir = aim.minus(me); dir.y = 0; const n = dir.norm() || 1; aim = me.plus(dir.scaled(Math.min(2, n) / n)) }
+      }
+      if (turnBack) { lookY = me.y + 1.62 + 1; bot.setControlState('sprint', true) }
+      await bot.lookAt(new Vec3(aim.x, lookY, aim.z), true)
       bot.setControlState('forward', true)
-      bot.setControlState('jump', true) // keeps the head up and climbs the bank at the far side
-      bot.setControlState('sprint', false)
-      await sleep(150)
+      // bobbing at a bank too high to jump out onto (more than a block above the water): break the top
+      // block of the bank in front, so there is a step it can climb (like a player would)
+      if (Date.now() - lastProgress > 2000 && bot.entity.isCollidedHorizontally && !notched && d < 10) {
+        const dir = aim.minus(me); dir.y = 0; const n = dir.norm() || 1
+        const c = me.plus(dir.scaled(0.9 / n)).floored(); c.y = Math.floor(me.y) + 1
+        const b = bot.blockAt(c)
+        if (solid(b) && NATURAL.test(b.name) && b.diggable && !solid(bot.blockAt(c.offset(0, 1, 0))) && !solid(bot.blockAt(c.offset(0, 2, 0))) && solid(bot.blockAt(c.offset(0, -1, 0))) && !underPlayer(c)) {
+          notched = true
+          log(`Bank too high to climb out: breaking the ${b.name} in front for a step`)
+          bot.clearControlStates()
+          await holdBestToolFor(b)
+          await bot.dig(b, true).catch(() => {})
+          lastProgress = Date.now()
+          continue
+        }
+      }
+      // bobbing at a wall: jump out first, then slide along the wall, then give up
+      if (Date.now() - lastProgress > 2500 && bot.entity.isCollidedHorizontally) {
+        if (!slide) { slide = Math.random() < 0.5 ? 'left' : 'right'; slideUntil = Date.now() + 1500; log('Stuck at a wall in the water: sliding along it') }
+        else if (Date.now() > slideUntil) { slide = slide === 'left' ? 'right' : 'left'; slideUntil = Date.now() + 3000; lastProgress = Date.now() - 1000 }
+      }
+      if (Date.now() - lastProgress > 9000) { log('Not getting anywhere in the water'); return false }
+      bot.setControlState('left', slide === 'left' && Date.now() < slideUntil)
+      bot.setControlState('right', slide === 'right' && Date.now() < slideUntil)
+      if (Date.now() >= slideUntil) slide = null
     }
-  } finally { bot.clearControlStates(); swimming = false }
-  const moved = bot.entity.position.distanceTo(start)
-  log(`Swam ${Math.round(moved)} blocks`)
-  return moved > 4 && !bot.entity.isInWater
+    return false
+  } finally {
+    bot.clearControlStates(); swimming = false
+    if (process.env.BOT_DEBUG) log(`[debug] swam ${Math.round(bot.entity.position.distanceTo(start))} blocks, air ${air}`)
+  }
+}
+// Water blocks on the straight line to target (at its own level or just below).
+function waterSpan (target) {
+  const me = bot.entity.position
+  const dx = target.x - me.x; const dz = target.z - me.z; const len = Math.hypot(dx, dz) || 1
+  let n = 0
+  for (let k = 1; k <= Math.min(40, len); k++) {
+    const p = new Vec3(Math.floor(me.x + dx / len * k), Math.floor(me.y), Math.floor(me.z + dz / len * k))
+    if ([0, -1].some((dy) => isWater(at(p, 0, dy, 0)))) n++
+  }
+  return n
+}
+async function swimAcross (target, j) {
+  log('Water in the way: swimming across')
+  const ok = await swimTo(target, j)
+  return ok && !bot.entity.isInWater
 }
 
 // Go to x y z (y may be null): long walks in legs of LEG blocks; when a leg fails, get unstuck and try another way.
@@ -447,6 +665,9 @@ async function goTo (where, j, range = 2, maxFails = 6) {
       const a = Math.atan2(target.z - me.z, target.x - me.x) + turn
       goal = new goals.GoalNearXZ(me.x + Math.cos(a) * LEG, me.z + Math.sin(a) * LEG, 4)
     }
+    // A lake or river across the way and nothing to bridge with: sprint-swim it straight away
+    // (the path-finder only paddles on the surface, at half the speed).
+    if (fails === 0 && !hasBuildBlocks() && !inLava() && dist < 40 && waterSpan(target) >= 6 && await swimAcross(target, j)) continue
     // Far above the target with water below an edge nearby: jumping in is faster (Faze: water jumps).
     if (target.y !== null && me.y - target.y > MAX_DROP && await waterJump(target, j)) continue
     try {
@@ -1057,6 +1278,12 @@ function isTree (base) {
   }
   return leaves >= 3
 }
+// Logs in the 2x2 around a trunk base, up to 32 high (tells one tree from another grown in its place).
+function treeLogCount (base) {
+  let n = 0
+  for (let dy = 0; dy < 32; dy++) for (const [dx, dz] of [[0, 0], [1, 0], [0, 1], [1, 1], [-1, 0], [0, -1]]) if (isLog(at(base, dx, dy, dz))) n++
+  return n
+}
 // Nearest tree within maxDist blocks: the bottom log of its trunk.
 function findTree (maxDist = 64) {
   const ids = bot.registry.blocksArray.filter((b) => /_log$/.test(b.name) && !b.name.startsWith('stripped_')).map((b) => b.id)
@@ -1072,7 +1299,8 @@ function findTree (maxDist = 64) {
     const key = `${base.x},${base.y},${base.z}`
     if (seen.has(key)) continue
     seen.add(key)
-    if (badTrees.has(key) && Date.now() - badTrees.get(key) < 300000) continue
+    // (a tree given up on: skip it, unless it isn't the same tree any more, e.g. it was cut down and grew again)
+    if (badTrees.has(key) && Date.now() - badTrees.get(key).t < 300000 && badTrees.get(key).logs === treeLogCount(base)) continue
     if (base.y < DEEP_Y || underPlayer(base) || nearLava(base)) continue
     bases.push(base)
   }
@@ -1184,7 +1412,7 @@ async function getWood (want, j) {
     }
     if (!base) { bot.chat('No trees near me (64 blocks).'); return false }
     const got = await chopTree(base, j)
-    if (got <= 0 && !j.cancelled) badTrees.set(`${base.x},${base.y},${base.z}`, Date.now())
+    if (got <= 0 && !j.cancelled) badTrees.set(`${base.x},${base.y},${base.z}`, { t: Date.now(), logs: treeLogCount(base) })
   }
   return logCount() >= goal
 }
@@ -1435,6 +1663,7 @@ const FIGHT = /^(zombie|husk|drowned|zombie_villager|skeleton|stray|bogged|parch
 const RUN_FROM = /^(warden|creaking|ravager|evoker|wither|wither_skeleton|elder_guardian|giant|piglin_brute|zoglin|breeze|blaze)$/
 const ANIMALS = /^(cow|pig|sheep|chicken|rabbit|mooshroom)$/
 const BAD_FOOD = /^(rotten_flesh|spider_eye|poisonous_potato|pufferfish|chicken|suspicious_stew)$/
+const BUILT = /bricks|_planks$|glass|wool$|concrete|polished_|^cut_|^smooth_|_door$|_fence|_wall$|_stairs$|_slab$|bookshelf|^chiseled_|_tiles$|obsidian/
 const NATURAL = /^(dirt|grass_block|coarse_dirt|podzol|rooted_dirt|mycelium|stone|andesite|diorite|granite|tuff|deepslate|clay|terracotta|.*_terracotta|sandstone)$/
 const foodItems = () => bot.inventory.items().filter((i) => bot.registry.foodsByName[i.name])
 const goodFood = () => foodItems().filter((i) => !BAD_FOOD.test(i.name))
@@ -1627,7 +1856,7 @@ const HOSTILE = /^(zombie|husk|drowned|zombie_villager|skeleton|stray|bogged|par
 // - crowded (2+ monsters close): sprinting hits instead, to knock them back;
 // - a creeper: one sprinting hit then straight back until charged (the knock-back stops the fuse);
 // - it never steps back or sideways off an edge, into water or next to lava.
-async function fightMob (firstMob, why, maxDist = 20) {
+async function fightMob (firstMob, why, maxDist = 20, cornered = false) {
   let mob = firstMob
   const w = weapon()
   if (w) await bot.equip(w, 'hand').catch(() => {})
@@ -1656,7 +1885,8 @@ async function fightMob (firstMob, why, maxDist = 20) {
         // a creeper close by stays the target (turning away from it let it blow up); else the clearly closer one
         const creeperNear = near.find((e) => e.name === 'creeper' && reachTo(e) < 4.5)
         const keep = mob.isValid && mob.name === 'creeper' && reachTo(mob) < 6
-        const closer = keep ? null : near.find((e) => reachTo(e) < (mob.isValid ? reachTo(mob) - 0.7 : 99))
+        // finish the one in reach; switch only when it is out of reach and another one is in reach
+        const closer = keep ? null : near.find((e) => reachTo(e) < 3 && (!mob.isValid || reachTo(mob) > 3.3))
         const next = lit || (mob.name !== 'creeper' && creeperNear) || closer
         if (next && (!mob.isValid || next !== mob) && (next === lit || (next.name === 'creeper' && mob.name !== 'creeper') || tick - switchedAt > 30 || !mob.isValid)) { // no flipping back and forth
           switchedAt = tick
@@ -1667,7 +1897,9 @@ async function fightMob (firstMob, why, maxDist = 20) {
         if ((!mob.isValid || !bot.entities[mob.id]) && near.length) { mob = near[0]; continue }
       }
       if (!mob.isValid || !bot.entities[mob.id]) return 'won'
-      if (bot.health <= (animal ? 6 : 8)) return 'run' // low: get away, eat, come back healed
+      // bare hands and more monsters coming in: get away while it still can
+      if (!cornered && !animal && !weapon() && tick % 10 === 0 && Object.values(bot.entities).filter((e) => e !== bot.entity && e.position && HOSTILE.test(e.name || '') && e.position.distanceTo(bot.entity.position) < 8).length >= 2) return 'run'
+      if (!cornered && bot.health <= (animal ? 6 : 8)) return 'run' // low: get away, eat, come back healed (unless it can't get away)
       const d = bot.entity.position.distanceTo(mob.position)
       if (d > maxDist) return 'gone'
       if (d < best - 0.5) { best = d; noProgress = Date.now() }
@@ -1793,9 +2025,16 @@ async function runFrom (mob, secs = 10, far = 16) {
   bot.pathfinder.setMovements(calmMoves())
   const until = Date.now() + secs * 1000
   try {
+    let closeSince = 0
+    const runStart = Date.now(); let seenHurt = 0; let hurtCount = 0
     while (Date.now() < until && mob.isValid && bot.entities[mob.id]) {
       const d = bot.entity.position.distanceTo(mob.position)
       if (d > far) return true
+      // it keeps up (a dead end, a walled place): running only gets it hit in the back
+      // (only with a weapon: bare-handed against a crowd, running is still the best it can do)
+      if (!weapon()) { closeSince = 0 } else if (d < 2.5) { if (!closeSince) closeSince = Date.now(); if (Date.now() - closeSince > 2000) { log('Cornered: fighting back'); return 'cornered' } } else closeSince = 0
+      // hit twice while running: it isn't getting away
+      if (weapon() && lastHurt > runStart) { if (lastHurt !== seenHurt) { seenHurt = lastHurt; hurtCount++ } if (hurtCount >= 2) { log('Getting hit while running: fighting back'); return 'cornered' } }
       bot.setControlState('sprint', true)
       if (!bot.pathfinder.goal) bot.pathfinder.setGoal(new goals.GoalInvert(new goals.GoalFollow(mob, far + 2)), true) // once (dynamic: it follows the mob)
       await sleep(250)
@@ -1973,8 +2212,13 @@ async function surviveTick () {
       (!armed && (isNight() || threats.length > 1 || RANGED.test(mob.name) || bot.health < 14))
     const creeperAvoid = mob.name === 'creeper' && (bot.health < 14 || !armed || threats.length > 2)
     takeOver('fight')
-    let r = (weak || creeperAvoid) ? 'run' : await fightMob(mob)
-    if (r === 'run') await runFrom(mob)
+    // a drowned with it (or the drowned) in the water: never fight there, get out (drowned swim fast)
+    const drownedWet = mob.name === 'drowned' && (inWater() || isWater(bot.blockAt(mob.position.floored())))
+    let r = (weak || creeperAvoid || drownedWet) ? 'run' : await fightMob(mob)
+    if (r === 'run') {
+      const ran = await runFrom(mob)
+      if (ran === 'cornered' && weapon() && mob.isValid && bot.health > 2) { r = await fightMob(mob, null, 20, true) }
+    }
     if (r === 'won') log(`Killed the ${mob.name}`)
     giveBack()
     return
@@ -2000,12 +2244,15 @@ async function surviveTick () {
   }
   // 4. hungry and nothing to eat, in the day: go hunting
   if (bot.food <= 10 && !goodFood().length && !isNight() && !(job && job.name === 'follow') && surviving !== 'hunt') {
-    if (mobsNear(48, ANIMALS).length === 0) return
+    // same animals the hunt would chase (not ones it gave up on), and not again right after a hunt that got nothing
+    if (mobsNear(48, ANIMALS).filter((e) => !(Date.now() - (ignoreMob.get(e.id) || 0) < 60000)).length === 0) return
+    if (Date.now() - lastHuntFail < 60000) return
     takeOver('hunt')
     bot.chat("I'm hungry, getting some food.")
     survivalJob = { cancelled: false }
     await huntFood(24, survivalJob) // raw meat fills only 3: enough to eat up and keep a little
     if (survivalJob.cancelled) { surviving = null; return } // a player's command came first
+    if (!goodFood().length) lastHuntFail = Date.now()
     for (let k = 0; k < 8 && bot.food < 18 && goodFood().length; k++) if (!(await eatIfNeeded(true))) break
     giveBack()
     return
@@ -2141,6 +2388,8 @@ bot.once('spawn', () => {
   startFreezeGuard()
   watchCrits()
   watchShield()
+  installSwimPhysics()
+  startAirCount()
   setTimeout(() => wearShield(), 3000)
   // 26.1: inventory clicks sent back to back get lost (a stick craft left one plank in the grid and the
   // sticks arrived late or never). A short pause around each click fixed it every time in tests.
@@ -2183,6 +2432,7 @@ bot.on('chat', (username, message) => {
 })
 
 let lastHealth = 20
+let lastHuntFail = 0
 bot.on('health', () => { if (bot.health < lastHealth) lastHurt = Date.now(); lastHealth = bot.health })
 bot.on('death', () => {
   log(`I died at ${fmt(bot.entity.position)}. Respawning.`)

@@ -37,13 +37,14 @@ const DEATH = /AIBotV2 (was |died|drowned|fell|burned|blew up|suffocated|starved
 const TASKS = {
   // say, how long it may take, what counts as done / skip (nothing there to do)
   goto: { s: 180, done: /I'm at/, skip: null },
+  cross: { s: 180, done: /I'm at/, skip: null }, // to land on the far side of a lake or river near it (it must swim)
   wood: { say: 'get wood 8', s: 240, done: /Got \d+ wood/, skip: /No trees/ },
   tools: { say: 'make tools', s: 360, done: /Done!/, skip: /No trees|can't find stone/ },
   food: { say: 'get food', s: 200, done: /Got food|some food/, skip: /couldn't find any animals/ },
   come: { say: 'come', s: 150, done: /I'm here/, skip: null },
   life: { say: 'make tools', then: ['get food', 'get wood 16'], s: 720, done: /Got \d+ wood|I got \d+ wood/, skip: /No trees|can't find stone/ }
 }
-const EVENTS = ['night', 'thunder', 'zombie', 'skeleton', 'spider', 'creeper', 'hunger', 'pit', 'horde', 'creeper_zombie', 'none']
+const EVENTS = ['night', 'thunder', 'zombie', 'skeleton', 'spider', 'creeper', 'hunger', 'pit', 'horde', 'creeper_zombie', 'drowned', 'none']
 
 const V3 = require('../node_modules/vec3')
 // Dry land seen from above near x,z: between minR and maxR blocks away. null if none (sea, not loaded).
@@ -81,7 +82,7 @@ async function main () {
     const nEvents = Math.floor(rand() * 3) // 0..2 surprises
     const events = []
     for (let i = 0; i < nEvents; i++) events.push({ what: pick(EVENTS), at: 3 + Math.floor(rand() * 25) })
-    const kit = task === 'tools' || task === 'life' ? 'empty' : pick(['empty', 'basic', 'armed', 'shield'])
+    const kit = task === 'tools' || task === 'life' || task === 'cross' ? 'empty' : pick(['empty', 'basic', 'armed', 'shield'])
     // a place: 400..1500 from 0,0
     const ang = rand() * Math.PI * 2; const dist = 400 + rand() * 1100
     const px = Math.round(Math.cos(ang) * dist); const pz = Math.round(Math.sin(ang) * dist)
@@ -124,6 +125,25 @@ async function main () {
       }
       say = `goto ${target.x} ${target.z}`
     }
+    if (task === 'cross') {
+      // a lake, river or bay within 40 blocks: land on the far side of at least 6 blocks of water
+      const V = require('../node_modules/vec3')
+      const top = (x, z) => { for (let y = 140; y > 30; y--) { const b = tester.blockAt(new V(x, y, z)); if (!b) return null; if (b.name !== 'air' && b.name !== 'cave_air' && !/leaves|vine|grass$|fern|flower|bush/.test(b.name)) return b.name } return null }
+      for (let k = 0; k < 24 && !target; k++) {
+        const a = k / 24 * Math.PI * 2
+        let wet = 0
+        for (let d = 2; d <= 60; d++) {
+          const x = Math.round(pos.x + Math.cos(a) * d); const z = Math.round(pos.z + Math.sin(a) * d)
+          const t = top(x, z)
+          if (!t) break
+          if (/water|seagrass|kelp/.test(t)) { wet++; continue }
+          if (wet >= 6 && !/lava|ice/.test(t)) { const x2 = Math.round(pos.x + Math.cos(a) * (d + 2)); const z2 = Math.round(pos.z + Math.sin(a) * (d + 2)); target = { x: x2, z: z2 }; break }
+          if (wet > 0) wet = -999 // a puddle then land: not this way
+        }
+      }
+      if (!target) { log('  no lake or river near: skipping'); continue }
+      say = `goto ${target.x} ${target.z}`
+    }
     if (task === 'come') {
       // the tester stands on the ground 20-40 blocks away
       const a = rand() * Math.PI * 2; const d = 20 + rand() * 20
@@ -156,7 +176,7 @@ async function main () {
         log(`  surprise at ${Math.round(secs)}s: ${ev.what}`)
         if (ev.what === 'night') { send('time set 13000'); nightUntil = Date.now() + 40000 }
         if (ev.what === 'thunder') { send('weather thunder'); thunderUntil = Date.now() + 40000 }
-        const mobs = { horde: ['zombie', 'zombie', 'zombie'], creeper_zombie: ['creeper', 'zombie'] }[ev.what] || (['zombie', 'skeleton', 'spider', 'creeper'].includes(ev.what) ? [ev.what] : [])
+        const mobs = { horde: ['zombie', 'zombie', 'zombie'], creeper_zombie: ['creeper', 'zombie'] }[ev.what] || (['zombie', 'skeleton', 'spider', 'creeper', 'drowned'].includes(ev.what) ? [ev.what] : [])
         for (const m of mobs) {
           send([`summon minecraft:${m} ${bx} ${by + 1} ${bz} ${MOB(m)}`, `spreadplayers ${bx} ${bz} 4 10 false @e[tag=dyn,type=minecraft:${m},limit=1,sort=nearest,x=${bx},y=${by},z=${bz}]`])
         }
@@ -197,7 +217,7 @@ async function main () {
       if (/couldn't|I couldn't/.test(reply) && !/couldn't find any animals/.test(reply)) { outcome = 'gave up: ' + reply.replace('<AIBotV2> ', ''); break }
     }
     const secs = Math.round((Date.now() - started) / 1000)
-    if (task === 'goto' && outcome === 'done') {
+    if ((task === 'goto' || task === 'cross') && outcome === 'done') {
       const at = arrived || last
       const off = Math.hypot(at.x - (target.x + 0.5), at.z - (target.z + 0.5))
       if (off > 4) outcome = `said it arrived but is ${off.toFixed(1)} blocks off`

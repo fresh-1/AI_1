@@ -47,6 +47,12 @@ It pauses what it is doing, deals with it, then goes back to the job by itself:
 - **Shield** (it can't make one yet, that needs iron: give it one): goes in its other hand by itself;
   up while the weapon charges, down just to swing; up while walking at a skeleton; faces a creeper
   behind it if one lights too close to run; blocks arrows flying at it while it works.
+- **Swimming:** a lake or river in the way with no blocks to bridge: it sprint-swims across under
+  the surface (twice as fast as paddling). It counts its own air (like the bubbles) and comes up in
+  time. A wall in the water with a way under it: it dives under. A flooded tunnel: only if its air
+  lasts the whole way with some to spare, and if air runs low it heads for the nearer open water.
+  Climbs out onto a bank; if the bank is too high to jump onto, it breaks a step into it. Never
+  fights a drowned in the water: it gets out first.
 - **Night and thunderstorms:** digs 3 blocks into natural ground near where it is, closes the hole
   over its head, and waits there. In full daylight with no monster near, it climbs out and fills the
   hole back in. It never sits in there more than 11 minutes. (When it is following you it stays with
@@ -87,7 +93,7 @@ gives it dirt and cobblestone.
 
 ## Test course
 
-There's a test course in the world at x 70 to 110, z 19 to 127 (floor y 70), 17 lanes:
+There's a test course in the world at x 70 to 110, z 19 to 151 (floor y 70), 21 lanes:
 pit, roofed pockets (stone / gravel / water above), pillar with a player on top, cliff down and up,
 gap, river, high jump into water, jump trap (rock beside the water), lava, ravine edge, wall, cave,
 trees (oak, birch, a tall jungle tree, and a log wall with no leaves it must not cut), and crafting
@@ -98,10 +104,13 @@ zombies (arena), cows with the bot starving (farm), or sets the time to night (f
 Fight stations (arena lane): one zombie, skeleton, creeper, 2 and 3 zombies, a skeleton further off,
 creeper + zombie, spider, baby zombie, the same with a shield, and a fight beside the ravine.
 
+Swim stations: a wide lake, a lake with a wall to dive under, a high bank to climb out onto, and a
+flooded tunnel (31 blocks under a roof).
+
 **Random test** (`node test-course/dyn.js [rounds] [seed]`): drops the bot at random dry spots in the
 wild with an empty or small kit, gives it a job (go somewhere, get wood, make tools, get food, come
-to a player, or a whole day: tools, food, wood) and throws surprises at it (night, thunder, zombies,
-a zombie horde, skeleton, spider, creeper, creeper + zombie, hunger, the ground opening under it).
+to a player, cross a lake or river, or a whole day: tools, food, wood) and throws surprises at it (night, thunder, zombies,
+a zombie horde, skeleton, spider, creeper, creeper + zombie, a drowned, hunger, the ground opening under it).
 It logs deaths, 60 s stuck, the time per job, and stumps or floating logs it leaves; results go to
 `test-course/dynamic.log`.
 

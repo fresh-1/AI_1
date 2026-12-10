@@ -48,7 +48,7 @@ async function blocksAre (list, name) { // list of [x,y,z]; how many are `name`
 }
 
 const HELMET = '{PersistenceRequired:1b,equipment:{head:{id:"minecraft:leather_helmet",count:1}}}'
-const L = (n) => lane({ pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11, trees: 13, crafting: 14, arena: 15, farm: 16, field: 17 }[n])
+const L = (n) => lane(require('./course').LANES[n])
 // Each test: lane, where the bot starts, where the tester stands, what to say, how to judge.
 const TESTS = {
   pit: { lane: 'pits', bot: [76, 62, L('pits').zc], say: `goto 82 71 ${L('pits').zc}`, goal: [82, 71, L('pits').zc] },
@@ -70,6 +70,11 @@ const TESTS = {
   wood_all: { lane: 'trees', bot: [98, 71, L('trees').z0], say: 'get wood 60', goal: null, check: 'wood', all: true, xs: [94, 103] },
   wood_tall: { lane: 'trees', bot: [101, 71, L('trees').z0], say: 'get wood 60', goal: null, check: 'wood', all: true, xs: [99, 103] },
   wood: { lane: 'trees', bot: [74, 71, L('trees').zc], say: 'get wood 10', goal: null, check: 'wood' },
+  // Swimming (empty inventory: no blocks to bridge with, so it has to swim)
+  lake: { lane: 'lake', bot: [76, 71, L('lake').zc], say: `goto 108 71 ${L('lake').zc}`, goal: [108, 71, L('lake').zc], empty: true, time: 90000 },
+  dive: { lane: 'dive', bot: [76, 71, L('dive').zc], say: `goto 108 71 ${L('dive').zc}`, goal: [108, 71, L('dive').zc], empty: true, time: 90000 },
+  ledge: { lane: 'ledge', bot: [76, 71, L('ledge').zc], say: `goto 105 72 ${L('ledge').zc}`, goal: [105, 72, L('ledge').zc], empty: true, time: 90000 },
+  tunnel: { lane: 'tunnel', bot: [73, 71, L('tunnel').zc], say: `goto 110 71 ${L('tunnel').zc}`, goal: [110, 71, L('tunnel').zc], empty: true, time: 120000 },
   // Staying alive. Mobs wear a helmet so the sun doesn't burn them.
   zombie: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe'], check: 'mob', mob: 'zombie', minH: 8, time: 60000,
     pre: [`summon minecraft:zombie 92 71 ${L('arena').zc} ${HELMET}`] },
