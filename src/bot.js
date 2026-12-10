@@ -256,6 +256,13 @@ function builderMoves () {
   if (!builderCache) {
     builderCache = makeMovements()
     builderCache.scafoldingBlocks = BUILD_BLOCKS.map((n) => bot.registry.itemsByName[n]?.id).filter((id) => id !== undefined)
+    // Same no-go rules as the normal settings: without them the "place and break blocks" retry dug
+    // through its own house (it broke acacia stairs it had just put on).
+    if (mainMoves) {
+      builderCache.exclusionAreasBreak = mainMoves.exclusionAreasBreak
+      builderCache.exclusionAreasPlace = mainMoves.exclusionAreasPlace
+      builderCache.exclusionAreasStep = mainMoves.exclusionAreasStep
+    }
   }
   return builderCache
 }
