@@ -1316,6 +1316,7 @@ function createSkills (bot) {
       noDig.allow1by1towers = false
       noDig.allowParkour = false // the same moves the bot really walks with
       noDig.maxDropDown = 3
+      noDig.infiniteLiquidDropdownDistance = false
       noDig.liquidCost = 50
     }
     return noDig

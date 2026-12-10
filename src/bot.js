@@ -268,6 +268,9 @@ function makeMovements () {
   // No running jumps over gaps: on a laggy server a jump that falls short ends in a fall (it died that way).
   m.allowParkour = false
   m.maxDropDown = 3 // a 4-block drop already hurts
+  // No jumping down any height into water (the path-finder's default): running from a creeper it jumped 33
+  // blocks into the ravine by the village, landed in its water, and was stuck in the caves without a pickaxe.
+  m.infiniteLiquidDropdownDistance = false
   m.liquidCost = 50 // stay out of water: swimming makes the server keep pulling the bot back
   // No scaffolding: the path-finder sometimes plans a block where the bot is already standing,
   // the server refuses it ("block is still air") and the bot retried it hundreds of times.
