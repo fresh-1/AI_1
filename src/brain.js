@@ -72,6 +72,7 @@ function createBrain (bot, s, house, village = null, base = null) {
   }
   // How much wood we have, counting 4 planks as 1 log.
   // (Once the house has its own kind of wood, only that wood counts.)
+  let homeNear = 0 // when it last settled for a spot near the middle of the house for the night
   const woodHave = () => {
     const w = house.woodType()
     if (!w) return s.count(s.isLog) + s.count(s.isPlanks) / 4
@@ -599,11 +600,18 @@ function createBrain (bot, s, house, village = null, base = null) {
         const home = house.home()
         if (!s.isNight() || !home) return false
         const dist = bot.entity.position.distanceTo(home)
-        return dist > 3 && dist <= 64 && house.canShelter()
+        return dist > 3 && dist <= 64 && house.canShelter() && !(dist <= 6 && Date.now() - homeNear < 5 * 60000)
       },
       run: async () => {
         const home = house.home()
-        await bot.pathfinder.goto(new GoalNear(home.x, home.y, home.z, 1))
+        try {
+          await bot.pathfinder.goto(new GoalNear(home.x, home.y, home.z, 1))
+        } catch (err) {
+          // Standing in a gap in its own wall, 4 blocks from the middle, it found no path in and tried 13
+          // times ("get unstuck" in between). Close enough: that's home for tonight.
+          if (bot.entity.position.distanceTo(home) <= 6) { console.log('[bot] Close enough to the middle of my house for tonight'); homeNear = Date.now(); return }
+          throw err
+        }
       }
     },
     {
