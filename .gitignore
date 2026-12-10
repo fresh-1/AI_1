@@ -1,6 +1,10 @@
 node_modules/
 test-server/
 house.json
-learned.json
+village.json
 memory.json
+house-*.json
+learned.json
+base.json
+base-*.json
 blackbox/
