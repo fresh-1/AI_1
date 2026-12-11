@@ -19,7 +19,8 @@ itself a small house with a bed, fights monsters like a player (with a shield), 
 - `get wood` (or `get wood 32`) - chops trees nearby until it has that many more logs (16 if you
   don't say). It only cuts real trees (a trunk with natural leaves on top), never logs in houses or
   other builds, and never under a player. Tall trees: it climbs up the trunk and comes back down.
-  It picks up the logs. An axe makes it faster.
+  It picks up the logs. An axe makes it faster. If monsters chase it off a tree half cut, it finishes
+  that tree first next time, and after the job it goes back to any it left (no logs left hanging).
 - `make tools` - starting from nothing: gets 4 wood, makes planks, sticks and a crafting table, puts the
   table down, makes a wooden pickaxe, mines a few cobblestone from stone it can reach from the surface
   (never goes into caves), then makes a stone pickaxe and a stone axe (the axe is also its weapon).
@@ -41,6 +42,8 @@ itself a small house with a bed, fights monsters like a player (with a shield), 
   planks, crafts, and puts the shield in its other hand. The steps down stay open.
 
 ## Staying alive (always on, no command needed)
+- **Orders while it is busy staying alive** (running from monsters, fighting, getting out of water):
+  the order waits until that is over, then it starts it.
 
 It pauses what it is doing, deals with it, then goes back to the job by itself:
 - **Eating:** eats when its food bar is at 14 or less, or when it is hurt. It skips bad food (rotten
