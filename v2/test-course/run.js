@@ -63,6 +63,17 @@ const TESTS = {
   jump: { lane: 'jump', bot: [82, 91, L('jump').zc], say: `goto 100 71 ${L('jump').zc}`, goal: [100, 71, L('jump').zc], check: 'jumped' },
   trap: { lane: 'trap', bot: [82, 91, L('trap').zc], say: `goto 100 71 ${L('trap').zc}`, goal: [100, 71, L('trap').zc], check: 'nofall' },
   lava: { lane: 'lava', bot: [80, 71, L('lava').zc], say: `goto 100 71 ${L('lava').zc}`, goal: [100, 71, L('lava').zc], check: 'awayFrom', zEdge: L('lava').z0 + 1, xr: [88, 91] },
+  // (fire resistance so the test sees what it does; without it the burning would kill it in seconds)
+  lava_lake: { lane: 'lavalake', bot: [92, 70, L('lavalake').zc], say: null, goal: null, check: 'outOfLava', empty: true, minH: 1, time: 40000, first: ['effect give AIBotV2 minecraft:fire_resistance 40 0 true'] },
+  // in a 3-deep hole with nothing to build with, the hole marked as its night shelter, in the morning:
+  // it must get out (before: tried to climb out forever)
+  hole_out: { lane: 'field', bot: [80, 67, L('field').zc], say: '_inhole', quiet: true, goal: null, check: 'outOfHole', empty: true, minH: 18, time: 60000,
+    first: [`fill 80 67 ${L('field').zc} 80 70 ${L('field').zc} minecraft:air`] },
+  // two big branchy oaks in an open clearing beside the course: the whole trees, no floating branch logs
+  big_oak: { lane: 'field', bot: [118, 71, 35], tester: [130, 100, 35], say: 'get wood 64', quiet: true, goal: null, check: 'treegone', area: [113, 147, 18, 52], time: 300000,
+    first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
+      'fill 113 70 18 147 70 52 minecraft:grass_block', 'place feature minecraft:fancy_oak 124 71 35', 'place feature minecraft:fancy_oak 137 71 33'] },
+  canyon_jump: { lane: 'canyon', bot: [80, 71, L('canyon').zc], say: `goto 98 49 ${L('canyon').zc}`, goal: [98, 49, L('canyon').zc], check: 'nofall', time: 120000 },
   ravine: { lane: 'ravine', bot: [80, 71, L('ravine').zc + 1], say: `goto 100 71 ${L('ravine').zc + 1}`, goal: [100, 71, L('ravine').zc + 1], check: 'awayFrom', zEdge: L('ravine').z0 + 1, xr: [85, 95] },
   wall: { lane: 'wall', bot: [80, 71, L('wall').zc], say: `goto 100 71 ${L('wall').zc}`, goal: [100, 71, L('wall').zc], check: 'inLaneNoHole' },
   wall2: { lane: 'wall', bot: [86, 71, L('wall').z0], say: `goto 100 71 ${L('wall').z1}`, goal: [100, 71, L('wall').z1], check: 'inLaneNoHole' },
@@ -74,6 +85,8 @@ const TESTS = {
   lake: { lane: 'lake', bot: [76, 71, L('lake').zc], say: `goto 108 71 ${L('lake').zc}`, goal: [108, 71, L('lake').zc], empty: true, time: 90000 },
   dive: { lane: 'dive', bot: [76, 71, L('dive').zc], say: `goto 108 71 ${L('dive').zc}`, goal: [108, 71, L('dive').zc], empty: true, time: 90000 },
   ledge: { lane: 'ledge', bot: [76, 71, L('ledge').zc], say: `goto 105 72 ${L('ledge').zc}`, goal: [105, 72, L('ledge').zc], empty: true, time: 90000 },
+  // dropped in the middle of the flooded tunnel with no command: it must notice the air running out and get out
+  tunnel_air: { lane: 'tunnel', bot: [92, 62, L('tunnel').zc], say: null, goal: null, check: 'breathe', empty: true, minH: 18, time: 45000 },
   tunnel: { lane: 'tunnel', bot: [73, 71, L('tunnel').zc], say: `goto 110 71 ${L('tunnel').zc}`, goal: [110, 71, L('tunnel').zc], empty: true, time: 120000 },
   // Staying alive. Mobs wear a helmet so the sun doesn't burn them.
   zombie: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe'], check: 'mob', mob: 'zombie', minH: 8, time: 60000,
@@ -140,7 +153,7 @@ async function main () {
     const cmds = laneCommands(t.lane)
     send(cmds); await sleep(1500)
     const tp = t.tester || [t.bot[0] + 4, 79, l.z0 - 1 + 0.5] // stand on the lane wall
-    send([`tp TestPlayer ${tp[0]} ${tp[1]} ${tp[2]}`, `tp AIBotV2 ${t.bot[0] + 0.5} ${t.bot[1]} ${t.bot[2] + 0.5}`,
+    send([...(t.first || []), `tp TestPlayer ${tp[0]} ${tp[1]} ${tp[2]}`, `tp AIBotV2 ${t.bot[0] + 0.5} ${t.bot[1]} ${t.bot[2] + 0.5}`,
       'effect give AIBotV2 minecraft:instant_health 1 10 true', 'effect give AIBotV2 minecraft:saturation 1 10 true',
       'clear AIBotV2', ...(t.empty ? [] : ['give AIBotV2 minecraft:stone_pickaxe', 'give AIBotV2 minecraft:oak_planks 64', 'give AIBotV2 minecraft:dirt 64'])])
     await sleep(1500)
@@ -190,6 +203,7 @@ async function main () {
         } else if (nightPhase === 1 && p && p.y >= 70.9) { cameOut = true; await sleep(3000); break }
       }
       if (t.all && n % 6 === 0 && countLogs(t.xs[0], t.xs[1]) === 0) { await sleep(3000); break }
+      if (t.check === 'treegone' && n % 6 === 0) { const a = t.area; let left = 0; for (let x = a[0]; x <= a[1] && !left; x++) for (let z = a[2]; z <= a[3] && !left; z++) for (let y = 71; y <= 110; y++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && /_log$/.test(b.name)) { left++; break } } if (!left) { await sleep(3000); break } }
     }
     const secs = Math.round((Date.now() - started) / 1000)
     await sleep(300)
@@ -198,7 +212,7 @@ async function main () {
     const goal = !t.goal ? null : t.goal === 'tester' ? tester.entity.position : { x: t.goal[0] + 0.5, y: t.goal[1], z: t.goal[2] + 0.5 }
     const dist = !goal ? 0 : end ? Math.hypot(end.x - goal.x, end.z - goal.z) : 99
     const dy = !goal ? 0 : end ? Math.abs(end.y - goal.y) : 99
-    let pass = (!!lastReply || t.all || !t.say || t.check === 'night') && !/couldn't/.test(lastReply) && dist <= 3.5 && dy <= 2.5 && minHealth >= (t.minH !== undefined ? t.minH : t.hurt ? 1 : 10)
+    let pass = (!!lastReply || t.all || t.quiet || !t.say || t.check === 'night') && !/couldn't/.test(lastReply) && dist <= 3.5 && dy <= 2.5 && minHealth >= (t.minH !== undefined ? t.minH : t.hurt ? 1 : 10)
     const notes = [`${secs}s`, `ended ${end ? `${end.x.toFixed(0)} ${end.y.toFixed(0)} ${end.z.toFixed(0)}` : '?'}`, `min health ${minHealth}`]
     if (t.check === 'pillar') {
       const Vec3 = require('../node_modules/vec3')
@@ -210,6 +224,27 @@ async function main () {
       const wet = trace.some((p) => p.x >= t.area[0] && p.x <= t.area[1] + 1 && p.y < 70.9)
       notes.push(wet ? 'swam (did not bridge)' : 'bridged (stayed dry)')
       if (wet) pass = false
+    }
+    if (t.check === 'outOfLava') {
+      const out = end && (end.x < 79.7 || end.x > 105.3) && end.y >= 70.9
+      notes.push(out ? 'got out onto land' : 'STILL IN THE LAVA')
+      if (!out) pass = false
+    }
+    if (t.check === 'outOfHole') {
+      const out = end && end.y >= 70.9
+      notes.push(out ? 'got out of the hole' : 'STILL IN THE HOLE')
+      if (!out) pass = false
+    }
+    if (t.check === 'treegone') {
+      const a = t.area; let left = 0; const where = []
+      for (let x = a[0]; x <= a[1]; x++) for (let z = a[2]; z <= a[3]; z++) for (let y = 71; y <= 110; y++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && /_log$/.test(b.name)) { left++; if (where.length < 4) where.push(`${x} ${y} ${z}`) } }
+      notes.push(`big oak logs left ${left}${where.length ? ' (' + where.join(', ') + ')' : ''}`, `reply: ${lastReply}`)
+      if (left) pass = false
+    }
+    if (t.check === 'breathe') {
+      const out = end && (end.x < 79 || end.x > 106)
+      notes.push(out ? 'got out from under the roof' : 'STILL UNDER THE ROOF')
+      if (!out) pass = false
     }
     if (t.check === 'jumped') {
       const jumped = trace.some((p) => p.y < 71 && p.x >= 85 && p.x <= 89)

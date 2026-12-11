@@ -1,6 +1,7 @@
 # AIBotV2
 
-A small Minecraft bot that only moves, and moves safely. No wood, mining, crafting, fighting or building.
+A Minecraft survival bot: it walks and swims safely, gets wood, food and stone tools, fights monsters
+like a player (with a shield if it has one), and stays alive by itself. It doesn't build yet.
 
 ## Start it
 
@@ -43,7 +44,14 @@ It pauses what it is doing, deals with it, then goes back to the job by itself:
   - skeletons: zig-zags in (or walks straight in behind its shield);
   - it never steps back or sideways off an edge, into water or next to lava.
   It runs away instead when its health is low (eats, then comes back), when 3 or more gang up on it
-  while hurt, when it has no weapon at night or against a group, and always from strong mobs.
+  while hurt, and always from strong mobs. With bare hands it never punches a monster: it sprints
+  away from all of them (not just one) until none is within 32 blocks, chops a tree with no monster
+  at it, and makes a wooden axe as soon as it has 3 logs. With only a wooden axe it still runs
+  from a group.
+- **Air:** whatever it is doing, if its head is under water and its air runs low, it swims to the
+  nearest place it can breathe (through a flooded cave or tunnel if that is the only way).
+- **Lava:** if it ends up in lava it heads for the nearest dry land it can reach in a straight line
+  (never a spot behind a wall), looking up to 24 blocks away.
 - **Shield** (it can't make one yet, that needs iron: give it one): goes in its other hand by itself;
   up while the weapon charges, down just to swing; up while walking at a skeleton; faces a creeper
   behind it if one lights too close to run; blocks arrows flying at it while it works.
@@ -93,7 +101,7 @@ gives it dirt and cobblestone.
 
 ## Test course
 
-There's a test course in the world at x 70 to 110, z 19 to 151 (floor y 70), 21 lanes:
+There's a test course in the world at x 70 to 110, z 19 to 163 (floor y 70), 23 lanes:
 pit, roofed pockets (stone / gravel / water above), pillar with a player on top, cliff down and up,
 gap, river, high jump into water, jump trap (rock beside the water), lava, ravine edge, wall, cave,
 trees (oak, birch, a tall jungle tree, and a log wall with no leaves it must not cut), and crafting
@@ -104,15 +112,18 @@ zombies (arena), cows with the bot starving (farm), or sets the time to night (f
 Fight stations (arena lane): one zombie, skeleton, creeper, 2 and 3 zombies, a skeleton further off,
 creeper + zombie, spider, baby zombie, the same with a shield, and a fight beside the ravine.
 
-Swim stations: a wide lake, a lake with a wall to dive under, a high bank to climb out onto, and a
-flooded tunnel (31 blocks under a roof).
+Swim stations: a wide lake, a lake with a wall to dive under, a high bank to climb out onto, a
+flooded tunnel (31 blocks under a roof), and the same tunnel with the bot dropped in the middle and no
+command (it must notice its air running out). Also a real ravine (3 wide, 24 deep, a pool at the
+bottom) to get down into, and a lava lake 25 wide with the bot dropped in the middle.
 
 **Random test** (`node test-course/dyn.js [rounds] [seed]`): drops the bot at random dry spots in the
 wild with an empty or small kit, gives it a job (go somewhere, get wood, make tools, get food, come
 to a player, cross a lake or river, or a whole day: tools, food, wood) and throws surprises at it (night, thunder, zombies,
 a zombie horde, skeleton, spider, creeper, creeper + zombie, a drowned, hunger, the ground opening under it).
 It logs deaths, 60 s stuck, the time per job, and stumps or floating logs it leaves; results go to
-`test-course/dynamic.log`.
+`test-course/dynamic.log`. To repeat one case: `DYN_TASK=wood DYN_KIT=empty DYN_EVENTS=horde@8 node
+test-course/dyn.js 3` (the places still come from the seed).
 
 If the bot program ever freezes for 30 s, a watcher restarts it and it carries on with its command.
 

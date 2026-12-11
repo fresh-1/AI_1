@@ -1,5 +1,6 @@
 // Dynamic test: AIBotV2 out in the real world, at random places, with random jobs and random surprises.
 // Usage: node dyn.js [rounds=10] [seed]      (a failing round prints its seed: node dyn.js 1 <seed>)
+// Force one case: DYN_TASK=wood DYN_KIT=empty DYN_EVENTS=horde@6 node dyn.js 3 [seed]
 // Places are at least 400 blocks from 0,0 (away from spawn and the test course).
 const fs = require('fs')
 const mineflayer = require('../node_modules/mineflayer')
@@ -78,11 +79,16 @@ async function main () {
     const seed = seed0 + r
     const rand = rng(seed)
     const pick = (a) => a[Math.floor(rand() * a.length)]
-    const task = pick(Object.keys(TASKS))
+    let task = pick(Object.keys(TASKS))
     const nEvents = Math.floor(rand() * 3) // 0..2 surprises
     const events = []
     for (let i = 0; i < nEvents; i++) events.push({ what: pick(EVENTS), at: 3 + Math.floor(rand() * 25) })
-    const kit = task === 'tools' || task === 'life' || task === 'cross' ? 'empty' : pick(['empty', 'basic', 'armed', 'shield'])
+    let kit = task === 'tools' || task === 'life' || task === 'cross' ? 'empty' : pick(['empty', 'basic', 'armed', 'shield'])
+    // forced rounds for one problem (the place still comes from the seed):
+    // DYN_TASK=wood DYN_KIT=empty DYN_EVENTS=horde@6,night@20 node dyn.js 3
+    if (process.env.DYN_TASK) task = process.env.DYN_TASK
+    if (process.env.DYN_KIT) kit = process.env.DYN_KIT
+    if (process.env.DYN_EVENTS) { events.length = 0; for (const e of process.env.DYN_EVENTS.split(',')) { const [what, at] = e.split('@'); events.push({ what, at: Number(at) || 5 }) } }
     // a place: 400..1500 from 0,0
     const ang = rand() * Math.PI * 2; const dist = 400 + rand() * 1100
     const px = Math.round(Math.cos(ang) * dist); const pz = Math.round(Math.sin(ang) * dist)

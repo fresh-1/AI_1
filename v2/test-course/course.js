@@ -1,9 +1,9 @@
 // AIBotV2 movement test course: commands to build it (all lanes, or one lane to reset it).
-// Area x 70..110, z 19..95, floor y 70 (stand at y 71). One station per walled lane.
-const X0 = 70; const X1 = 110; const Z0 = 19; const Z1 = 151
+// Area x 70..110, z 19..163, floor y 70 (stand at y 71). One station per walled lane.
+const X0 = 70; const X1 = 110; const Z0 = 19; const Z1 = 163
 const lane = (i) => ({ z0: 20 + 6 * i, z1: 24 + 6 * i, zc: 22 + 6 * i })
 const LANES = {
-  pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11, trees: 13, crafting: 14, arena: 15, farm: 16, field: 17, lake: 18, dive: 19, ledge: 20, tunnel: 21
+  pits: 0, pockets: 1, pillar: 2, cliff: 3, gap: 4, river: 5, jump: 6, trap: 7, lava: 8, ravine: 9, wall: 10, cave: 11, trees: 13, crafting: 14, arena: 15, farm: 16, field: 17, lake: 18, dive: 19, ledge: 20, tunnel: 21, canyon: 22, lavalake: 23
 }
 const f = (x0, y0, z0, x1, y1, z1, b, mode = '') => `fill ${x0} ${y0} ${z0} ${x1} ${y1} ${z1} minecraft:${b}${mode ? ' ' + mode : ''}`
 
@@ -46,6 +46,10 @@ const STATIONS = {
   // 6a: a lava pool on one side of the lane
   lava: ({ z0 }) => [f(88, 70, z0, 91, 70, z0 + 1, 'lava')],
   // 6b: a 20-deep ravine on one side of the lane
+  // a real ravine: 3 wide, 24 deep (floor y 45), a pool 3 deep at the bottom and a dry ledge at its far end
+  canyon: ({ z0, z1 }) => [f(85, 46, z0 + 1, 100, 70, z1 - 1, 'air'), f(85, 46, z0 + 1, 94, 48, z1 - 1, 'water'), f(95, 46, z0 + 1, 100, 48, z1 - 1, 'stone')],
+  // a lava lake 25 wide, 3 deep: dropped in the middle it is 13 blocks from the nearest shore
+  lavalake: ({ z0, z1 }) => [f(80, 67, z0, 104, 70, z1, 'lava')],
   ravine: ({ z0 }) => [f(85, 50, z0, 95, 70, z0 + 1, 'air')],
   // 7a: a wall right across the lane (no way round)
   wall: ({ z0, z1 }) => [f(88, 71, z0, 89, 78, z1, 'stone')],

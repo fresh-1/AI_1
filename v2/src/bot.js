@@ -277,7 +277,7 @@ function startSafety () {
   // When it steers by hand (not the path-finder), stop at the edge of a drop over MAX_DROP or lava.
   let edgeLogged = 0
   bot.on('physicsTick', () => {
-    if (!bot.controlState.forward || bot.entity.isInWater || bot.pathfinder.isMoving()) return
+    if (!bot.controlState.forward || bot.entity.isInWater || inLava() || bot.pathfinder.isMoving()) return // (already in lava: the way out is forward)
     if (bot.controlState.sneak && bot.entity.onGround) return // crouching: it can't walk off an edge anyway
     if (allowDrop > Date.now()) return // a planned jump into water
     const me = bot.entity.position
@@ -489,6 +489,28 @@ function breathUp () {
   }
   return null
 }
+// Nearest water block (by swimming through water) that has air right above it: where it can breathe.
+function nearestAir (maxSteps = 24) {
+  const start = bot.entity.position.offset(0, 1.62, 0).floored()
+  const seen = new Set([start.toString()])
+  let frontier = [start]
+  for (let step = 0; step < maxSteps && frontier.length; step++) {
+    const next = []
+    for (const p of frontier) {
+      const up = bot.blockAt(p.offset(0, 1, 0))
+      if (up && !solid(up) && !isWater(up) && !isLava(up)) return p.offset(0, -1, 0) // feet there, head in the air
+      for (const [dx, dy, dz] of [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]]) {
+        const q = p.offset(dx, dy, dz)
+        const k = q.toString()
+        if (seen.has(k)) continue
+        seen.add(k)
+        if (isWater(bot.blockAt(q))) next.push(q)
+      }
+    }
+    frontier = next
+  }
+  return null
+}
 // Swim to target (x, z, and y if known), like a player, every game tick:
 // - on the surface it swims with its head up; to cross fast it dives a little and sprint-swims
 //   (about twice as fast), coming up to breathe when its own air count gets low;
@@ -503,7 +525,7 @@ async function swimTo (target, j, ms = 60000) {
   const until = Date.now() + ms
   let wasIn = false
   let lastProgress = Date.now(); let bestDist = 99; let slide = null; let slideUntil = 0
-  let lastSurface = bot.entity.position.clone()
+  let lastSurface = eyesInWater(bot.entity.position) ? (nearestAir(24) || bot.entity.position).clone() : bot.entity.position.clone()
   let tunnelOk = null
   let tick = 0
   let said = false
@@ -542,12 +564,12 @@ async function swimTo (target, j, ms = 60000) {
         tunnelOk = air > (route.len / 0.19) * 1.35 + 20
         if (!tunnelOk) log(`Flooded tunnel ahead (${Math.round(route.len)} blocks): not enough air to swim it`)
       }
-      if (tunnelOk === false && route && route.covered > 0) return false
+      if (tunnelOk === false && route && route.covered > 0 && !j.emergency) return false // (out of air: no choice)
       if (process.env.BOT_DEBUG && tick % 20 === 0) log(`[debug] swim at ${fmt(me)} air ${air} route ${route ? Math.round(route.len) + '/' + route.covered : 'none'} routeY ${routeY} under ${JSON.stringify(under)} tunnelOk ${tunnelOk} vy ${bot.entity.velocity.y.toFixed(3)} jump ${bot.controlState.jump} sprint ${bot.controlState.sprint} pitch ${bot.entity.pitch.toFixed(2)} eyes ${eyesInWater(me)}`)
       const needAir = air < 120 && !underRoof
       // under a roof and air getting low: make for the nearer open water, ahead or back where it came from
       let turnBack = false
-      if (underRoof && air < 120) {
+      if (underRoof && air < 120 && !j.emergency) {
         const ahead = openAhead(new Vec3(target.x, me.y, target.z))
         const back = me.distanceTo(lastSurface)
         turnBack = ahead === null || back < ahead - 1
@@ -897,28 +919,46 @@ async function walkBuilding (goal, j, why) {
 
 // ---------- getting out of trouble ----------
 // Get out of flowing water or lava: head for the nearest safe dry spot, steering by hand.
+// Nothing solid on the straight line from a to b at body height (other than the last step up onto b).
+function swimLineClear (a, b) {
+  const len = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z)))
+  for (let k = 1; k < len; k++) {
+    const x = Math.floor(a.x + (b.x - a.x) * k / len + 0.5); const z = Math.floor(a.z + (b.z - a.z) * k / len + 0.5)
+    const y = Math.floor(a.y + (b.y - a.y) * k / len)
+    if (solid(bot.blockAt(new Vec3(x, y + 1, z))) && solid(bot.blockAt(new Vec3(x, y + 2, z)))) return false
+  }
+  return true
+}
 async function getOutOfLiquid (j) {
   const me = feetPos()
   let best = null
   let bestD = Infinity
   // In water: the nearest shore of this water (never a spot behind a wall).
   if (!inLava()) best = shoreSpots(me, 10).find((p) => !nearLava(p)) || null
-  if (!best) for (let dx = -10; dx <= 10; dx++) {
-    for (let dz = -10; dz <= 10; dz++) {
-      for (let dy = -2; dy <= 3; dy++) {
-        const p = me.offset(dx, dy, dz)
-        if (!standable(p) || nearLava(p) || nearRim(p)) continue
-        const d = Math.hypot(dx, dz) + Math.abs(dy) * 1.5
-        if (d < bestD) { bestD = d; best = p }
+  // Otherwise the nearest dry spot it can swim straight to (nothing solid in the way: not one behind a
+  // wall), looking further out (24) when close by there is none: a lava lake is often wider than 10.
+  for (const R of [10, 24]) {
+    if (best) break
+    for (let dx = -R; dx <= R; dx++) {
+      for (let dz = -R; dz <= R; dz++) {
+        for (let dy = -2; dy <= 3; dy++) {
+          const d = Math.hypot(dx, dz) + Math.abs(dy) * 1.5
+          if (d >= bestD) continue
+          const p = me.offset(dx, dy, dz)
+          if (!standable(p) || nearLava(p) || nearRim(p) || !swimLineClear(me, p)) continue
+          bestD = d; best = p
+        }
       }
     }
   }
   if (!best) { log('In water/lava and no dry land close by: swimming up'); return false }
   log(`Getting out of ${inLava() ? 'lava' : 'water'} to ${fmt(best)}`)
   bot.pathfinder.setGoal(null)
-  const until = Date.now() + 12000
+  const until = Date.now() + 12000 + Math.max(0, me.distanceTo(best) - 8) * 1000 // further out: more time
   while (Date.now() < until && !(j && j.cancelled)) {
     if (!inWater() && !inLava() && standable(feetPos())) break
+    // head under water and air running low: stop here, staying alive swims it to air first
+    if (!inLava() && eyesInWater(bot.entity.position) && air < 160) { log('Low on air: swimming up to breathe first'); break }
     await bot.lookAt(best.offset(0.5, 1.2, 0.5), true)
     bot.setControlState('forward', true)
     bot.setControlState('jump', true)
@@ -1256,6 +1296,29 @@ function trunkLogs (base) {
   }
   return logs
 }
+// The whole tree: every log joined to the trunk (corners count), up to 6 out and 30 up. Big oaks and
+// dark oaks have branches well outside the trunk column; those were left floating.
+function treeLogs (base) {
+  const out = []
+  const seen = new Set()
+  const todo = trunkLogs(base).map((b) => b.position)
+  for (const p of todo) seen.add(p.toString())
+  while (todo.length && out.length < 200) {
+    const p = todo.pop()
+    const b = bot.blockAt(p)
+    if (!isLog(b)) continue
+    out.push(b)
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const q = p.offset(dx, dy, dz)
+      if (Math.abs(q.x - base.x) > 6 || Math.abs(q.z - base.z) > 6 || q.y < base.y || q.y > base.y + 30) continue
+      const k = q.toString()
+      if (seen.has(k)) continue
+      seen.add(k)
+      if (isLog(bot.blockAt(q))) todo.push(q)
+    }
+  }
+  return out
+}
 // A real tree (not a log in a player's house): standing on dirt-like ground, with natural leaves at the top.
 function isTree (base) {
   const ground = at(base, 0, -1, 0)
@@ -1263,8 +1326,10 @@ function isTree (base) {
   const logs = trunkLogs(base)
   if (!logs.length) return false
   // A trunk is 1x1 or 2x2 at every height: logs on two opposite sides (a wall of logs) is a build.
+  // (only the bottom two levels: higher up, big oak branches run sideways through the trunk)
   for (const b of logs) {
     const p = b.position
+    if (p.y - base.y > 1) continue
     if ((isLog(at(p, -1, 0, 0)) && isLog(at(p, 1, 0, 0))) || (isLog(at(p, 0, 0, -1)) && isLog(at(p, 0, 0, 1)))) return false
   }
   // Natural leaves right on top of or beside the top log (not just some other tree's leaves nearby).
@@ -1302,6 +1367,8 @@ function findTree (maxDist = 64) {
     // (a tree given up on: skip it, unless it isn't the same tree any more, e.g. it was cut down and grew again)
     if (badTrees.has(key) && Date.now() - badTrees.get(key).t < 300000 && badTrees.get(key).logs === treeLogCount(base)) continue
     if (base.y < DEEP_Y || underPlayer(base) || nearLava(base)) continue
+    // a monster standing at it (unarmed, a horde): another tree
+    if (!weapon() && mobsNear(64, FIGHT).some((e) => e.position.distanceTo(base) < 16)) continue
     bases.push(base)
   }
   bases.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
@@ -1353,8 +1420,8 @@ async function chopTree (base, j) {
       if (inReach(b)) await cutLog(b).catch(() => {})
     }
   }
-  // 3) still logs up high: climb up the trunk column and come back down
-  left = trunkLogs(base)
+  // 3) still logs up high (the trunk, or branches): climb up the trunk column and come back down
+  left = treeLogs(base)
   if (left.length) log(`${left.length} logs still up the tree (I'm at ${fmt(bot.entity.position)}, trunk at ${fmt(base)})`)
   if (left.length && !feetPos().equals(base) && standable(base)) await centerOnBlock(base, 3000)
   // right beside the trunk is fine too (the trunk spot itself may be a stump or not standable)
@@ -1371,7 +1438,7 @@ async function chopTree (base, j) {
     j.upATree = true // night can wait until it is back down (don't leave it on top of a pillar)
     try {
       await climbUp(j, Math.min(12, topY - startY), topY - 3)
-      for (const b of trunkLogs(base).sort((a, c) => c.position.y - a.position.y)) {
+      for (const b of treeLogs(base).sort((a, c) => c.position.y - a.position.y)) {
         if (j.cancelled) break
         if (inReach(b)) await cutLog(b).catch(() => {})
       }
@@ -1379,14 +1446,23 @@ async function chopTree (base, j) {
     } finally { j.upATree = false }
   }
   // anything left that it can reach now
-  for (const b of trunkLogs(base)) if (!j.cancelled && inReach(b) && !underPlayer(b.position)) await cutLog(b).catch(() => {})
+  for (const b of treeLogs(base)) if (!j.cancelled && inReach(b) && !underPlayer(b.position)) await cutLog(b).catch(() => {})
+  // branch logs still up there out of reach: walk under each and cut it from below (low ones), or
+  // stand on the ground next to it
+  for (let k = 0; k < 6 && !j.cancelled; k++) {
+    const trunk = new Set(trunkLogs(base).map((x) => x.position.toString()))
+    const b = treeLogs(base).filter((x) => !trunk.has(x.position.toString())).sort((a, c) => a.position.y - c.position.y)[0]
+    if (!b || b.position.y - base.y > 7) break
+    try { await walk(new goals.GoalNear(b.position.x, base.y, b.position.z, 1), 8000) } catch (e) {}
+    if (inReach(b)) await cutLog(b).catch(() => {}); else break
+  }
   await pickUpItems(base.offset(0.5, 0, 0.5), j)
   return logCount() - before
 }
 // Come back down a pillar it built: break the block under its feet, one at a time (only its own blocks).
 async function comeDown (toY, j, base = null) {
   for (let i = 0; i < 16 && !j.cancelled && feetPos().y > toY; i++) {
-    if (base) for (const b of trunkLogs(base)) if (inReach(b) && !underPlayer(b.position)) await cutLog(b).catch(() => {})
+    if (base) for (const b of treeLogs(base)) if (inReach(b) && !underPlayer(b.position)) await cutLog(b).catch(() => {})
     const under = at(feetPos(), 0, -1, 0)
     if (!under || !BUILD_BLOCKS.test(under.name)) break
     await holdBestToolFor(under)
@@ -2020,6 +2096,33 @@ async function fightMob (firstMob, why, maxDist = 20, cornered = false) {
   }
 }
 // Run from a mob until it's far away (or a few seconds pass).
+// Get away from every monster around (not just one: running from one into the others is how it died),
+// sprinting the other way from where they are, until none is within 24 blocks (at most 30 s).
+async function runFromGroup () {
+  const all = () => mobsNear(48, FIGHT)
+  log(`Running away from ${all().length} monster(s), no weapon (health ${Math.round(bot.health)})`)
+  bot.pathfinder.setMovements(calmMoves())
+  const until = Date.now() + 40000
+  let last = 0
+  try {
+    while (Date.now() < until) {
+      const them = all()
+      const me = bot.entity.position
+      if (!them.some((e) => e.position.distanceTo(me) < 32)) return true
+      if (Date.now() - last > 1500 || !bot.pathfinder.isMoving()) {
+        last = Date.now()
+        // away from the middle of them, weighted to the closest ones
+        let ax = 0; let az = 0
+        for (const e of them) { const d = Math.max(1, e.position.distanceTo(me)); ax += (me.x - e.position.x) / (d * d); az += (me.z - e.position.z) / (d * d) }
+        const n = Math.hypot(ax, az) || 1
+        bot.pathfinder.setGoal(new goals.GoalNearXZ(me.x + ax / n * 20, me.z + az / n * 20, 3), true)
+      }
+      bot.setControlState('sprint', true)
+      await sleep(250)
+    }
+    return false
+  } finally { bot.pathfinder.setGoal(null); bot.clearControlStates() }
+}
 async function runFrom (mob, secs = 10, far = 16) {
   log(`Running away from a ${mob.name} (health ${Math.round(bot.health)})`)
   bot.pathfinder.setMovements(calmMoves())
@@ -2150,7 +2253,41 @@ async function leaveShelter () {
   try {
     for (let tries = 0; tries < 3 && feetPos().y < topY; tries++) await climbUp(null, 4, topY)
   } finally { refill = null }
-  if (feetPos().y >= topY) shelter = null
+  // climbing up failed (no blocks to stand on): dig steps up and out the side instead
+  if (feetPos().y < topY) await digStairsUp(topY)
+  if (feetPos().y >= topY) { shelter = null; leaveFails = 0; return }
+  // still in: try again a few times, then stop trying (no endless loop down there)
+  if (++leaveFails >= 3) { log("I can't get out of my shelter hole: giving up on it"); shelter = null; leaveFails = 0 }
+}
+let leaveFails = 0
+// Dig a staircase up and out of a hole: each step breaks the two blocks in front one level up (and the
+// one over its head), then jumps up onto the step. Only natural ground, never into water, lava or sand.
+async function digStairsUp (topY) {
+  log('Digging steps up out of the hole')
+  const ok = (b) => !b || b.boundingBox === 'empty' || (NATURAL.test(b.name) && b.diggable)
+  const wet = (b) => b && (isWater(b) || isLava(b) || /sand|gravel|powder/.test(b.name))
+  for (const [dx, dz] of SIDES) {
+    let guard = 0
+    while (feetPos().y < topY && guard++ < 8) {
+      const f = feetPos()
+      const step = f.offset(dx, 0, dz)
+      const cells = [f.offset(0, 2, 0), step.offset(0, 1, 0), step.offset(0, 2, 0)]
+      const around = [...cells, step.offset(0, 3, 0), step.offset(dx, 1, dz), step.offset(dx, 2, dz)].map((c) => bot.blockAt(c))
+      if (!solid(bot.blockAt(step)) || around.some(wet) || !cells.every((c) => ok(bot.blockAt(c)))) break
+      for (const c of cells) {
+        const b = bot.blockAt(c)
+        if (b && b.boundingBox !== 'empty') { await holdBestToolFor(b); await bot.dig(b, true).catch(() => {}) }
+      }
+      await bot.lookAt(step.offset(0.5, 1.6, 0.5), true)
+      bot.setControlState('forward', true); bot.setControlState('jump', true)
+      await waitFor(() => feetPos().y > f.y, 1500)
+      bot.clearControlStates()
+      await sleep(200)
+      if (feetPos().y <= f.y) break
+    }
+    if (feetPos().y >= topY) return true
+  }
+  return feetPos().y >= topY
 }
 const inShelter = () => shelter && feetPos().y < shelter.top.y && Math.abs(feetPos().x - shelter.top.x) < 1 && Math.abs(feetPos().z - shelter.top.z) < 1
 
@@ -2184,6 +2321,18 @@ function startSurvival () {
   }, 300)
 }
 async function surviveTick () {
+  // 0. head under water and air running low, whatever it is doing (a flooded cave, a path under water):
+  //    swim to the nearest place it can breathe (the swim routine has its own air check)
+  if (!swimming && eyesInWater(bot.entity.position) && air < 160) {
+    const spot = nearestAir(24)
+    takeOver('air')
+    log(`Running out of air (${air}): swimming to ${spot ? fmt(spot) : 'the surface'} to breathe`)
+    survivalJob = { cancelled: false, emergency: true }
+    if (spot) await swimTo({ x: spot.x + 0.5, y: spot.y, z: spot.z + 0.5 }, survivalJob, 25000).catch(() => {})
+    else { bot.setControlState('jump', true); await sleep(2000); bot.clearControlStates() }
+    giveBack()
+    return
+  }
   // 1. monsters
   const me = bot.entity.position
   const threats = mobsNear(16, FIGHT).filter((e) => !(Date.now() - (ignoreMob.get(e.id) || 0) < 30000) &&
@@ -2209,7 +2358,16 @@ async function surviveTick () {
     // no weapon: run from archers and groups; a single zombie or spider only when healthy and in the day
     // never fight surrounded: 3 or more at once with some damage taken already
     const weak = bot.health <= 8 || (threats.length >= 3 && bot.health < 14) ||
-      (!armed && (isNight() || threats.length > 1 || RANGED.test(mob.name) || bot.health < 14))
+      !armed // bare hands: a zombie takes 20 punches, it takes 3 hits a second from a group: never punch
+    // a wooden or gold weapon against a group: still too weak (5 hits a zombie), get away from them all
+    const weakWeapon = armed && /^(wooden|golden)_/.test(weapon().name) && mobsNear(16, FIGHT).length >= 2
+    if (!armed || weakWeapon) {
+      lastScare = Date.now()
+      takeOver('run')
+      await runFromGroup()
+      giveBack()
+      return
+    }
     const creeperAvoid = mob.name === 'creeper' && (bot.health < 14 || !armed || threats.length > 2)
     takeOver('fight')
     // a drowned with it (or the drowned) in the water: never fight there, get out (drowned swim fast)
@@ -2220,6 +2378,21 @@ async function surviveTick () {
       if (ran === 'cornered' && weapon() && mob.isValid && bot.health > 2) { r = await fightMob(mob, null, 20, true) }
     }
     if (r === 'won') log(`Killed the ${mob.name}`)
+    giveBack()
+    return
+  }
+  // 1b. scared off with bare hands and it has the wood: make a wooden axe right away (the axe is its
+  //     weapon: 2 logs make a table, sticks and the axe), with no monster close
+  if (!weapon() && Date.now() - lastScare < 180000 && mobsNear(24, FIGHT).length === 0 && !swordFailed &&
+      countItem(/_log$/) * 4 + countItem(/_planks$/) >= (hasItem('crafting_table') ? 5 : 9) && bot.entity.onGround && !inWater()) {
+    takeOver('weapon')
+    survivalJob = { cancelled: false }
+    try {
+      await makeSticks(2)
+      await makePlanks(3 + (hasItem('crafting_table') ? 0 : 4))
+      await atTable(survivalJob, async (table) => { await craftItem('wooden_axe', 1, table) })
+      if (weapon()) { log('Made a wooden axe to fight with'); bot.chat('Made a wooden axe.') }
+    } catch (e) { log(`Couldn't make an axe: ${e.message}`); swordFailed = true; setTimeout(() => { swordFailed = false }, 60000) }
     giveBack()
     return
   }
@@ -2263,10 +2436,16 @@ async function surviveTick () {
     takeOver('items')
     log(`Going back for my things at ${fmt(deathSpot.p)} (try ${deathSpot.tries})`)
     const j = newJob('items')
-    const ok = await goTo({ x: deathSpot.p.x, y: deathSpot.p.y, z: deathSpot.p.z }, j, 2)
-    if (ok) { await pickUpItems(deathSpot.p, j, 8); deathSpot = null }
-    if (job === j) job = null
-    giveBack()
+    j.cmd = null // not a player's command: nothing to go back to after it
+    surviving = null // a plain job: staying alive keeps watching (monsters, air) while it walks back
+    const spot = deathSpot
+    ;(async () => {
+      try {
+        const ok = await goTo({ x: spot.p.x, y: spot.p.y, z: spot.p.z }, j, 2)
+        if (ok && !j.cancelled) { await pickUpItems(spot.p, j, 8); if (deathSpot === spot) deathSpot = null }
+      } catch (e) { log(`Going back for my things: ${e.message}`) }
+      if (job === j) job = null
+    })()
   }
 }
 
@@ -2307,6 +2486,8 @@ const commands = {
   },
   where: () => bot.chat(`I'm at ${fmt(bot.entity.position)}`),
   // test only (BOT_DEBUG): freeze the program for 60 s, to check the freeze guard
+  // test: treat the hole it stands in as its night shelter (the ground it stood on 4 above its feet), so it leaves it
+  _inhole: () => { if (!process.env.BOT_DEBUG) return; shelter = { top: feetPos().offset(0, 4, 0), since: Date.now() - 20 * 60000, dug: [] } },
   _freeze: () => { if (!process.env.BOT_DEBUG) return; const t = Date.now(); while (Date.now() - t < 60000) {} },
   stop: () => { stopAll(); bot.chat('Stopped.') },
   come: async (who) => {
@@ -2419,7 +2600,7 @@ bot.once('spawn', () => {
     return dig(block, ...rest)
   }
   log(`Joined ${config.host}:${config.port} as ${bot.username} at ${fmt(bot.entity.position)}`)
-  bot.chat(`Hi! I'm ${bot.username}. I only walk. Say "help" for commands.`)
+  bot.chat(`Hi! I'm ${bot.username}. I get wood, food and tools, swim, fight and stay safe. Say "help" for commands.`)
 })
 
 bot.on('chat', (username, message) => {
@@ -2433,6 +2614,8 @@ bot.on('chat', (username, message) => {
 
 let lastHealth = 20
 let lastHuntFail = 0
+let lastScare = 0 // when it last ran from a monster with bare hands
+let swordFailed = false
 bot.on('health', () => { if (bot.health < lastHealth) lastHurt = Date.now(); lastHealth = bot.health })
 bot.on('death', () => {
   log(`I died at ${fmt(bot.entity.position)}. Respawning.`)
@@ -2445,6 +2628,10 @@ bot.on('death', () => {
   surviving = null
   stopAll()
 })
+// Anything that goes wrong outside a job (a rejected promise nobody waited for, a bad packet):
+// log it and keep running, instead of the whole bot stopping.
+process.on('unhandledRejection', (e) => log(`Something went wrong (kept going): ${e && e.message ? e.message : e}`))
+process.on('uncaughtException', (e) => log(`Something went wrong (kept going): ${e && e.stack ? e.stack.split('\n').slice(0, 2).join(' ') : e}`))
 bot.on('kicked', (reason) => log('Kicked: ' + JSON.stringify(reason)))
 bot.on('error', (err) => log('Error: ' + err.message))
 bot.on('end', (reason) => { log('Disconnected: ' + reason); process.exit(1) })
