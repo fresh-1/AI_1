@@ -121,6 +121,7 @@ function makeMovements () {
   m.canDig = true // only when there's no other way: digging costs a lot (digCost)
   m.digCost = 10
   m.allowParkour = false // no running jumps over gaps (a short jump is a fall)
+  m.canOpenDoors = true // its own house has a door
   m.allow1by1towers = false // jump-and-place towers get refused on Paper; climbUp() does this carefully
   m.scafoldingBlocks = [] // no building while walking
   m.maxDropDown = MAX_DROP
@@ -139,6 +140,8 @@ function makeMovements () {
   m.exclusionAreasBreak.push((block) => (block && block.position && underPlayer(block.position)) ? 100 : 0)
   // Never break into something a player built (walls, houses) just to get past or to reach a tree.
   m.exclusionAreasBreak.push((block) => (block && BUILT.test(block.name || '')) ? Infinity : 0)
+  // never dig into its own house (bed, chest, table, the floor and the ground under it)
+  m.exclusionAreasBreak.push((block) => { const p = block && block.position; return (p && house && p.x >= house.x0 && p.x <= house.x0 + 4 && p.z >= house.z0 && p.z <= house.z0 + 4 && p.y >= house.y - 1 && p.y <= house.y + 4) ? Infinity : 0 })
   // Extra cost for each spot it would stand on.
   m.exclusionAreasStep.push((block) => {
     if (!block || !block.position) return 0
@@ -1373,7 +1376,7 @@ function findTree (maxDist = 64) {
   }
   bases.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
   if (process.env.BOT_DEBUG) log(`[debug] trees: ${bases.slice(0, 5).map((b) => `${fmt(b)}=${isTree(b)}`).join(' ')}`)
-  return bases.find(isTree) || null
+  return bases.find(isTree) || bases.find((b) => b.distanceTo(me) < 24 && treeRemnant(b)) || null
 }
 // Walk to dropped items near p and pick them up.
 async function pickUpItems (p, j, radius = 8) {
@@ -1394,10 +1397,27 @@ async function pickUpItems (p, j, radius = 8) {
   }
 }
 let pickMoves = null
+const cutLogs = new Map() // logs it cut in the last 10 minutes (position -> time)
 async function cutLog (b) {
   await holdBestToolFor(b)
   if (process.env.BOT_DEBUG) log(`[debug] cut ${b.name} at ${fmt(b.position)} from ${fmt(bot.entity.position)}`)
   await bot.dig(b, true)
+  cutLogs.set(b.position.toString(), Date.now())
+  if (cutLogs.size > 500) for (const [k, t] of cutLogs) if (Date.now() - t > 600000) cutLogs.delete(k)
+}
+// Logs left of a tree it was cutting (e.g. the real trunk of a big oak whose low branch it took for the
+// trunk): touching a log it cut in the last 10 minutes. Their leaves are gone, so they don't look like
+// a tree any more; a log wall never touches a cut tree log, so it is still left alone.
+function treeRemnant (base) {
+  for (let y = 0; y < 12; y++) {
+    const c = base.offset(0, y, 0)
+    if (!isLog(bot.blockAt(c))) { if (y) break; continue }
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const t = cutLogs.get(c.offset(dx, dy, dz).toString())
+      if (t && Date.now() - t < 600000) return true
+    }
+  }
+  return false
 }
 // Chop one tree down: the logs it can reach from the ground, then from inside the trunk, then climbing
 // up the trunk (breaking the log above, placing a block below) and coming back down.
@@ -1473,6 +1493,7 @@ async function comeDown (toY, j, base = null) {
   }
 }
 async function getWood (want, j) {
+  if (typeof inHouse === 'function' && house) await leaveHouse(j)
   const goal = logCount() + want
   const started = Date.now()
   while (!j.cancelled && logCount() < goal && Date.now() - started < 300000) {
@@ -1731,6 +1752,634 @@ async function makeTools (j) {
   return hasItem('stone_pickaxe') && hasItem('stone_axe')
 }
 
+
+// ---------- house ----------
+// A small wooden house: 5x5 outside, walls 3 high, a flat roof, all one kind of wood; a door at the
+// front, fence windows on the other three sides, a chest and a crafting table inside. It builds it
+// standing in the middle (everything is in reach from there), so there is no scaffolding to take down.
+// The spot: flat natural ground, no water or lava within 6, solid under it (no cave or ravine edge),
+// no player-built or village blocks within 12, no player close by.
+const HOME_FILE = require('path').join(__dirname, '..', 'home.json')
+let house = null // { x0, z0, y (ground), type, built }
+try { house = JSON.parse(require('fs').readFileSync(HOME_FILE, 'utf8')) } catch (e) {}
+const saveHouse = () => { try { require('fs').writeFileSync(HOME_FILE, JSON.stringify(house)) } catch (e) {} }
+const VILLAGE = /dirt_path|bell|composter|_bed$|hay_block|lantern|torch|chest|crafting_table|furnace|barrel|lectern|_sign$|carpet|farmland|_door$|_fence|glass/
+const PLANKS_FOR_HOUSE = 92 // walls 43 + roof 25 + door 6 + fence 4 + sticks 2 + chest 8 + table 4
+// cells of the house, relative to its corner (x0, z0) and the ground level y
+function housePlan (h) {
+  const walls = []; const windows = []; const roof = []
+  const door = new Vec3(h.x0 + 2, h.y + 1, h.z0)
+  const isWindow = (x, z) => (x === h.x0 && z === h.z0 + 2) || (x === h.x0 + 4 && z === h.z0 + 2) || (x === h.x0 + 2 && z === h.z0 + 4)
+  for (let level = 1; level <= 3; level++) {
+    for (let x = h.x0; x <= h.x0 + 4; x++) {
+      for (let z = h.z0; z <= h.z0 + 4; z++) {
+        if (x !== h.x0 && x !== h.x0 + 4 && z !== h.z0 && z !== h.z0 + 4) continue
+        const p = new Vec3(x, h.y + level, z)
+        if (x === door.x && z === door.z && level <= 2) continue
+        if (level === 2 && isWindow(x, z)) { windows.push(p); continue }
+        walls.push(p)
+      }
+    }
+  }
+  // roof: the outer ring first (it rests on the walls), then the inner ring, then the middle
+  for (const ring of [2, 1, 0]) {
+    for (let x = h.x0; x <= h.x0 + 4; x++) for (let z = h.z0; z <= h.z0 + 4; z++) {
+      if (Math.max(Math.abs(x - h.x0 - 2), Math.abs(z - h.z0 - 2)) === ring) roof.push(new Vec3(x, h.y + 4, z))
+    }
+  }
+  return { walls, windows, roof, door, center: new Vec3(h.x0 + 2, h.y + 1, h.z0 + 2),
+    table: new Vec3(h.x0 + 1, h.y + 1, h.z0 + 3), chest: new Vec3(h.x0 + 3, h.y + 1, h.z0 + 3),
+    bedFoot: new Vec3(h.x0 + 3, h.y + 1, h.z0 + 2), bedHead: new Vec3(h.x0 + 3, h.y + 1, h.z0 + 1) }
+}
+// Find a flat spot for the house within r blocks.
+function findHouseSpot (r = 40) {
+  const me = feetPos()
+  const ids = (test) => bot.registry.blocksArray.filter((b) => test(b.name)).map((b) => b.id)
+  const wet = bot.findBlocks({ matching: ids((n) => n === 'water' || n === 'lava'), maxDistance: r + 10, count: 2000 })
+  const built = bot.findBlocks({ matching: ids((n) => BUILT.test(n) || VILLAGE.test(n)), maxDistance: r + 16, count: 1000 })
+  if (process.env.BOT_DEBUG) log(`[debug] house spot: ${wet.length} water/lava, ${built.length} built blocks near`)
+  const players = Object.values(bot.players).filter((p) => p.entity && p.username !== bot.username).map((p) => p.entity.position)
+  const ground = (x, z) => { // the top solid block of a column, near its own height
+    for (let y = me.y + 8; y >= me.y - 10; y--) {
+      const b = bot.blockAt(new Vec3(x, y, z))
+      if (!b) return null
+      if (b.boundingBox === 'empty' || /leaves|_log$/.test(b.name)) { if (/leaves|_log$/.test(b.name)) return null; continue }
+      return b
+    }
+    return null
+  }
+  let best = null; let bestD = Infinity
+  for (let dx = -r; dx <= r; dx += 2) {
+    for (let dz = -r; dz <= r; dz += 2) {
+      const x0 = me.x + dx; const z0 = me.z + dz
+      const d = Math.hypot(dx + 2, dz + 2)
+      if (d > r || d >= bestD) continue
+      const g = ground(x0 + 2, z0 + 2)
+      if (!g || !NATURAL.test(g.name) || /sand|gravel/.test(g.name)) continue
+      const y = g.position.y
+      let ok = true
+      // the house and one block around it: same ground level, solid 3 down, nothing above but plants
+      for (let x = x0 - 1; x <= x0 + 5 && ok; x++) {
+        for (let z = z0 - 1; z <= z0 + 5 && ok; z++) {
+          const inside = x >= x0 && x <= x0 + 4 && z >= z0 && z <= z0 + 4
+          const top = bot.blockAt(new Vec3(x, y, z))
+          if (!top || !solid(top) || !NATURAL.test(top.name)) { ok = false; break }
+          for (let k = 1; k <= 3; k++) if (!solid(bot.blockAt(new Vec3(x, y - k, z)))) ok = false
+          for (let k = 1; k <= (inside ? 6 : 2); k++) {
+            const c = bot.blockAt(new Vec3(x, y + k, z))
+            if (!c || c.boundingBox !== 'empty' || isWater(c) || isLava(c)) ok = false
+          }
+        }
+      }
+      if (!ok) continue
+      const c = new Vec3(x0 + 2, y, z0 + 2)
+      if (wet.some((p) => p.distanceTo(c) < 8.5)) continue
+      if (built.some((p) => p.distanceTo(c) < 14)) continue
+      if (players.some((p) => p.distanceTo(c) < 10)) continue
+      best = { x0, z0, y }; bestD = d
+    }
+  }
+  return best
+}
+// Put a block of this item at p, against any solid neighbour (below first). True if it is there.
+async function placeAt (p, itemName) {
+  const cur = bot.blockAt(p)
+  if (cur && cur.name === itemName) return true
+  if (cur && cur.boundingBox !== 'empty') return false
+  if (cur && cur.name !== 'air' && cur.name !== 'cave_air') { await bot.dig(cur, true).catch(() => {}) } // grass, flowers
+  const faces = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]
+  for (let tries = 0; tries < 3; tries++) {
+    const it = bot.inventory.items().find((i) => i.name === itemName)
+    if (!it) return false
+    for (const [dx, dy, dz] of faces) {
+      const ref = bot.blockAt(p.offset(dx, dy, dz))
+      if (!solid(ref) || /_door$|chest|crafting_table/.test(ref.name)) continue
+      try { await bot.equip(it, 'hand'); await bot.lookAt(p.offset(0.5, 0.5, 0.5), true); await bot.placeBlock(ref, new Vec3(-dx, -dy, -dz)) } catch (e) {}
+      if (await waitFor(() => { const b = bot.blockAt(p); return b && b.boundingBox !== 'empty' || /_door$|_fence$/.test((b || {}).name || '') }, 1200)) return true
+      break
+    }
+    await sleep(300)
+  }
+  const b = bot.blockAt(p)
+  return !!b && b.name !== 'air'
+}
+// Logs of one kind -> that kind of planks
+async function makePlanksOf (type, needed) {
+  while (countItem(`${type}_planks`) < needed) {
+    if (!hasItem(`${type}_log`)) throw new Error(`I have no ${type.replace(/_/g, ' ')} logs left`)
+    await craftItem(`${type}_planks`, 1)
+  }
+}
+// n planks of ONE kind (crafting won't mix oak and birch for one item)
+async function planksOfOneKind (n) {
+  const kinds = {}
+  for (const i of bot.inventory.items()) {
+    const m = i.name.match(/^(.*)_(planks|log)$/); if (!m) continue
+    kinds[m[1]] = (kinds[m[1]] || 0) + (m[2] === 'log' ? 4 : 1) * i.count
+  }
+  for (const [t, c] of Object.entries(kinds)) if (countItem(`${t}_planks`) >= n) return t
+  const best = Object.entries(kinds).sort((a, b) => b[1] - a[1])[0]
+  if (!best || best[1] < n) throw new Error(`I don't have ${n} planks of one kind of wood`)
+  await makePlanksOf(best[0], n)
+  return best[0]
+}
+async function buildHouse (j) {
+  const say = (t) => { log(t); bot.chat(t) }
+  if (house && house.built) { say(`I already have a house at ${house.x0 + 2} ${house.y + 1} ${house.z0 + 2}.`); return true }
+  // 1) wood: enough of one kind (the most common one around)
+  const logTypes = () => { const m = {}; for (const i of bot.inventory.items()) if (/_log$/.test(i.name)) m[i.name.replace(/_log$/, '')] = (m[i.name.replace(/_log$/, '')] || 0) + i.count; return m }
+  const plankTypes = () => { const m = {}; for (const i of bot.inventory.items()) if (/_planks$/.test(i.name)) m[i.name.replace(/_planks$/, '')] = (m[i.name.replace(/_planks$/, '')] || 0) + i.count; return m }
+  const woodOf = (t) => (logTypes()[t] || 0) * 4 + (plankTypes()[t] || 0)
+  const bestType = () => { const all = new Set([...Object.keys(logTypes()), ...Object.keys(plankTypes())]); let b = null; for (const t of all) if (!b || woodOf(t) > woodOf(b)) b = t; return b }
+  // planks already placed (a house half built) count too
+  const plan0 = house ? housePlan(house) : null
+  const placed = plan0 ? [...plan0.walls, ...plan0.roof].filter((p) => /_planks$/.test((bot.blockAt(p) || {}).name || '')).length : 0
+  const need = () => PLANKS_FOR_HOUSE - placed - (hasItem('crafting_table') ? 4 : 0)
+  let type = house && house.type ? house.type : bestType()
+  for (let round = 0; round < 4 && !j.cancelled && (!type || woodOf(type) < need()); round++) {
+    const missing = Math.ceil((need() - (type ? woodOf(type) : 0)) / 4)
+    say(`Getting ${missing} more logs for the house.`)
+    await getWood(missing, j)
+    if (!house || !house.type) type = bestType()
+  }
+  if (j.cancelled) return false
+  if (!type || woodOf(type) < need()) throw new Error(`I couldn't get enough of one kind of wood (${need()} planks)`)
+  // 2) the spot (kept if it was half built already)
+  if (!house) {
+    let spot = findHouseSpot(40)
+    if (!spot) { say('No good flat spot here: looking a bit further away.'); spot = findHouseSpot(64) }
+    // still none (hills, water): walk off about 50 blocks (3 different ways) and look again
+    for (let hop = 0; !spot && hop < 3 && !j.cancelled; hop++) {
+      say('No flat dry spot here: looking somewhere else.')
+      const a = Math.random() * Math.PI * 2 + hop * 2.1; const me = bot.entity.position
+      await goTo({ x: Math.round(me.x + Math.cos(a) * 50), y: null, z: Math.round(me.z + Math.sin(a) * 50) }, j, 6, 3).catch(() => {})
+      spot = findHouseSpot(48)
+    }
+    if (j.cancelled) return false
+    if (!spot) throw new Error('there is no flat dry spot near here, away from water and buildings')
+    house = { x0: spot.x0, z0: spot.z0, y: spot.y, type, built: false }
+    saveHouse()
+  }
+  house.type = type; saveHouse()
+  const plan = housePlan(house)
+  say(`Building a ${type.replace(/_/g, ' ')} house at ${plan.center.x} ${plan.center.y} ${plan.center.z}.`)
+  // 3) everything it will need, made before it starts (one table, taken back after)
+  await makePlanksOf(type, Math.min(need(), woodOf(type)))
+  if (countItem('stick') < 2) await craftItem('stick', 1)
+  await atTable(j, async (table) => {
+    if (!hasItem(`${type}_door`) && (bot.blockAt(plan.door) || {}).name !== `${type}_door`) await craftItem(`${type}_door`, 1, table)
+    if (countItem(`${type}_fence`) < 3) await craftItem(`${type}_fence`, 1, table)
+    if (!hasItem('chest') && (bot.blockAt(plan.chest) || {}).name !== 'chest') await craftItem('chest', 1, table)
+  })
+  if (j.cancelled) return false
+  // 4) stand in the middle
+  await goTo({ x: plan.center.x, y: plan.center.y, z: plan.center.z }, j, 0)
+  if (j.cancelled) return false
+  await centerOnBlock(plan.center, 3000)
+  if (!feetPos().equals(plan.center)) throw new Error("I couldn't get to the middle of the house spot")
+  // 5) walls (layer by layer, the windows before the layer above), roof
+  const planks = `${type}_planks`
+  const fails = []
+  for (const level of [1, 2, 3]) {
+    for (const p of plan.walls.filter((q) => q.y === house.y + level)) { if (j.cancelled) return false; if (!(await placeAt(p, planks))) fails.push(p) }
+    if (level === 2) for (const p of plan.windows) { if (j.cancelled) return false; if (!(await placeAt(p, `${type}_fence`))) fails.push(p) }
+  }
+  for (const p of plan.roof) { if (j.cancelled) return false; if (!(await placeAt(p, planks))) fails.push(p) }
+  // 6) door, table, chest
+  await placeAt(plan.door, `${type}_door`)
+  if (!(await placeAt(plan.table, 'crafting_table'))) fails.push(plan.table)
+  if (!(await placeAt(plan.chest, 'chest'))) fails.push(plan.chest)
+  // second go at anything that didn't go in (a neighbour may be there now)
+  for (const p of fails.splice(0)) {
+    const name = plan.windows.some((w) => w.equals(p)) ? `${type}_fence` : p.equals(plan.table) ? 'crafting_table' : p.equals(plan.chest) ? 'chest' : planks
+    if (!(await placeAt(p, name))) fails.push(p)
+  }
+  if (fails.length) throw new Error(`${fails.length} block(s) wouldn't go in (first at ${fmt(fails[0])})`)
+  house.built = true; saveHouse()
+  say(`Done! My house is at ${plan.center.x} ${plan.center.y} ${plan.center.z}.`)
+  return true
+}
+
+// ---------- bed ----------
+// 3 wool of one colour (from sheep: no shears yet, so it kills them; the mutton is food) and 3 planks
+// make a bed. It goes in the house beside the chest, and it sleeps there at night.
+const WOOL = /^(\w+)_wool$/
+function woolByColour () { const m = {}; for (const i of bot.inventory.items()) { const c = (i.name.match(WOOL) || [])[1]; if (c) m[c] = (m[c] || 0) + i.count } return m }
+const bestWool = () => Object.entries(woolByColour()).sort((a, b) => b[1] - a[1])[0] || [null, 0]
+// In through the door: walk to the front of it, open it, step in to the middle, shut it.
+async function enterHouse (j) {
+  if (inHouse()) return true
+  const plan = housePlan(house)
+  const front = plan.door.offset(0, 0, -1)
+  for (let k = 0; k < 3 && !inHouse() && !j.cancelled; k++) {
+    if (!(await goTo({ x: front.x, y: front.y, z: front.z }, j, 0, 3))) { if (j.cancelled) return false; continue }
+    await centerOnBlock(front, 1500)
+    const d = bot.blockAt(plan.door)
+    if (d && /_door$/.test(d.name) && String(d.getProperties().open) !== 'true') { await bot.activateBlock(d).catch(() => {}); await sleep(300) }
+    await bot.lookAt(plan.center.offset(0.5, 1.6, 0.5), true)
+    bot.setControlState('forward', true)
+    await waitFor(() => bot.entity.position.z > plan.door.z + 1.3, 3000)
+    bot.setControlState('forward', false)
+  }
+  if (!inHouse()) return false
+  await centerOnBlock(plan.center, 1500)
+  const d = bot.blockAt(plan.door)
+  if (d && /_door$/.test(d.name) && String(d.getProperties().open) === 'true') await bot.activateBlock(d).catch(() => {})
+  return true
+}
+// Out through the door (opens it, steps out, shuts it). Nothing happens when it isn't inside.
+async function leaveHouse (j) {
+  if (!inHouse()) return true
+  const plan = housePlan(house)
+  const out = plan.door.offset(0, 0, -1)
+  for (let k = 0; k < 3 && inHouse() && !j.cancelled; k++) {
+    await goTo({ x: plan.door.x, y: plan.door.y, z: plan.door.z + 1 }, j, 0, 2).catch(() => {})
+    const d = bot.blockAt(plan.door)
+    if (d && /_door$/.test(d.name) && String(d.getProperties().open) !== 'true') { await bot.activateBlock(d).catch(() => {}); await sleep(300) }
+    await bot.lookAt(out.offset(0.5, 1.6, 0.5), true)
+    bot.setControlState('forward', true)
+    await waitFor(() => bot.entity.position.z < plan.door.z - 0.2, 2500)
+    bot.setControlState('forward', false)
+  }
+  const d = bot.blockAt(plan.door)
+  if (!inHouse() && d && /_door$/.test(d.name) && String(d.getProperties().open) === 'true') await bot.activateBlock(d).catch(() => {})
+  return !inHouse()
+}
+async function getWool (j) {
+  await leaveHouse(j)
+  const started = Date.now()
+  for (let hop = 0; bestWool()[1] < 3 && Date.now() - started < 300000 && !j.cancelled;) {
+    const sheep = mobsNear(48, /^sheep$/).filter((e) => !(Date.now() - (ignoreMob.get(e.id) || 0) < 60000))
+    // a sheep of the colour it already has most of first (beds need 3 of one colour)
+    const want = bestWool()[0]
+    const prey = sheep.find((e) => want && sheepColour(e) === want) || sheep[0]
+    if (!prey) {
+      if (hop >= 3) break
+      if (hop === 0) bot.chat('No sheep here: looking further away.')
+      hop++
+      const a = Math.random() * Math.PI * 2 + hop * 2.1
+      const me = bot.entity.position
+      await goTo({ x: Math.round(me.x + Math.cos(a) * 50), y: null, z: Math.round(me.z + Math.sin(a) * 50) }, j, 6, 3).catch(() => {})
+      continue
+    }
+    const r = await fightMob(prey, 'food', 56)
+    if (r === 'won') { await sleep(400); await pickUpItems(prey.position.clone(), j, 5) } else ignoreMob.set(prey.id, Date.now())
+    if (r === 'run') return false
+  }
+  return bestWool()[1] >= 3
+}
+// a sheep's wool colour (entity metadata: the low 4 bits of the wool byte), as a name
+const COLOURS = ['white', 'orange', 'magenta', 'light_blue', 'yellow', 'lime', 'pink', 'gray', 'light_gray', 'cyan', 'purple', 'blue', 'brown', 'green', 'red', 'black']
+function sheepColour (e) { const v = e.metadata && e.metadata[17]; return typeof v === 'number' ? COLOURS[v & 15] : null } // (the wool byte; bit 16 = sheared)
+const isBed = (b) => !!b && /_bed$/.test(b.name)
+function houseBed () {
+  if (!house) return null
+  const plan = housePlan(house)
+  for (const p of [plan.bedFoot, plan.bedHead]) { const b = bot.blockAt(p); if (isBed(b)) return b }
+  return null
+}
+async function makeBed (j) {
+  const say = (t) => { log(t); bot.chat(t) }
+  if (!house || !house.built) throw new Error("I need a house first (say: build house)")
+  if (houseBed()) { say('I already have a bed in my house.'); return true }
+  if (!bot.inventory.items().some((i) => /_bed$/.test(i.name))) {
+    const woodHave = countItem(/_log$/) * 4 + countItem(/_planks$/)
+    const woodNeed = 4 + (weapon() ? 0 : 8) // (one kind each: a bit spare)
+    if (woodHave < woodNeed) { say('Getting a little wood first.'); await getWood(Math.ceil((woodNeed - woodHave) / 4), j) }
+    if (j.cancelled) return false
+    if (bestWool()[1] < 3 && !weapon()) { // bare hands: a sheep runs off before it goes down
+      try { await enterHouse(j); await makeSticks(2); await planksOfOneKind(3); await withTable(j, async (t) => { await craftItem('wooden_axe', 1, t) }); log('Made a wooden axe for the sheep') } catch (e) { log(`No axe: ${e.message}`) }
+    }
+    if (bestWool()[1] < 3) { say('Getting 3 wool from sheep.'); if (!(await getWool(j))) throw new Error("I couldn't get 3 wool of one colour") }
+    if (j.cancelled) return false
+    await planksOfOneKind(3)
+    await enterHouse(j)
+    if (j.cancelled) return false
+    const table = bot.findBlock({ matching: bot.registry.blocksByName.crafting_table.id, maxDistance: 6 })
+    const colour = bestWool()[0]
+    if (table) await craftItem(`${colour}_bed`, 1, table)
+    else await atTable(j, async (t) => { await craftItem(`${colour}_bed`, 1, t) })
+  }
+  return await placeBed(j)
+}
+// The bed's foot goes on the floor at plan.bedFoot and its head one block north (towards the door
+// wall): a bed points the way the player faces, so it faces north first and places without turning.
+async function placeBed (j) {
+  const plan = housePlan(house)
+  if (!(await enterHouse(j))) throw new Error("I couldn't get into my house")
+  await centerOnBlock(plan.center, 3000)
+  const it = bot.inventory.items().find((i) => /_bed$/.test(i.name))
+  if (!it) throw new Error('I have no bed to put down')
+  for (const p of [plan.bedFoot, plan.bedHead]) { const b = bot.blockAt(p); if (b && b.boundingBox !== 'empty' && !isBed(b)) throw new Error(`something is in the way of the bed at ${fmt(p)}`); if (b && b.name !== 'air' && !isBed(b)) await bot.dig(b, true).catch(() => {}) }
+  // a bed goes the way it faces (yaw 0 = north): try each way with a free floor cell for the head
+  const free = (q) => { const b = bot.blockAt(q); return b && b.name === 'air' && solid(bot.blockAt(q.offset(0, -1, 0))) }
+  for (const [yaw, dx, dz] of [[0, 0, -1], [Math.PI, 0, 1], [Math.PI / 2, -1, 0], [-Math.PI / 2, 1, 0]]) {
+    if (houseBed()) break
+    const head = plan.bedFoot.offset(dx, 0, dz)
+    if (!free(head) || head.equals(plan.center) || head.equals(plan.door) || head.equals(plan.door.offset(0, 0, 1))) continue
+    const bedItem = bot.inventory.items().find((i) => /_bed$/.test(i.name))
+    if (!bedItem) break
+    await bot.equip(bedItem, 'hand')
+    await bot.look(yaw, -1.2, true)
+    await sleep(250)
+    try { await bot._placeBlockWithOptions(bot.blockAt(plan.bedFoot.offset(0, -1, 0)), new Vec3(0, 1, 0), { forceLook: 'ignore', swingArm: 'right' }) } catch (e) { log(`Placing the bed (head at ${fmt(head)}): ${e.message}`) }
+    await waitFor(() => !!houseBed(), 1500)
+  }
+  if (!houseBed()) throw new Error("the bed wouldn't go down")
+  house.bed = true; saveHouse()
+  bot.chat('Done! My bed is in my house.')
+  return true
+}
+// Night: go home (when the house is close enough) and sleep in the bed; stay inside until morning.
+let sleepingTried = 0
+let homeFailAt = 0 // couldn't get home: dig in that night instead
+async function goHomeToSleep () {
+  const plan = housePlan(house)
+  const j = { cancelled: false }
+  survivalJob = j
+  log(`Night is coming: going home${house.bed ? ' to sleep' : ''}`)
+  bot.chat(house.bed ? 'Going home to sleep.' : 'Going home for the night.')
+  const ok = await enterHouse(j)
+  if (!ok && !j.cancelled) { homeFailAt = Date.now(); log("I can't get home: I'll dig in for the night instead") }
+  if (!ok || j.cancelled) return false
+  // shut the door behind it
+  const door = bot.blockAt(plan.door)
+  if (door && /_door$/.test(door.name) && door.getProperties && String(door.getProperties().open) === 'true') await bot.activateBlock(door).catch(() => {})
+  const bed = houseBed()
+  if (!bed) return true
+  for (let k = 0; k < 80 && !j.cancelled && evening(); k++) {
+    if (bot.isSleeping) { await sleep(1000); continue }
+    try { await bot.sleep(bed); log('Sleeping in my bed') } catch (e) { if (Date.now() - sleepingTried > 30000) log(`Can't sleep yet: ${e.message}`); sleepingTried = Date.now(); await sleep(3000) }
+  }
+  return true
+}
+const evening = () => isNight() || (timeOfDay() >= 11500 && timeOfDay() < 23400)
+const thunderOnlyDay = () => thunder() && timeOfDay() < 11500
+const inHouseAsleep = () => inHouse() && (bot.isSleeping || surviving === 'home')
+const homeNear = () => house && house.built && Date.now() - homeFailAt > 600000 && housePlan(house).center.distanceTo(bot.entity.position) < 64
+const inHouse = () => { if (!house) return false; const f = feetPos(); return f.x > house.x0 && f.x < house.x0 + 4 && f.z > house.z0 && f.z < house.z0 + 4 && Math.abs(f.y - house.y - 1) <= 1 }
+
+// ---------- iron ----------
+// 7 iron: 3 for a pickaxe, 3 for an axe, 1 for a shield. It finds iron ore it knows of within 32
+// blocks (never next to water or lava), digs its way there with the stone pickaxe (the path-finder
+// digs steps, so it can walk back up them), mines it, and comes back up to where it started. Then it
+// makes a furnace from 8 cobblestone, smelts with coal if it has some, else planks, and crafts.
+const IRON_ORE = /^(deepslate_)?iron_ore$/
+const COAL_ORE = /^(deepslate_)?coal_ore$/
+const badOre = new Map()
+let digMoves = null
+function wetNear (p) {
+  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 2; dy++) for (let dz = -1; dz <= 1; dz++) { const b = bot.blockAt(p.offset(dx, dy, dz)); if (isWater(b) || isLava(b)) return true }
+  return false
+}
+function findOre (re, max = 32) {
+  const ids = bot.registry.blocksArray.filter((b) => re.test(b.name)).map((b) => b.id)
+  const me = bot.entity.position
+  const cost = (p) => p.distanceTo(me) + Math.max(0, me.y - p.y) * 0.5 // going deep costs a bit more
+  return bot.findBlocks({ matching: ids, maxDistance: max, count: 80 })
+    .filter((p) => !wetNear(p) && !(Date.now() - (badOre.get(p.toString()) || 0) < 600000) && !underPlayer(p))
+    .sort((a, b) => cost(a) - cost(b))
+}
+// Dig a 1-wide staircase (2 high, one step down at a time) towards p until canMine(p). Before each
+// block: no water or lava next to it, no sand or gravel over it, solid floor to step on. False if
+// every way is blocked like that.
+const FALLING = /sand|gravel|powder|anvil|concrete_powder/
+async function stairDigTo (p, j, canMine) {
+  const bad = (q) => { const b = bot.blockAt(q); return !b || isWater(b) || isLava(b) || /bedrock|chest|spawner|_door$|_bed$/.test(b.name) || BUILT.test(b.name) }
+  let lastDir = null
+  for (let steps = 0; steps < 80 && !j.cancelled; steps++) {
+    if (canMine(p)) return true
+    const f = feetPos()
+    const dx0 = p.x - f.x; const dz0 = p.z - f.z
+    const down = f.y > p.y
+    const order = []
+    if (Math.abs(dx0) >= Math.abs(dz0) && dx0) order.push([Math.sign(dx0), 0])
+    if (dz0) order.push([0, Math.sign(dz0)])
+    if (dx0 && !order.some((d) => d[0] === Math.sign(dx0))) order.push([Math.sign(dx0), 0])
+    if (lastDir) order.push(lastDir)
+    for (const d of SIDES) order.push(d)
+    let done = false
+    for (const [dx, dz] of order) {
+      const n = f.offset(dx, 0, dz)
+      const dest = down ? n.offset(0, -1, 0) : n
+      const cells = down ? [n.offset(0, 1, 0), n, dest] : [n.offset(0, 1, 0), n]
+      const floor = bot.blockAt(dest.offset(0, -1, 0))
+      if (!solid(floor) || isLava(floor) || isWater(floor)) continue
+      if (cells.some((c) => bad(c) || wetNear(c))) continue
+      if (FALLING.test((bot.blockAt(n.offset(0, 2, 0)) || {}).name || '')) continue
+      if (down && FALLING.test((bot.blockAt(f.offset(0, 2, 0)) || {}).name || '')) continue
+      let ok = true
+      for (const c of cells) {
+        const b = bot.blockAt(c)
+        if (!b || b.boundingBox === 'empty') continue
+        if (!b.diggable) { ok = false; break }
+        await holdBestToolFor(b)
+        try { await bot.dig(b, true) } catch (e) { ok = false; break }
+        if (canMine(p)) return true
+      }
+      if (!ok) continue
+      // step in (and down)
+      await bot.lookAt(dest.offset(0.5, 1.6, 0.5), true)
+      bot.setControlState('forward', true)
+      const there = await waitFor(() => { const q = feetPos(); return q.x === dest.x && q.z === dest.z && q.y === dest.y }, 3000)
+      bot.setControlState('forward', false)
+      if (!there) continue
+      await centerOnBlock(dest, 800)
+      lastDir = [dx, dz]
+      done = true
+      break
+    }
+    if (!done) { log(`Can't dig steps towards the ore at ${fmt(p)} (water, lava or sand in the way)`); return false }
+  }
+  return canMine(p)
+}
+// dig to one ore block and mine it (and the ore next to it: veins). True if it got some.
+async function mineOreAt (p, re, j) {
+  if (!digMoves) {
+    digMoves = makeMovements(); digMoves.canDig = true; digMoves.digCost = 1; digMoves.allow1by1towers = false; digMoves.scafoldingBlocks = []
+  }
+  bot.pathfinder.setMovements(digMoves)
+  // (stops as soon as the ore is in reach: the path-finder can stand there a long time thinking it isn't done)
+  // in reach AND in sight: mined through rock, the ore would drop in a closed pocket it can't get to
+  const canMine = (q) => { const b = bot.blockAt(q); return !!b && inReach(b) && bot.canSeeBlock(b) && bot.entity.onGround }
+  const getTo = async (q, ms) => {
+    if (canMine(q)) return true
+    // under rock: dig stairs down to it (the way a player does), then walk back up them later
+    if (await stairDigTo(q, j, canMine)) return true
+    bot.pathfinder.setMovements(digMoves)
+    const think = bot.pathfinder.thinkTimeout
+    bot.pathfinder.thinkTimeout = 10000
+    let walkErr = null
+    const w = walk(new goals.GoalNear(q.x, q.y, q.z, 1), ms).catch((e) => { walkErr = e })
+    await Promise.race([w, waitFor(() => canMine(q), ms)])
+    if (walkErr && !canMine(q)) log(`Couldn't dig my way to the ore at ${fmt(q)}: ${walkErr.message}`)
+    bot.pathfinder.thinkTimeout = think
+    bot.pathfinder.setMovements(moves)
+    bot.pathfinder.setGoal(null)
+    await sleep(150)
+    return canMine(q)
+  }
+  await getTo(p, 60000)
+  let got = false
+  const vein = [p]
+  for (let k = 0; k < vein.length && k < 10 && !j.cancelled; k++) {
+    const q = vein[k]
+    const b = bot.blockAt(q)
+    if (!b || !re.test(b.name)) continue
+    if (!(await getTo(q, k ? 15000 : 1000))) { if (k === 0) badOre.set(q.toString(), Date.now()); continue }
+    await holdBestToolFor(b)
+    try { await bot.dig(b, true); got = true } catch (e) { log(`Couldn't mine the ore: ${e.message}`); badOre.set(q.toString(), Date.now()); continue }
+    for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      const n = q.offset(dx, dy, dz); const nb = bot.blockAt(n)
+      if (nb && re.test(nb.name) && !vein.some((v) => v.equals(n)) && !wetNear(n)) vein.push(n)
+    }
+  }
+  if (got) await pickUpItems(p.offset(0.5, 0, 0.5), j, 6)
+  return got
+}
+async function mineOre (re, itemRe, want, j, what) {
+  const start = bot.entity.position.floored()
+  const started = Date.now()
+  let fails = 0
+  while (!j.cancelled && countItem(itemRe) < want && Date.now() - started < 360000 && fails < 6) {
+    await sleep(20)
+    let p = findOre(re)[0] || findOre(re, 64)[0]
+    for (let hop = 0; !p && hop < 3 && !j.cancelled; hop++) {
+      if (hop === 0) bot.chat(`No ${what} I know of near here: looking somewhere else.`)
+      await climbBackTo(start, j)
+      const a = Math.random() * Math.PI * 2 + hop * 2.1; const me = bot.entity.position
+      await goTo({ x: Math.round(me.x + Math.cos(a) * 60), y: null, z: Math.round(me.z + Math.sin(a) * 60) }, j, 6, 3).catch(() => {})
+      start.x = feetPos().x; start.y = feetPos().y; start.z = feetPos().z
+      p = findOre(re, 64)[0]
+    }
+    if (!p) break
+    const before = countItem(itemRe)
+    await mineOreAt(p, re, j)
+    if (countItem(itemRe) <= before) { fails++; badOre.set(p.toString(), Date.now()) } else log(`Got ${what}: I have ${countItem(itemRe)} now`)
+  }
+  await climbBackTo(start, j)
+  return countItem(itemRe) >= want
+}
+// back up to where it started (up the steps it dug)
+async function climbBackTo (start, j) {
+  const up = () => feetPos().y >= start.y - 1 && bot.entity.position.distanceTo(start) < 4
+  if (!up() && !j.cancelled) {
+    log('Going back up')
+    bot.pathfinder.setMovements(digMoves || moves)
+    const think = bot.pathfinder.thinkTimeout
+    for (let k = 0; k < 6 && !up() && !j.cancelled; k++) {
+      bot.pathfinder.thinkTimeout = Math.min(30000, 10000 + k * 5000)
+      const w = walk(new goals.GoalNear(start.x, start.y, start.z, 1), 90000).catch((e) => log(`Going back up: ${e.message}`))
+      await Promise.race([w, waitFor(up, 90000)])
+      await sleep(300)
+    }
+    bot.pathfinder.thinkTimeout = think
+    bot.pathfinder.setMovements(moves)
+    bot.pathfinder.setGoal(null)
+    // still down there: dig steps straight up (like out of a night hole)
+    for (let k = 0; k < 3 && feetPos().y < start.y - 1 && !j.cancelled; k++) await digStairsUp(start.y)
+    if (feetPos().y < start.y - 1) log("I couldn't get back up")
+  }
+  return up()
+}
+// put a block of this item down beside it (like the crafting table)
+async function placeNearMe (name) {
+  const me = feetPos()
+  const spots = []
+  for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) for (let dy = -1; dy <= 1; dy++) {
+    if (!dx && !dz) continue
+    const q = me.offset(dx, dy, dz); const cell = at(q); const ground = at(q, 0, -1, 0)
+    if (!cell || cell.boundingBox !== 'empty' || isWater(cell) || isLava(cell) || !solid(ground) || underPlayer(q) || !inReach(ground)) continue
+    spots.push(q)
+  }
+  spots.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
+  for (const q of spots.slice(0, 8)) {
+    const it = bot.inventory.items().find((i) => i.name === name)
+    if (!it) break
+    await bot.equip(it, 'hand')
+    try { await bot.placeBlock(at(q, 0, -1, 0), new Vec3(0, 1, 0)) } catch (e) {}
+    if (await waitFor(() => (at(q) || {}).name === name, 1500)) return at(q)
+  }
+  throw new Error(`I couldn't find a spot to put the ${name.replace(/_/g, ' ')}`)
+}
+// a crafting table already standing close by (the house one), or the one it carries
+async function withTable (j, work) {
+  const t = bot.findBlock({ matching: bot.registry.blocksByName.crafting_table.id, maxDistance: 5 })
+  if (t) return await work(t)
+  return await atTable(j, work)
+}
+async function smeltIron (j, want = 99) {
+  const n = Math.min(countItem('raw_iron'), want) // (only what it needs: 10 s each)
+  if (!n) return
+  if (!hasItem('furnace')) {
+    if (countItem('cobblestone') < 8) { bot.chat('Mining stone for a furnace.'); await mineCobble(8, j) }
+    if (countItem('cobblestone') < 8) throw new Error("I couldn't get 8 cobblestone for a furnace")
+    await withTable(j, async (t) => { await craftItem('furnace', 1, t) })
+  }
+  // fuel: coal is best (8 items each); planks do 1.5 each
+  const coal = countItem(/^(coal|charcoal)$/)
+  const planksNeeded = coal ? 0 : Math.ceil(n / 1.5)
+  if (planksNeeded) await makePlanks(planksNeeded)
+  const fb = await placeNearMe('furnace')
+  log(`Smelting ${n} raw iron`)
+  bot.chat(`Smelting ${n} iron.`)
+  try {
+    const f = await bot.openFurnace(fb)
+    const fuel = bot.inventory.items().find((i) => /^(coal|charcoal)$/.test(i.name)) || bot.inventory.items().find((i) => /_planks$/.test(i.name))
+    await f.putFuel(fuel.type, null, coal ? Math.min(fuel.count, Math.ceil(n / 8)) : Math.min(fuel.count, planksNeeded))
+    await f.putInput(bot.registry.itemsByName.raw_iron.id, null, n)
+    const until = Date.now() + n * 10500 + 15000
+    let got = 0
+    while (got < n && Date.now() < until && !j.cancelled) {
+      await sleep(1000)
+      if (f.outputItem()) { got += f.outputItem().count; await f.takeOutput().catch(() => {}) }
+    }
+    // anything left in it comes back out
+    if (f.inputItem()) await f.takeInput().catch(() => {})
+    if (f.fuelItem()) await f.takeFuel().catch(() => {})
+    f.close()
+  } finally {
+    await holdBestToolFor(fb)
+    await bot.dig(bot.blockAt(fb.position), true).catch(() => {})
+    await pickUpItems(fb.position.offset(0.5, 0, 0.5), j, 4)
+  }
+}
+async function makeIronGear (j) {
+  const say = (t) => { log(t); bot.chat(t) }
+  const wantPick = !hasItem('iron_pickaxe'); const wantAxe = !hasItem('iron_axe'); const wantShield = !hasItem('shield') && !hasShield()
+  const need = (wantPick ? 3 : 0) + (wantAxe ? 3 : 0) + (wantShield ? 1 : 0)
+  if (!need) { say('I already have an iron pickaxe, an iron axe and a shield.'); return true }
+  if (!hasItem('stone_pickaxe') && !hasItem('iron_pickaxe')) { say('I need a stone pickaxe first.'); await makeTools(j); if (j.cancelled) return false }
+  const start = feetPos()
+  const ore = need - countItem('iron_ingot') - countItem('raw_iron')
+  if (ore > 0) {
+    say(`Mining ${ore} iron.`)
+    await mineOre(IRON_ORE, 'raw_iron', ore + countItem('raw_iron'), j, 'raw iron')
+    if (j.cancelled) return false
+    // a little coal on the way is nice, not needed
+  }
+  if (j.cancelled) return false
+  // wood: fuel (planks, when there's no coal), the shield, sticks, a table if it has none
+  const planksNeeded = (countItem(/^(coal|charcoal)$/) ? 0 : Math.ceil(Math.min(countItem('raw_iron'), need) / 1.5)) + (wantShield ? 6 : 0) + 2 +
+    (hasItem('crafting_table') ? 0 : 4) + (hasItem('furnace') ? 0 : 0)
+  const haveWood = countItem(/_log$/) * 4 + countItem(/_planks$/)
+  if (haveWood < planksNeeded) { say('Getting some wood for the furnace and the shield.'); await getWood(Math.ceil((planksNeeded - haveWood) / 4), j) }
+  if (j.cancelled) return false
+  await smeltIron(j, need - countItem('iron_ingot'))
+  const ingots = countItem('iron_ingot')
+  if (ingots < need) throw new Error(`I only have ${ingots} iron (I found no more iron ore near here)`)
+  await makeSticks(4)
+  if (wantShield) await planksOfOneKind(6)
+  await withTable(j, async (t) => {
+    if (wantPick) await craftItem('iron_pickaxe', 1, t)
+    if (wantAxe) await craftItem('iron_axe', 1, t)
+    if (wantShield) await craftItem('shield', 1, t)
+  })
+  await wearShield()
+  await climbBackTo(start, j) // (picking things up can take it back down the steps)
+  say('Done! I have an iron pickaxe, an iron axe and a shield.')
+  return true
+}
 
 // ---------- staying alive: eat, fight, run, shelter at night, hunt for food ----------
 // Runs by itself next to whatever job it is doing. When it has to act (a monster, night, no food) it
@@ -2293,6 +2942,7 @@ const inShelter = () => shelter && feetPos().y < shelter.top.y && Math.abs(feetP
 
 // ----- food: hunting -----
 async function huntFood (wantPoints, j) {
+  if (house && j) await leaveHouse(j)
   const pointsNow = () => goodFood().reduce((n, i) => n + bot.registry.foodsByName[i.name].foodPoints * i.count, 0)
   const started = Date.now()
   while (pointsNow() < wantPoints && Date.now() - started < 180000) {
@@ -2400,8 +3050,20 @@ async function surviveTick () {
   if (bot.food < 20 && !eating && (bot.food <= 14 || bot.health < 16)) {
     if (await eatIfNeeded()) return
   }
+  // 3a. a house with a bed, close enough: before dark, go home and sleep (not while following a player)
+  if (homeNear() && evening() && !thunderOnlyDay() && !(job && job.name === 'house') && !(job && (job.name === 'follow' || job.upATree)) &&
+      !inHouseAsleep() && Date.now() - lastShelterTry > 15000 && !inWater()) {
+    lastShelterTry = Date.now()
+    takeOver('home')
+    await goHomeToSleep().catch((e) => log(`Going home: ${e.message}`))
+    // stay in until morning (fights still happen: the loop keeps running)
+    if (inHouse() && evening()) { surviving = 'home'; return }
+    giveBack()
+    return
+  }
+  if (surviving === 'home') { if (!evening() || !inHouse()) { if (bot.isSleeping) await bot.wake().catch(() => {}); giveBack() } return }
   // 3. night: get into a shelter (not while following a player: it stays with them and fights)
-  if (isNight() && !shelter && !(job && (job.name === 'follow' || job.upATree)) && Date.now() - lastShelterTry > 15000 && bot.entity.onGround && !inWater()) {
+  if (isNight() && !shelter && !(homeNear() && inHouse()) && !(job && job.name === 'house' && house && housePlan(house).center.distanceTo(bot.entity.position) < 12) && !(job && (job.name === 'follow' || job.upATree)) && Date.now() - lastShelterTry > 15000 && bot.entity.onGround && !inWater()) {
     lastShelterTry = Date.now()
     takeOver('shelter')
     if (!(await makeShelter())) giveBack() // no shelter: carry on (it will still fight), try again soon
@@ -2450,9 +3112,11 @@ async function surviveTick () {
 }
 
 const commands = {
-  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, make tools'),
+  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, make tools, iron, build house, bed, home'),
   make: async (who, args) => {
-    if (!/^tools?$/i.test(args[0] || '')) return bot.chat('I can make: tools. Say: make tools')
+    if (/^iron$/i.test(args[0] || '')) return commands.iron(who)
+    if (/^beds?$/i.test(args[0] || '')) return commands.bed(who)
+    if (!/^tools?$/i.test(args[0] || '')) return bot.chat('I can make: tools, iron, bed. Say: make tools')
     const j = newJob('tools')
     j.who = who
     bot.chat('Making tools: wooden pickaxe, then stone pickaxe and stone axe.')
@@ -2484,10 +3148,48 @@ const commands = {
     bot.chat(ok ? `Got ${logCount() - before} wood. I have ${logCount()} logs now.` : `I got ${logCount() - before} wood (I have ${logCount()}).`)
     if (job === j) job = null
   },
+  iron: async (who) => {
+    const j = newJob('iron')
+    j.who = who
+    bot.chat('Getting iron for an iron pickaxe, an iron axe and a shield.')
+    try { await makeIronGear(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't finish: ${e.message}.`) }
+    if (job === j) job = null
+  },
+  build: async (who, args) => {
+    if (!/^house$/i.test(args[0] || '')) return bot.chat('I can build: a house. Say: build house')
+    const j = newJob('house')
+    j.who = who
+    bot.chat('Building a house.')
+    try { await buildHouse(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't finish the house: ${e.message}.`) }
+    if (job === j) job = null
+  },
+  bed: async (who) => {
+    const j = newJob('bed')
+    j.who = who
+    bot.chat('Making a bed for my house.')
+    try { await makeBed(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't make the bed: ${e.message}.`) }
+    if (job === j) job = null
+  },
+  sleep: async () => {
+    if (!house || !house.bed) return bot.chat("I don't have a bed yet. Say: bed")
+    if (!isNight()) return bot.chat('I can only sleep at night.')
+    lastShelterTry = 0
+  },
+  home: async (who) => {
+    if (!house) return bot.chat("I don't have a house yet. Say: build house")
+    const j = newJob('home')
+    const c = housePlan(house).center
+    bot.chat(`Going home to ${c.x} ${c.y} ${c.z}.`)
+    const ok = house.built ? await enterHouse(j) : await goTo({ x: c.x, y: c.y, z: c.z }, j, 1)
+    if (!j.cancelled) bot.chat(ok ? "I'm home." : "I couldn't get home.")
+    if (job === j) job = null
+  },
   where: () => bot.chat(`I'm at ${fmt(bot.entity.position)}`),
   // test only (BOT_DEBUG): freeze the program for 60 s, to check the freeze guard
   // test: treat the hole it stands in as its night shelter (the ground it stood on 4 above its feet), so it leaves it
   _inhole: () => { if (!process.env.BOT_DEBUG) return; shelter = { top: feetPos().offset(0, 4, 0), since: Date.now() - 20 * 60000, dug: [] } },
+  // test: forget its house (a new round somewhere else)
+  _nohouse: () => { if (!process.env.BOT_DEBUG) return; house = null; try { require('fs').unlinkSync(HOME_FILE) } catch (e) {} },
   _freeze: () => { if (!process.env.BOT_DEBUG) return; const t = Date.now(); while (Date.now() - t < 60000) {} },
   stop: () => { stopAll(); bot.chat('Stopped.') },
   come: async (who) => {

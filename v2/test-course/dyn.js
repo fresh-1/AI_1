@@ -43,6 +43,8 @@ const TASKS = {
   tools: { say: 'make tools', s: 360, done: /Done!/, skip: /No trees|can't find stone/ },
   food: { say: 'get food', s: 200, done: /Got food|some food/, skip: /couldn't find any animals/ },
   come: { say: 'come', s: 150, done: /I'm here/, skip: null },
+  iron: { say: 'iron', s: 900, done: /Done! I have an iron/, skip: /found no more iron ore|can't find stone/ },
+  house: { say: 'build house', s: 720, done: /My house is at/, skip: /no flat dry spot/ },
   life: { say: 'make tools', then: ['get food', 'get wood 16'], s: 720, done: /Got \d+ wood|I got \d+ wood/, skip: /No trees|can't find stone/ }
 }
 const EVENTS = ['night', 'thunder', 'zombie', 'skeleton', 'spider', 'creeper', 'hunger', 'pit', 'horde', 'creeper_zombie', 'drowned', 'none']
@@ -83,7 +85,7 @@ async function main () {
     const nEvents = Math.floor(rand() * 3) // 0..2 surprises
     const events = []
     for (let i = 0; i < nEvents; i++) events.push({ what: pick(EVENTS), at: 3 + Math.floor(rand() * 25) })
-    let kit = task === 'tools' || task === 'life' || task === 'cross' ? 'empty' : pick(['empty', 'basic', 'armed', 'shield'])
+    let kit = task === 'tools' || task === 'life' || task === 'cross' || task === 'house' ? 'empty' : pick(['empty', 'basic', 'armed', 'shield'])
     // forced rounds for one problem (the place still comes from the seed):
     // DYN_TASK=wood DYN_KIT=empty DYN_EVENTS=horde@6,night@20 node dyn.js 3
     if (process.env.DYN_TASK) task = process.env.DYN_TASK
@@ -96,6 +98,7 @@ async function main () {
     pump()
     send(['time set 1000', 'weather clear', 'kill @e[tag=dyn]', 'gamemode creative TestPlayer', 'stop'.replace('stop', 'effect clear AIBotV2')])
     tester.chat('stop')
+    tester.chat('_nohouse')
     await sleep(800)
     // put both on the surface there (spreadplayers never lands on water or lava); the tester watches from above
     // find dry land there: the tester flies above and looks down (spreadplayers kept failing)
@@ -165,6 +168,7 @@ async function main () {
     tester.chat(say)
     const queue = (TASKS[task].then || []).slice()
     const notes = []; const evDone = new Set(); let pit = null
+    let smeltUntil = 0 // standing at its furnace is not being stuck
     let deaths = 0; let stuckFor = 0; let stuckTimes = 0; let last = pos; let minH = 20; let nightUntil = 0; let thunderUntil = 0
     let outcome = 'timeout'
     let doneAt = 0
@@ -205,13 +209,14 @@ async function main () {
       if (m) {
         const p = { x: Number(m[1]), y: Number(m[2]), z: Number(m[3]) }
         const moved = Math.hypot(p.x - last.x, p.y - last.y, p.z - last.z)
-        const resting = nightUntil || thunderUntil
+        const resting = nightUntil || thunderUntil || Date.now() < smeltUntil
         if (moved < 1 && !resting) stuckFor += 2; else stuckFor = 0
         if (stuckFor === 60) { stuckTimes++; notes.push(`stuck 60s at ${p.x.toFixed(0)} ${p.y.toFixed(0)} ${p.z.toFixed(0)}`); log(`  STUCK 60s at ${p.x.toFixed(0)} ${p.y.toFixed(0)} ${p.z.toFixed(0)}`) }
         last = p
         if (task !== 'come' && (Math.hypot(p.x - pos.x, p.z - pos.z) > 15 || secs % 20 < 2)) { send(`tp TestPlayer ${p.x.toFixed(1)} ${(p.y + 25).toFixed(1)} ${p.z.toFixed(1)}`); pos = p } // (for 'come' the tester stays on the ground)
       }
       const reply = replies[replies.length - 1] || ''
+      { const sm = reply.match(/Smelting (\d+)/); if (sm) smeltUntil = Date.now() + (+sm[1]) * 11000 + 15000 }
       if (TASKS[task].done.test(reply) || /Got food|some food|Done!/.test(reply)) {
         if (queue.length && !/Got \d+ wood|I got \d+ wood/.test(reply)) { const next = queue.shift(); replies.length = 0; log(`  next job: ${next}`); tester.chat(next); continue }
         if (TASKS[task].done.test(reply)) { outcome = 'done'; if (!doneAt) { doneAt = Date.now(); const m = reply.match(/I'm at (-?\d+) (-?\d+) (-?\d+)/); if (m) arrived = { x: +m[1] + 0.5, z: +m[3] + 0.5 } } }

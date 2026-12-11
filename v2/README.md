@@ -1,7 +1,7 @@
 # AIBotV2
 
-A Minecraft survival bot: it walks and swims safely, gets wood, food and stone tools, fights monsters
-like a player (with a shield if it has one), and stays alive by itself. It doesn't build yet.
+A Minecraft survival bot: it walks and swims safely, gets wood, food, stone and iron tools, builds
+itself a small house with a bed, fights monsters like a player (with a shield), and stays alive by itself.
 
 ## Start it
 
@@ -26,6 +26,19 @@ like a player (with a shield if it has one), and stays alive by itself. It doesn
   It picks the crafting table back up and carries it. If the server and the bot ever disagree about
   its inventory (a Minecraft 26.1 problem), it says so, rejoins, and carries on by itself.
 - `get food` - hunts cows, pigs, sheep, rabbits (and chickens) nearby with its axe and picks up the meat.
+- `build house` - a small wooden house (5x5, walls 3 high, flat roof) all of one kind of wood, with a
+  door, 3 fence windows, a chest and a crafting table inside. It gets the wood itself (about 23 logs)
+  if it has too little. The spot: flat natural ground within 40 blocks (64 if none), no water or lava
+  within 8, no player-built or village blocks within 14, no player close by. It builds standing in the
+  middle, so nothing is left behind. It remembers its house (`home.json`), also after a restart.
+- `bed` (or `make bed`) - needs the house: kills 3 sheep for wool of one colour (it has no shears;
+  the mutton is food), makes a bed and puts it in the house beside the chest.
+- `home` - walks back to its house.
+- `iron` (or `make iron`) - an iron pickaxe, an iron axe and a shield (7 iron). It finds iron ore
+  within 32 blocks (never next to water or lava), digs steps down to it with its stone pickaxe (it
+  makes the stone tools first if it has none), only mines ore it can see (so the iron doesn't drop in
+  a closed pocket), climbs back up its steps, makes a furnace from 8 cobblestone, smelts with coal or
+  planks, crafts, and puts the shield in its other hand. The steps down stay open.
 
 ## Staying alive (always on, no command needed)
 
@@ -52,7 +65,7 @@ It pauses what it is doing, deals with it, then goes back to the job by itself:
   nearest place it can breathe (through a flooded cave or tunnel if that is the only way).
 - **Lava:** if it ends up in lava it heads for the nearest dry land it can reach in a straight line
   (never a spot behind a wall), looking up to 24 blocks away.
-- **Shield** (it can't make one yet, that needs iron: give it one): goes in its other hand by itself;
+- **Shield** (from `iron`, or give it one): goes in its other hand by itself;
   up while the weapon charges, down just to swing; up while walking at a skeleton; faces a creeper
   behind it if one lights too close to run; blocks arrows flying at it while it works.
 - **Swimming:** a lake or river in the way with no blocks to bridge: it sprint-swims across under
@@ -61,7 +74,10 @@ It pauses what it is doing, deals with it, then goes back to the job by itself:
   lasts the whole way with some to spare, and if air runs low it heads for the nearer open water.
   Climbs out onto a bank; if the bank is too high to jump onto, it breaks a step into it. Never
   fights a drowned in the water: it gets out first.
-- **Night and thunderstorms:** digs 3 blocks into natural ground near where it is, closes the hole
+- **Night with a house** (within 64 blocks): at dusk it walks home, shuts the door, sleeps in its bed
+  (if it has one) and stays inside until morning. It still fights anything that gets in. If it's
+  walled off from home it digs in for the night instead.
+- **Night and thunderstorms with no house near:** digs 3 blocks into natural ground near where it is, closes the hole
   over its head, and waits there. In full daylight with no monster near, it climbs out and fills the
   hole back in. It never sits in there more than 11 minutes. (When it is following you it stays with
   you and fights instead.)
@@ -117,9 +133,15 @@ flooded tunnel (31 blocks under a roof), and the same tunnel with the bot droppe
 command (it must notice its air running out). Also a real ravine (3 wide, 24 deep, a pool at the
 bottom) to get down into, and a lava lake 25 wide with the bot dropped in the middle.
 
+Building stations (an open clearing at x 113 to 147, z 18 to 52): `house` (24 logs given; a pond
+and a small brick build it must keep away from), `bed` (builds the house, then gets wool from 4
+sheep, makes the bed, and must be lying in it at dusk), `iron` (a stone pickaxe and 8 logs given;
+8 iron ore 11 blocks down; it must end back on top with a shield in its other hand), plus `big_oak`
+(two big branchy oaks, every log cut) and `hole_out` (it must get out of a night hole with no blocks).
+
 **Random test** (`node test-course/dyn.js [rounds] [seed]`): drops the bot at random dry spots in the
 wild with an empty or small kit, gives it a job (go somewhere, get wood, make tools, get food, come
-to a player, cross a lake or river, or a whole day: tools, food, wood) and throws surprises at it (night, thunder, zombies,
+to a player, cross a lake or river, build a house, get iron, or a whole day: tools, food, wood) and throws surprises at it (night, thunder, zombies,
 a zombie horde, skeleton, spider, creeper, creeper + zombie, a drowned, hunger, the ground opening under it).
 It logs deaths, 60 s stuck, the time per job, and stumps or floating logs it leaves; results go to
 `test-course/dynamic.log`. To repeat one case: `DYN_TASK=wood DYN_KIT=empty DYN_EVENTS=horde@8 node

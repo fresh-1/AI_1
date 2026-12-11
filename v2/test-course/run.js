@@ -73,6 +73,19 @@ const TESTS = {
   big_oak: { lane: 'field', bot: [118, 71, 35], tester: [130, 100, 35], say: 'get wood 64', quiet: true, goal: null, check: 'treegone', area: [113, 147, 18, 52], time: 300000,
     first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
       'fill 113 70 18 147 70 52 minecraft:grass_block', 'place feature minecraft:fancy_oak 124 71 35', 'place feature minecraft:fancy_oak 137 71 33'] },
+  // a house in an open clearing with a pond and a small brick build in it: it must keep away from both
+  house: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', goal: null, check: 'house', area: [113, 147, 18, 52], empty: true, time: 300000,
+    give: ['oak_log 24'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
+      'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 118 68 22 122 70 26 minecraft:water', 'fill 140 71 44 141 73 44 minecraft:stone_bricks'] },
+  // builds a house, then gets wool from the 7 sheep around (6 white; no wool given), makes a bed, and sleeps in it at dusk
+  bed: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', then: ['bed'], goal: null, check: 'bed', area: [113, 147, 18, 52], empty: true, time: 540000,
+    give: ['oak_log 24'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
+      'fill 113 70 18 147 70 52 minecraft:grass_block', 'kill @e[type=minecraft:sheep]', 'summon minecraft:sheep 140 71 22 {Color:0b}', 'summon minecraft:sheep 142 71 24 {Color:0b}',
+      'summon minecraft:sheep 116 71 48 {Color:0b}', 'summon minecraft:sheep 118 71 50 {Color:14b}', 'summon minecraft:sheep 141 71 46 {Color:0b}', 'summon minecraft:sheep 143 71 47 {Color:0b}', 'summon minecraft:sheep 117 71 22 {Color:0b}'] },
+  // iron: 8 iron ore 10 down under stone, a little stone at the top to see; it has a stone pickaxe and 8 logs
+  iron: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'iron', goal: null, check: 'iron', area: [113, 147, 18, 52], empty: true, time: 420000,
+    give: ['stone_pickaxe 1', 'oak_log 8'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 52 18 147 69 52 minecraft:stone',
+      'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 113 66 18 147 69 52 minecraft:dirt', 'fill 132 59 38 133 60 39 minecraft:iron_ore'] },
   canyon_jump: { lane: 'canyon', bot: [80, 71, L('canyon').zc], say: `goto 98 49 ${L('canyon').zc}`, goal: [98, 49, L('canyon').zc], check: 'nofall', time: 120000 },
   ravine: { lane: 'ravine', bot: [80, 71, L('ravine').zc + 1], say: `goto 100 71 ${L('ravine').zc + 1}`, goal: [100, 71, L('ravine').zc + 1], check: 'awayFrom', zEdge: L('ravine').z0 + 1, xr: [85, 95] },
   wall: { lane: 'wall', bot: [80, 71, L('wall').zc], say: `goto 100 71 ${L('wall').zc}`, goal: [100, 71, L('wall').zc], check: 'inLaneNoHole' },
@@ -149,6 +162,7 @@ async function main () {
     tester.chat('stop')
     await sleep(800)
     const l = L(t.lane)
+    { const tp0 = t.tester || [t.bot[0] + 4, 79, l.z0 - 1 + 0.5]; send([`tp TestPlayer ${tp0[0]} ${tp0[1]} ${tp0[2]}`]); await sleep(2500) } // load the area before changing it
     send([`kill @e[type=!minecraft:player,x=69,y=40,z=${l.z0 - 1},dx=43,dy=60,dz=8]`, 'time set 1000', 'weather clear'])
     const cmds = laneCommands(t.lane)
     send(cmds); await sleep(1500)
@@ -172,12 +186,14 @@ async function main () {
     const snapTop = t.say ? 70 : 78
     const snap = () => { const m = new Map(); for (let x = 70; x <= 110; x++) for (let z = l.z0; z <= l.z1; z++) for (let y = 62; y <= snapTop; y++) { const b = tester.blockAt(new Vec3w(x, y, z)); m.set(`${x} ${y} ${z}`, b ? b.name : '?') } return m }
     const before = t.check === 'night' ? snap() : null
+    if (t.check === 'house' || t.check === 'bed') { tester.chat('_nohouse'); await sleep(500) }
     if (t.say) tester.chat(t.say)
     if (t.check === 'night') send(['time set 13000'])
     const mobRe = new RegExp(`^(${t.mob})$`)
     const mobsLeft = () => Object.values(tester.entities).filter((e) => mobRe.test(e.name || '') && e.position.z >= l.z0 && e.position.z <= l.z1 + 1 && e.position.x >= 69 && e.position.x <= 111).length
     const botPos = () => { const e = tester.players.AIBotV2 && tester.players.AIBotV2.entity; return e ? e.position.clone() : null }
     let nightPhase = 0; let sheltered = null; let cameOut = false
+    let thenAt = 0; let eveningAt = 0; let slept = false
     const trace = []
     const chase = []
     let minHealth = 20
@@ -192,6 +208,17 @@ async function main () {
         chase.push({ p: e.position.clone(), cow: cows.length ? Math.min(...cows.map((c) => c.position.distanceTo(e.position))) : 99 })
       }
       if (++n % 3 === 0) { const h = await health(); if (h !== null) minHealth = Math.min(minHealth, h) }
+      // more commands, one after each "Done!" (e.g. build house, then bed)
+      if (t.then && lastReply && /Done!/.test(lastReply) && thenAt < t.then.length) { tester.chat(t.then[thenAt++]); lastReply = null; continue }
+      // bed: after the last Done!, make it evening and watch for it lying in its bed
+      if (t.check === 'bed' && lastReply && /Done!/.test(lastReply) && !eveningAt) { eveningAt = Date.now(); send(['time set 12000']) }
+      if (t.check === 'bed' && eveningAt) {
+        const e2 = tester.players.AIBotV2 && tester.players.AIBotV2.entity
+        if (e2 && e2.metadata && e2.metadata[6] === 2) { slept = true; await sleep(2000); send(['time set 1000']); await sleep(1500); break }
+        if (Date.now() - eveningAt > 90000) break
+        if (/couldn't/.test(lastReply)) break
+        continue
+      }
       if (t.say && lastReply && /I'm at|I'm here|couldn't|Got \d|I got|No trees|Done!/.test(lastReply) && t.check !== 'night') break
       if (t.check === 'mob' && n > 4 && mobsLeft() === 0) { await sleep(1000); break }
       if (t.check === 'food' && n % 4 === 0 && (await food() || 0) >= 14) break
@@ -234,6 +261,39 @@ async function main () {
       const out = end && end.y >= 70.9
       notes.push(out ? 'got out of the hole' : 'STILL IN THE HOLE')
       if (!out) pass = false
+    }
+    if (t.check === 'iron') {
+      let oreLeft = 0; for (let x = 132; x <= 133; x++) for (let y = 59; y <= 60; y++) for (let z = 38; z <= 39; z++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && /iron_ore/.test(b.name)) oreLeft++ }
+      const e3 = tester.players.AIBotV2 && tester.players.AIBotV2.entity
+      const off = e3 && e3.equipment && e3.equipment[1] ? e3.equipment[1].name : 'nothing'
+      notes.push(`ore left ${oreLeft}/8, off hand ${off}, back up ${end && end.y >= 69.9 ? 'yes' : 'no'}, reply: ${lastReply}`)
+      if (!/Done! I have an iron pickaxe/.test(lastReply || '') || off !== 'shield' || !(end && end.y >= 69.9)) pass = false
+    }
+    if (t.check === 'bed') {
+      let beds = 0; const a = t.area
+      for (let x = a[0]; x <= a[1]; x++) for (let z = a[2]; z <= a[3]; z++) { const b = tester.blockAt(new Vec3w(x, 71, z)); if (b && /_bed$/.test(b.name)) beds++ }
+      notes.push(`bed blocks ${beds}, slept in it ${slept ? 'yes' : 'no'}, reply: ${lastReply}`)
+      if (beds !== 2 || !slept) pass = false
+    }
+    if (t.check === 'house') {
+      const a = t.area; const found = {}; const at = {}
+      for (let x = a[0]; x <= a[1]; x++) for (let z = a[2]; z <= a[3]; z++) for (let y = 70; y <= 80; y++) {
+        const b = tester.blockAt(new Vec3w(x, y, z)); if (!b) continue
+        const k = /_planks$/.test(b.name) ? 'planks' : /_door$/.test(b.name) ? 'door' : /_fence$/.test(b.name) ? 'fence' : b.name === 'chest' ? 'chest' : b.name === 'crafting_table' ? 'table' : /^(dirt|cobblestone)$/.test(b.name) && y > 70 ? 'scaffold' : null
+        if (k) { found[k] = (found[k] || 0) + 1; at[k] = at[k] || new Vec3w(x, y, z) }
+      }
+      notes.push(`planks ${found.planks || 0}, door ${found.door ? 'yes' : 'no'}, windows ${found.fence || 0}, chest ${found.chest ? 'yes' : 'no'}, table ${found.table ? 'yes' : 'no'}, scaffold left ${found.scaffold || 0}`)
+      let ok = (found.planks || 0) >= 68 && found.door && (found.fence || 0) >= 3 && found.chest && found.table && !found.scaffold
+      if (at.chest) {
+        const dw = at.chest.distanceTo(new Vec3w(120, 70, 24)); const db = at.chest.distanceTo(new Vec3w(140.5, 72, 44))
+        notes.push(`from the pond ${dw.toFixed(0)}, from the bricks ${db.toFixed(0)}`)
+        if (dw < 8 || db < 12) ok = false
+        // a roof over the inside: the 3x3 above the chest row
+        let roof = 0; for (let x = at.chest.x - 3; x <= at.chest.x + 1; x++) for (let z = at.chest.z - 4; z <= at.chest.z + 1; z++) for (let y = 73; y <= 76; y++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && /_planks$/.test(b.name) && y === at.chest.y + 3) roof++ }
+        notes.push(`roof blocks ${roof}`); if (roof < 25) ok = false
+      }
+      notes.push(`reply: ${lastReply}`)
+      if (!ok) pass = false
     }
     if (t.check === 'treegone') {
       const a = t.area; let left = 0; const where = []
