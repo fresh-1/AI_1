@@ -2835,7 +2835,7 @@ async function cookJob (j, quiet = false) {
 // What it keeps on it: tools, weapon, shield, armour, food, a crafting table, saplings, and a few of the
 // blocks and wood it uses all the time. Everything else goes into the chest in its house.
 const KEEP = [
-  [/_(pickaxe|axe|sword|shovel|hoe)$|^shield$|^bow$|_(helmet|chestplate|leggings|boots)$|^crafting_table$|^shears$|^flint_and_steel$|^bucket$|_bed$/, Infinity],
+  [/_(pickaxe|axe|sword|shovel|hoe)$|^shield$|^bow$|^water_bucket$|_(helmet|chestplate|leggings|boots)$|^crafting_table$|^shears$|^flint_and_steel$|^bucket$|_bed$/, Infinity],
   [/_sapling$/, Infinity], [/^(coal|charcoal)$/, 16], [/^(arrow|spectral_arrow)$/, Infinity], [/^(string|feather|flint)$/, 16], [/_log$/, 8], [/_planks$/, 16], [/^stick$/, 8], [/^(cobblestone|cobbled_deepslate|dirt)$/, 32], [/^torch$/, Infinity]
 ]
 function keepCount (name) {
@@ -2863,6 +2863,83 @@ async function storeInChest (j) {
     }
   } finally { chest.close() }
   return moved
+}
+// ---------- spare gear in the chest ----------
+// 'spare' puts a spare kit in the house chest: a stone pickaxe and a stone axe (made from 6 cobblestone),
+// cooked food over 8, and armour, tools and weapons it has two of. After dying it goes home first and
+// takes what it is missing from the chest (tools, weapon, shield, armour, bow and arrows, food), puts the
+// armour on, and only then (in the day) goes back for its things.
+const GEAR = [['pickaxe', /_pickaxe$/, 'stone_pickaxe'], ['axe', /_axe$/, 'stone_axe']]
+const TIER = (n) => { const i = PICK_TIER.indexOf(n.split('_')[0]); return i < 0 ? 99 : i } // (0 = best)
+async function openHouseChest (j) {
+  if (!house || !house.built) throw new Error('I have no house with a chest yet (say: build house)')
+  const plan = housePlan(house)
+  if ((bot.blockAt(plan.chest) || {}).name !== 'chest') throw new Error('my chest is missing from my house')
+  if (!(await enterHouse(j))) { if (j.cancelled) return null; await goTo({ x: plan.center.x, y: plan.center.y, z: plan.center.z }, j, 1, 2).catch(() => {}) }
+  if (j.cancelled) return null
+  return await bot.openContainer(bot.blockAt(plan.chest))
+}
+async function stockSpare (j) {
+  // spare stone tools first (cobblestone it has, or mines)
+  for (const [, re, make] of GEAR) {
+    if (countItem(re) >= 2 || j.cancelled) continue
+    if (countItem('cobblestone') < 3) { bot.chat('Mining stone for spare tools.'); await mineCobble(3, j) }
+    if (countItem('cobblestone') < 3) throw new Error('I need 3 cobblestone for each spare tool')
+    if (countItem('stick') < 2) await makeSticks(2)
+    const before = countItem(re)
+    await withTable(j, async (t) => { await craftItem(make, 1, t) })
+    await waitFor(() => countItem(re) > before, 3000)
+  }
+  if (j.cancelled) return 0
+  const chest = await openHouseChest(j)
+  if (!chest) return 0
+  let n = 0
+  const put = async (it, count) => { try { await chest.deposit(it.type, null, count); n += count } catch (e) { log(`Couldn't put ${it.name} in the chest: ${e.message}`) } }
+  try {
+    const inChest = (re) => chest.containerItems().filter((i) => re.test(i.name)).length
+    // the worse of each pair of tools / weapons goes in (it keeps the best)
+    for (const [, re] of [...GEAR, ['sword', /_sword$/]]) {
+      const mine = bot.inventory.items().filter((i) => re.test(i.name)).sort((a, b) => TIER(a.name) - TIER(b.name))
+      if (mine.length >= 2 && inChest(re) < 2) await put(mine[mine.length - 1], 1)
+    }
+    // armour it has but isn't wearing (spares)
+    for (const it of bot.inventory.items().filter((i) => /_(helmet|chestplate|leggings|boots)$/.test(i.name))) await put(it, it.count)
+    // a second shield, bucket or bow
+    for (const name of ['shield', 'bow']) { const all = bot.inventory.items().filter((i) => i.name === name); if (all.length >= 2) await put(all[1], 1) }
+    // cooked food over 8 (up to 16 in the chest)
+    const cooked = bot.inventory.items().filter((i) => Object.values(RAW_FOOD).includes(i.name) || i.name === 'bread')
+    let extra = cooked.reduce((a, i) => a + i.count, 0) - 8
+    const room = 16 - chest.containerItems().filter((i) => bot.registry.foodsByName[i.name]).reduce((a, i) => a + i.count, 0)
+    extra = Math.min(extra, room)
+    for (const it of cooked) { if (extra <= 0) break; const c = Math.min(extra, it.count); await put(it, c); extra -= c }
+  } finally { chest.close() }
+  house.spare = true; saveHouse()
+  return n
+}
+async function takeSpare (j) {
+  const chest = await openHouseChest(j)
+  if (!chest) return 0
+  let n = 0
+  const take = async (it, count) => { try { await chest.withdraw(it.type, null, count); n += count } catch (e) { log(`Couldn't take ${it.name}: ${e.message}`) } }
+  try {
+    const box = () => chest.containerItems()
+    const best = (re) => box().filter((i) => re.test(i.name)).sort((a, b) => TIER(a.name) - TIER(b.name))[0]
+    for (const [, re] of GEAR) if (!countItem(re)) { const it = best(re); if (it) await take(it, 1) }
+    if (!countItem(/_sword$/) && !countItem(/_axe$/)) { const it = best(/_sword$/); if (it) await take(it, 1) }
+    for (const [name, slot] of ARMOUR.map(([nm, sl]) => [nm.replace('iron_', ''), sl])) {
+      if (wearing(slot) || countItem(new RegExp(`_${name}$`))) continue
+      const it = box().filter((i) => new RegExp(`_${name}$`).test(i.name)).sort((a, b) => armourRank(b.name) - armourRank(a.name))[0]
+      if (it) await take(it, 1)
+    }
+    for (const name of ['shield', 'bow', 'water_bucket']) if (!hasItem(name) && !(name === 'shield' && hasShield())) { const it = box().find((i) => i.name === name); if (it) await take(it, 1) }
+    if (hasItem('bow') && countItem('arrow') < 16) { const it = box().find((i) => i.name === 'arrow'); if (it) await take(it, Math.min(it.count, 32)) }
+    const food = goodFood().reduce((a, i) => a + i.count, 0)
+    if (food < 8) for (const it of box().filter((i) => bot.registry.foodsByName[i.name] && !BAD_FOOD.test(i.name))) { const want = 12 - goodFood().reduce((a, i) => a + i.count, 0); if (want <= 0) break; await take(it, Math.min(want, it.count)) }
+  } finally { chest.close() }
+  await sleep(300)
+  await wearArmour()
+  await wearShield()
+  return n
 }
 // ---------- iron armour ----------
 // Helmet 5, chestplate 8, leggings 7, boots 4 iron (24 for all four). It mines it (several veins), smelts
@@ -3155,6 +3232,102 @@ const HOSTILE = /^(zombie|husk|drowned|zombie_villager|skeleton|stray|bogged|par
 // - crowded (2+ monsters close): sprinting hits instead, to knock them back;
 // - a creeper: one sprinting hit then straight back until charged (the knock-back stops the fuse);
 // - it never steps back or sideways off an edge, into water or next to lava.
+// ---------- water bucket ----------
+// A bucket is 3 iron. Filled with water it stops a long fall (water poured on the ground just before
+// landing) and puts out fire on it. Each time it takes the water back up into the bucket.
+let pouring = false
+function waterSource (p) { const b = bot.blockAt(p); return b && b.name === 'water' && Number((b.getProperties() || {}).level || 0) === 0 }
+async function takeWaterBack (near, tries = 6) {
+  for (let k = 0; k < tries; k++) {
+    const bucket = bot.inventory.items().find((i) => i.name === 'bucket')
+    if (!bucket || hasItem('water_bucket')) return hasItem('water_bucket')
+    // the source block it made (within reach), else any source in reach
+    let src = null
+    for (let dx = -2; dx <= 2 && !src; dx++) for (let dy = -2; dy <= 1 && !src; dy++) for (let dz = -2; dz <= 2 && !src; dz++) { const q = near.offset(dx, dy, dz); if (waterSource(q)) src = q }
+    if (!src) return false
+    await bot.equip(bucket, 'hand').catch(() => {})
+    await bot.lookAt(src.offset(0.5, 0.5, 0.5), true).catch(() => {})
+    bot.activateItem()
+    if (await waitFor(() => hasItem('water_bucket'), 800)) return true
+    await sleep(200)
+  }
+  return hasItem('water_bucket')
+}
+async function pourWater (why) {
+  const wb = bot.inventory.items().find((i) => i.name === 'water_bucket')
+  if (!wb || pouring) return false
+  pouring = true
+  try {
+    await bot.equip(wb, 'hand')
+    const feet = bot.entity.position.floored()
+    let ground = null
+    for (let dy = 0; dy <= 6 && !ground; dy++) { const b = bot.blockAt(feet.offset(0, -dy - 1, 0)); if (solid(b)) ground = b.position }
+    const aim = ground ? ground.offset(0.5, 1, 0.5) : feet.offset(0.5, -1, 0.5)
+    await bot.lookAt(aim, true)
+    bot.activateItem()
+    log(`Poured water (${why})`)
+    return true
+  } catch (e) { log(`Couldn't pour water: ${e.message}`); return false } finally { pouring = false }
+}
+function startBucketReflexes () {
+  // falling: highest point since it left the ground; with the ground close below and still far to fall, pour
+  let top = null; let poured = 0
+  bot.on('physicsTick', () => {
+    const e = bot.entity
+    if (e.onGround || e.isInWater || inLava() || (bot.entity.elytraFlying)) {
+      if (poured && e.onGround || poured && e.isInWater) { const at0 = bot.entity.position.floored(); const t = poured; poured = 0; if (Date.now() - t < 6000) setTimeout(() => takeWaterBack(at0).then((ok) => log(ok ? 'Took my water back' : "Couldn't take my water back")), 250) }
+      top = null; return
+    }
+    if (top === null || e.position.y > top) top = e.position.y
+    if (poured || pouring || !hasItem('water_bucket') || e.velocity.y > -0.5) return
+    const fallen = top - e.position.y
+    // ground below: how far
+    const f = e.position.floored(); let gap = 99
+    for (let dy = 0; dy <= 6; dy++) { const b = bot.blockAt(f.offset(0, -dy - 1, 0)); if (b && (solid(b) || isWater(b))) { gap = e.position.y - (f.y - dy); if (isWater(b)) gap = 99; break } }
+    if (gap > 3.2) return // not yet (or water below anyway)
+    if (fallen + gap < 6) return // a short drop: it'll take a little damage at most
+    poured = Date.now()
+    pourWater(`falling ${Math.round(fallen + gap)} blocks`).then((ok) => { if (!ok) poured = 0 })
+  })
+  // on fire (not in lava: that has its own escape): pour water on itself, then take it back
+  let lastFire = 0
+  bot.on('physicsTick', () => {
+    if (Date.now() - lastFire < 3000 || pouring || !hasItem('water_bucket') || inLava() || bot.entity.isInWater) return
+    const flags = bot.entity.metadata && bot.entity.metadata[0]
+    const feetB = bot.blockAt(bot.entity.position.floored())
+    const burning = (typeof flags === 'number' && (flags & 1)) || (feetB && /fire$/.test(feetB.name))
+    if (!burning || !bot.entity.onGround) return
+    lastFire = Date.now()
+    const at0 = bot.entity.position.floored()
+    pourWater('I was on fire').then(async (ok) => { if (ok) { await sleep(900); log((await takeWaterBack(at0)) ? 'Took my water back' : "Couldn't take my water back") } })
+  })
+}
+async function fillBucket (j) {
+  if (hasItem('water_bucket')) return true
+  const me = bot.entity.position
+  // still water open to the sky at about its own height (the search filters by height: water deep down
+  // would fill the count first)
+  const src = bot.findBlocks({ matching: bot.registry.blocksByName.water.id, maxDistance: 48, count: 60, useExtraInfo: (b) => Math.abs(b.position.y - me.y) <= 4 && waterSource(b.position) && (bot.blockAt(b.position.offset(0, 1, 0)) || {}).name === 'air' })
+    .sort((a, b) => a.distanceTo(me) - b.distanceTo(me))[0]
+  if (!src) throw new Error('I found no water near here to fill my bucket')
+  await goTo({ x: src.x, y: src.y + 1, z: src.z }, j, 3, 3).catch(() => {})
+  if (j.cancelled) return false
+  if (bot.entity.position.offset(0, 1.62, 0).distanceTo(src.offset(0.5, 0.5, 0.5)) > 4.5) log(`The water at ${fmt(src)} is out of reach`)
+  return await takeWaterBack(src, 4)
+}
+async function makeBucket (j) {
+  if (!hasItem('bucket') && !hasItem('water_bucket')) {
+    if (countItem('iron_ingot') < 3) {
+      if (countItem('raw_iron') < 3 - countItem('iron_ingot')) { bot.chat('Getting 3 iron for a bucket.'); await mineOre(IRON_ORE, /^raw_iron$/, 3 - countItem('iron_ingot'), j, 'iron') }
+      if (j.cancelled) return false
+      await smeltIron(j, 3 - countItem('iron_ingot'))
+    }
+    if (countItem('iron_ingot') < 3) throw new Error(`I need 3 iron for a bucket and have ${countItem('iron_ingot')}`)
+    await withTable(j, async (t) => { await craftItem('bucket', 1, t) })
+    if (!(await waitFor(() => hasItem('bucket'), 3000))) throw new Error("the bucket I made didn't arrive")
+  }
+  return await fillBucket(j)
+}
 // ---------- bow and arrows ----------
 // It shoots skeletons, creepers, witches and pillagers from 6-26 blocks when it has a bow and arrows, and
 // fights with the axe up close. It never shoots when a player, a villager or a tame or farm animal is near
@@ -3217,10 +3390,20 @@ async function shootAt (mob) {
 }
 // gravel dug again and again until it drops flint (put back each time it drops gravel)
 async function getFlint (want, j) {
-  const g = bot.findBlocks({ matching: bot.registry.blocksByName.gravel.id, maxDistance: 32, count: 20 }).map((p) => bot.blockAt(p)).filter((b) => b && !wetNear(b.position))
-  if (!g.length) return false
-  for (let k = 0; k < 60 && countItem('flint') < want && !j.cancelled; k++) {
-    let b = bot.findBlock({ matching: bot.registry.blocksByName.gravel.id, maxDistance: 32, useExtraInfo: (x) => !wetNear(x.position) })
+  // gravel it can walk to: about its own height, open on top (not buried deep down)
+  const gravelNear = () => {
+    const me = bot.entity.position
+    // (the check on height is inside the search: buried gravel down below would fill the count first)
+    return bot.findBlocks({ matching: bot.registry.blocksByName.gravel.id, maxDistance: 32, count: 40, useExtraInfo: (b) => Math.abs(b.position.y - me.y) <= 3 }).map((p) => bot.blockAt(p))
+      .filter((b) => b && Math.abs(b.position.y - me.y) <= 3 && !wetNear(b.position) && !solid(bot.blockAt(b.position.offset(0, 1, 0))) && !badOre.has(b.position.toString()))
+      .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me))[0] || null
+  }
+  if (!gravelNear() && !hasItem('gravel')) return false
+  const started = Date.now()
+  for (let k = 0; k < 90 && countItem('flint') < want && !j.cancelled && Date.now() - started < 240000; k++) {
+    let b = gravelNear()
+    // gravel it is carrying goes down right here, unless there is some just beside it
+    if (hasItem('gravel') && (!b || b.position.distanceTo(bot.entity.position) > 4)) b = null
     if (!b) {
       // put a gravel it got back down beside it and dig that
       if (!hasItem('gravel')) break
@@ -3228,7 +3411,7 @@ async function getFlint (want, j) {
       if (!q) break
       b = q
     }
-    if (!inReach(b)) { if (!(await goTo({ x: b.position.x, y: b.position.y, z: b.position.z }, j, 2, 2).catch(() => false))) { await sleep(200); continue } }
+    if (!inReach(b)) { if (!(await goTo({ x: b.position.x, y: b.position.y, z: b.position.z }, j, 2, 2).catch(() => false))) { badOre.set(b.position.toString(), Date.now()); await sleep(200); continue } }
     b = bot.blockAt(b.position)
     if (!b || b.name !== 'gravel') continue
     await holdBestToolFor(b)
@@ -3814,8 +3997,23 @@ async function surviveTick () {
     })()
     return
   }
-  // 5. after dying: go back for its things in the day, with some health (3 tries, items last 5 min)
-  if (deathSpot && !job && fullDay() && bot.health >= 10 && Date.now() - deathSpot.t > 20000 && Date.now() - deathSpot.t < 280000 && deathSpot.tries < 3) {
+  // 5a. after dying: first home, for the spare gear in its chest (also at night: the house is safe)
+  if (deathSpot && !deathSpot.regeared && !job && house && house.built && house.spare && Date.now() - deathSpot.t > 3000 &&
+      housePlan(house).center.distanceTo(bot.entity.position) < 160 && (!weapon() || !countItem(/_pickaxe$/))) {
+    deathSpot.regeared = true
+    const j = newJob('spare')
+    j.cmd = null
+    bot.chat('I died: getting my spare gear from my chest.')
+    ;(async () => {
+      try { const n = await takeSpare(j); log(`Took ${n} things from my chest`); if (!j.cancelled) bot.chat(n ? `Got my spare gear (${n} things).` : 'My chest had no spare gear.') } catch (e) { log(`Spare gear: ${e.message}`) }
+      if (job === j) job = null
+    })()
+    return
+  }
+  // 5. after dying: go back for its things in the day, with some health (3 tries, items last 5 min); where
+  //    a monster killed it, only with a weapon
+  if (deathSpot && deathSpot.monster && !weapon()) { if (!deathSpot.toldNoWeapon) { deathSpot.toldNoWeapon = true; log('Not going back for my things: a monster was there and I have no weapon') } }
+  else if (deathSpot && !job && fullDay() && bot.health >= 10 && Date.now() - deathSpot.t > 20000 && Date.now() - deathSpot.t < 280000 && deathSpot.tries < 3) {
     deathSpot.tries++
     takeOver('items')
     log(`Going back for my things at ${fmt(deathSpot.p)} (try ${deathSpot.tries})`)
@@ -3834,13 +4032,14 @@ async function surviveTick () {
 }
 
 const commands = {
-  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, cook, torches, bow, make tools, iron, armour, build house, bed, home, plant trees, store'),
+  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, cook, torches, bow, bucket, spare, make tools, iron, armour, build house, bed, home, plant trees, store'),
   make: async (who, args) => {
     if (/^iron$/i.test(args[0] || '') && /^armou?r$/i.test(args[1] || '')) return commands.armour(who)
     if (/^armou?r$/i.test(args[0] || '')) return commands.armour(who)
     if (/^iron$/i.test(args[0] || '')) return commands.iron(who)
     if (/^beds?$/i.test(args[0] || '')) return commands.bed(who)
     if (/^(bow|arrows?)$/i.test(args[0] || '')) return commands.bow(who)
+    if (/^(bucket|water)$/i.test(args[0] || '')) return commands.bucket(who)
     if (/^torch(es)?$/i.test(args[0] || '')) return commands.torches(who)
     if (!/^tools?$/i.test(args[0] || '')) return bot.chat('I can make: tools, iron, armour, bed. Say: make tools')
     const j = newJob('tools')
@@ -3917,6 +4116,21 @@ const commands = {
     if (job === j) job = null
   },
   arrows: (who) => commands.bow(who),
+  water: (who) => commands.bucket(who),
+  spare: async (who) => {
+    const j = newJob('spare')
+    j.who = who
+    bot.chat('Putting spare gear in my chest.')
+    try { const n = await stockSpare(j); if (!j.cancelled) bot.chat(`Done! My chest has spare gear (${n} things put in).`) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't put spare gear away: ${e.message}.`) }
+    if (job === j) job = null
+  },
+  bucket: async (who) => {
+    const j = newJob('bucket')
+    j.who = who
+    bot.chat('Making a water bucket.')
+    try { const ok = await makeBucket(j); if (!j.cancelled) bot.chat(ok ? 'Done! I have a water bucket: it saves me from long falls and puts out fire.' : "I made a bucket but couldn't fill it.") } catch (e) { if (!j.cancelled) bot.chat(`I couldn't make a water bucket: ${e.message}.`) }
+    if (job === j) job = null
+  },
   light: (who) => commands.torches(who),
   store: async (who) => {
     const j = newJob('store')
@@ -4072,6 +4286,7 @@ bot.once('spawn', () => {
   bot.pathfinder.thinkTimeout = THINK_WALK
   bot.pathfinder.tickTimeout = 20 // smooth movement (v1)
   startSafety()
+  startBucketReflexes()
   startWatchdog()
   // The dashboard: http://localhost:3000 (a 3D view and a status panel; see dashboard.js).
   try {
@@ -4156,8 +4371,8 @@ bot.on('death', () => {
   const p = bot.entity.position.floored()
   // go back for its things later (after a while), unless it died in lava, deep down, or a monster was there
   const monster = mobsNear(16, FIGHT).length > 0 || mobsNear(16, RUN_FROM).length > 0
-  if (monster) log('Not going back for my things: a monster was there')
-  deathSpot = (p.y >= DEEP_Y && !inLava() && !monster) ? { p, t: Date.now(), tries: 0 } : null
+  if (monster) log('A monster was there: I only go back for my things with a weapon')
+  deathSpot = (p.y >= DEEP_Y && !inLava()) ? { p, t: Date.now(), tries: 0, monster, regeared: false } : null
   shelter = null
   surviving = null
   stopAll()

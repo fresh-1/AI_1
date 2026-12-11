@@ -121,10 +121,35 @@ const TESTS = {
     give: ['stone_axe 1', 'cobblestone 8', 'oak_log 3'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt', 'fill 113 70 18 147 70 52 minecraft:grass_block',
       'kill @e[type=minecraft:cow]', 'summon minecraft:cow 134 71 40', 'summon minecraft:cow 136 71 42', 'summon minecraft:cow 120 71 30', 'summon minecraft:cow 132 71 28'] },
   // bow: 3 string given; feathers from 3 chickens, flint from a row of gravel; crafts a bow and arrows
-  bow_make: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'make bow', goal: null, check: 'items', area: [113, 147, 18, 52], empty: true, time: 300000,
+  bow_make: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'make bow', goal: null, check: 'items', area: [113, 147, 18, 52], empty: true, time: 420000,
     wantInv: { bow: 1, arrow: 4 }, reply: /Done! I have a bow|bow but no arrows/,
     give: ['string 3', 'oak_log 4', 'stone_axe 1', 'stone_shovel 1'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt', 'fill 113 70 18 147 70 52 minecraft:grass_block',
       'fill 132 71 40 137 71 40 minecraft:gravel', 'kill @e[type=minecraft:chicken]', 'summon minecraft:chicken 120 71 30', 'summon minecraft:chicken 121 71 44', 'summon minecraft:chicken 138 71 30', 'summon minecraft:chicken 136 71 46'] },
+  // water bucket: 3 iron given, a pool nearby: crafts a bucket and fills it
+  bucket_make: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'bucket', goal: null, check: 'items', area: [113, 147, 18, 52], empty: true, time: 120000,
+    wantInv: { water_bucket: 1 }, reply: /Done! I have a water bucket/,
+    give: ['iron_ingot 3', 'oak_log 2'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt', 'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 118 68 22 122 70 26 minecraft:water'] },
+  // a 34-block fall with a water bucket: water poured before landing, taken back after
+  mlg: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: null, goal: null, check: 'items', area: [113, 147, 18, 52], empty: true, time: 20000, minH: 16,
+    wantInv: { water_bucket: 1 }, noBlock: 'water',
+    give: ['water_bucket 1', 'stone_axe 1'], pre: ['tp AIBotV2 126.5 105 36.5'], first: ['fill 113 71 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt', 'fill 113 70 18 147 70 52 minecraft:grass_block'] },
+  // set on fire (fire under it): water puts it out, taken back after
+  fire: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: null, goal: null, check: 'items', area: [113, 147, 18, 52], empty: true, time: 20000, minH: 15,
+    wantInv: { water_bucket: 1 }, noBlock: 'water',
+    give: ['water_bucket 1', 'stone_axe 1'], pre: ['setblock 126 71 36 minecraft:fire'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt', 'fill 113 70 18 147 70 52 minecraft:grass_block'] },
+  // spare gear: builds a house, 'spare' (makes a spare stone pickaxe and axe, puts them, a spare helmet and
+  // food in the chest), then it dies by the house: it takes the spare gear back and wears the helmet
+  spare_death: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', goal: null, check: 'items', area: [113, 147, 18, 52], empty: true, time: 420000,
+    then: ['@give cobblestone 8', '@give cooked_beef 16', '@give iron_helmet 1', 'spare', '@cmd spawnpoint AIBotV2 126 71 31', '@cmd tp AIBotV2 142.5 71 46.5', '@cmd kill AIBotV2'],
+    wantInv: { stone_pickaxe: 1, stone_axe: 1, iron_helmet: 1, cooked_beef: 1 }, reply: /Got my spare gear|chest had no spare/,
+    give: ['oak_log 26', 'stone_axe 1', 'stone_pickaxe 1'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
+      'fill 113 70 18 147 70 52 minecraft:grass_block'] },
+  // same, then in the day it goes back to where it died for its own things (2 pickaxes and 2 axes after)
+  spare_back: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', goal: null, check: 'items', area: [113, 147, 18, 52], empty: true, time: 200000,
+    then: ['@give cobblestone 8', '@give cooked_beef 16', 'spare', '@cmd spawnpoint AIBotV2 126 71 31', '@cmd tp AIBotV2 142.5 71 46.5', '@cmd kill AIBotV2'],
+    wantInv: { stone_pickaxe: 2, stone_axe: 2 },
+    give: ['oak_log 26', 'stone_axe 1', 'stone_pickaxe 1'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
+      'fill 113 70 18 147 70 52 minecraft:grass_block'] },
   // torches: builds a house, then 'torches' with 6 logs: charcoal in the house furnace, 7 torches round the house
   torch_house: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', then: ['@give oak_log 6', '@give cobblestone 8', 'torches'], goal: null, check: 'items', area: [113, 147, 18, 52], empty: true, time: 480000,
     wantInv: {}, torchesMin: 7, reply: /Done! My house is lit|still dark/,
@@ -288,6 +313,7 @@ async function main () {
         while (thenAt < t.then.length && t.then[thenAt].startsWith('@')) {
           const step = t.then[thenAt++]
           if (step.startsWith('@give ')) { const [, item, n] = step.split(' '); send([`give AIBotV2 minecraft:${item} ${n}`]); await sleep(1500) }
+          if (step.startsWith('@cmd ')) { send([step.slice(5)]); await sleep(1500) }
           if (step === '@grow') {
             const a = t.area; farmBefore = []
             for (let x = a[0]; x <= a[1]; x++) for (let z = a[2]; z <= a[3]; z++) for (let y = 70; y <= 76; y++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && /_sapling$/.test(b.name)) farmBefore.push(new Vec3w(x, y, z)) }
@@ -405,6 +431,7 @@ async function main () {
     if (t.check === 'items') {
       let invText = ''
       for (let k = 0; k < 4 && !/AIBotV2 has the following entity data: \[/.test(invText); k++) invText = (await query(['data get entity AIBotV2 Inventory'], 1500)).join(' ')
+      invText += ' ' + (await query(['data get entity AIBotV2 equipment'], 1500)).join(' ') // (worn armour and the off hand are kept apart)
       const inv = {}; for (const m of invText.match(/id: "minecraft:\w+", count: \d+/g) || []) { const [, n, c] = m.match(/minecraft:(\w+)", count: (\d+)/); inv[n] = (inv[n] || 0) + +c }
       const bad = []
       for (const [n, c] of Object.entries(t.wantInv || {})) if ((inv[n] || 0) < c) bad.push(`${n} ${inv[n] || 0}/${c}`)

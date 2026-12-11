@@ -63,6 +63,19 @@ Good to know:
   outside (beside the door and at the corners). With no house it just makes 16 torches. After `build
   house` it lights the house by itself when it has coal or torches. When it digs steps down to ore it puts
   a torch on every 6th step (it makes 8 torches first if it has coal).
+- `bow` (or `make bow`, `arrows`) - makes a bow (3 string: from cobwebs with a sword, or spiders, which
+  come out at night) and up to 16 arrows (feathers from chickens, flint from gravel: it digs gravel and puts
+  it back down until flint drops). With a bow and arrows it shoots skeletons, creepers, witches and
+  pillagers from 6-26 blocks (other monsters from over 9), and fights with its axe up close. It never
+  shoots when a player, a villager or an animal is near the line of the shot, or a block is in the way.
+- `bucket` (or `water bucket`, `make bucket`) - makes a bucket (3 iron; it mines and smelts them if it has
+  none) and fills it with water. With a water bucket it pours water under itself just before landing
+  from a long fall (6 blocks or more), and on itself when it is on fire, then takes the water back.
+- `spare` - puts a spare kit in its house chest: a spare stone pickaxe and stone axe (it makes them), the
+  armour it isn't wearing, a second shield or bow, and cooked food over 8. After it dies it goes home first
+  (when its house is within 160 blocks) and takes what it is missing from the chest: tools, weapon, shield,
+  armour (it puts it on), bow and arrows, water bucket and food. Then, in the day, it goes back for its
+  things (3 tries; where a monster killed it, only with a weapon).
 - `build house` - a small wooden house (5x5, walls 3 high, flat roof) all of one kind of wood, with a
   door, 3 fence windows, a chest and a crafting table inside. It gets the wood itself (about 25 logs,
   a few planks spare) if it has too little. While it builds it never uses its planks to bridge water or
