@@ -19,6 +19,7 @@
   "dependencies": {
     "mineflayer": "^4.39.0",
     "mineflayer-pathfinder": "^2.4.5",
+    "three": "^0.160.0",
     "vec3": "^0.1.10"
   },
   "private": true

@@ -11,7 +11,14 @@ const config = { ...require('../config.json') }
 if (process.env.BOT_PORT) config.port = Number(process.env.BOT_PORT)
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
-const log = (text) => console.log(`[${new Date().toLocaleTimeString()}] ${text}`)
+// The last things that happened, for the dashboard (see dashboard.js). Debug lines are left out.
+const events = []
+function addEvent (text) {
+  const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  events.push({ t, text: String(text).slice(0, 200) })
+  if (events.length > 120) events.shift()
+}
+const log = (text) => { console.log(`[${new Date().toLocaleTimeString()}] ${text}`); if (!String(text).startsWith('[debug]')) addEvent(text) }
 
 const DEEP_Y = 52 // below this is "deep cave"
 const MAX_DROP = 3 // never drop further than this (also into water)
@@ -3343,6 +3350,24 @@ bot.once('spawn', () => {
   bot.pathfinder.tickTimeout = 20 // smooth movement (v1)
   startSafety()
   startWatchdog()
+  // The dashboard: http://localhost:3000 (a 3D view and a status panel; see dashboard.js).
+  try {
+    require('./dashboard').attachDashboard(bot, () => {
+      const g = bot.pathfinder && bot.pathfinder.goal
+      return {
+        job: job && !job.cancelled ? { name: job.name, cmd: job.cmd ? [job.cmd.word, ...(job.cmd.args || [])].join(' ') : '', who: job.cmd && job.cmd.who } : null,
+        surviving,
+        paused: pausedCmd ? [pausedCmd.word, ...(pausedCmd.args || [])].join(' ') : null,
+        house,
+        air: Math.round(air / 15), // its own count (300 ticks = 20 bubbles)
+        goal: g && Number.isFinite(g.x) && Number.isFinite(g.z) ? { x: g.x, y: Number.isFinite(g.y) ? g.y : undefined, z: g.z } : null,
+        events
+      }
+    }, { port: config.dashPort || 3000 })
+  } catch (e) { log(`The dashboard didn't start: ${e.message}`) }
+  // What it says in the game chat goes into the dashboard's list too (once: say() logs it already).
+  const chat = bot.chat.bind(bot)
+  bot.chat = (t) => { if (!events.length || events[events.length - 1].text !== String(t).slice(0, 200)) addEvent('💬 ' + t); return chat(t) }
   startSurvival()
   startFreezeGuard()
   watchCrits()

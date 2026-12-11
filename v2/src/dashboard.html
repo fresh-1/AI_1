@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AIBotV2 dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #0e1116; --panel: #151a22; --card: #1b212b; --line: #2a3240; --text: #e8ecf2; --muted: #8b95a5;
+    --red: #e5484d; --orange: #f08c3a; --blue: #4aa3ff; --green: #46c46e; --yellow: #ffd166; --purple: #b18cff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+  #app { display: grid; grid-template-columns: 1fr 400px; height: 100%; }
+  #view { position: relative; overflow: hidden; }
+  #view canvas { display: block; }
+  #panel { background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 14px 14px 24px; scrollbar-width: thin; scrollbar-color: #2f3846 transparent; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
+  .card h2 { margin: 0 0 8px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+  #top { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  #top .name { font-size: 18px; font-weight: 700; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 3px rgba(229,72,77,.2); transition: background .3s, box-shadow .3s; }
+  .dot.on { background: var(--green); box-shadow: 0 0 0 3px rgba(70,196,110,.2); }
+  #top .clock { margin-left: auto; color: var(--muted); font-size: 13px; text-align: right; }
+  #doing { font-size: 17px; font-weight: 600; }
+  #doing-sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .bar { margin: 7px 0; }
+  .bar .lbl { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 3px; }
+  .bar .lbl span:last-child { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .track { height: 10px; background: #0f141b; border-radius: 6px; overflow: hidden; border: 1px solid #252d39; }
+  .fill { height: 100%; width: 0; border-radius: 6px; transition: width .45s ease, background-color .45s; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; font-size: 13px; }
+  .grid2 .k { color: var(--muted); }
+  .grid2 .v { text-align: right; font-variant-numeric: tabular-nums; }
+  .hands { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
+  .hand { background: #141922; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-size: 12px; }
+  .hand .k { color: var(--muted); font-size: 11px; }
+  #inv { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .item { display: flex; align-items: center; gap: 7px; background: #141922; border: 1px solid var(--line); border-radius: 8px; padding: 5px 7px; min-width: 0; transition: border-color .3s; }
+  .item.new { border-color: var(--yellow); }
+  .chip { width: 20px; height: 20px; border-radius: 5px; flex: none; box-shadow: inset 0 -3px 0 rgba(0,0,0,.25), inset 0 2px 0 rgba(255,255,255,.15); }
+  .item .t { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+  .item .n { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .empty { color: var(--muted); font-size: 13px; }
+  .row { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px 0; border-bottom: 1px solid #222a35; }
+  .row:last-child { border-bottom: 0; }
+  .row .d { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .tag { font-size: 11px; padding: 1px 6px; border-radius: 10px; background: #263041; color: #c5cede; }
+  .tag.hostile { background: rgba(229,72,77,.18); color: #ff9a9d; }
+  .tag.animal { background: rgba(70,196,110,.15); color: #9be3b1; }
+  .tag.player { background: rgba(74,163,255,.16); color: #9ccaff; }
+  .tag.item { background: rgba(255,209,102,.14); color: #ffdf94; }
+  #events { font-size: 12.5px; max-height: 300px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #2f3846 transparent; }
+  .ev { display: flex; gap: 8px; padding: 3px 0; border-bottom: 1px solid #1f2630; animation: in .4s ease; }
+  .ev .t { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+  .ev.bad { color: #ff9a9d; } .ev.good { color: #9be3b1; } .ev.fight { color: #ffc58a; }
+  @keyframes in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+  /* the 3D view's own bits */
+  #hud { position: absolute; top: 12px; left: 12px; background: rgba(10,13,18,.72); backdrop-filter: blur(6px); padding: 8px 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,.08); font-size: 13px; }
+  #hud b { font-size: 15px; }
+  #tools { position: absolute; top: 12px; right: 12px; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 60%; }
+  button { background: rgba(20,25,33,.85); color: var(--text); border: 1px solid #3a4352; border-radius: 8px; padding: 6px 11px; cursor: pointer; font: inherit; font-size: 13px; transition: border-color .2s, color .2s; }
+  button:hover { border-color: #5a6578; }
+  button.on { border-color: var(--yellow); color: var(--yellow); }
+  #help { position: absolute; bottom: 10px; left: 12px; color: #9aa3b2; font-size: 12px; background: rgba(10,13,18,.6); padding: 4px 8px; border-radius: 6px; }
+  #wait { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 15px; pointer-events: none; }
+  #offline { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(8,10,14,.75); font-size: 16px; text-align: center; }
+  @media (max-width: 900px) { #app { grid-template-columns: 1fr; grid-template-rows: 55vh 1fr; } #panel { border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+<script type="importmap">{ "imports": { "three": "/three/three.module.js" } }</script>
+</head>
+<body>
+<div id="app">
+  <div id="view">
+    <div id="hud"><b id="hud-doing">Connecting...</b><div id="hud-sub" style="color:#9aa3b2"></div></div>
+    <div id="tools">
+      <button id="b-follow" class="on" title="Keep the camera on the bot">Follow</button>
+      <button id="b-roof" class="on" title="Underground: hide the blocks above its head">Cut roof</button>
+      <button id="b-shadows" class="on" title="Shadows (turn off on a slow PC)">Shadows</button>
+      <button id="b-labels" class="on" title="Names over the bot, players and animals">Names</button>
+      <button id="b-top" title="Look straight down">Top view</button>
+      <button id="b-near">＋</button>
+      <button id="b-far">－</button>
+    </div>
+    <div id="wait">Loading the world around the bot...</div>
+    <div id="offline"><div><b>The bot isn't running.</b><br><span style="color:#9aa3b2">Start it (start-v2.bat). This page reconnects by itself.</span></div></div>
+    <div id="help">Drag: turn around · Right-drag: move · Wheel: zoom · Yellow beam: where it is walking to</div>
+  </div>
+  <div id="panel">
+    <div id="top"><div class="dot" id="dot"></div><div class="name" id="name">AIBotV2</div><div class="clock" id="clock"></div></div>
+    <div class="card"><h2>Doing now</h2><div id="doing">-</div><div id="doing-sub"></div></div>
+    <div class="card"><h2>Body</h2>
+      <div class="bar"><div class="lbl"><span>❤️ Health</span><span id="v-health">-</span></div><div class="track"><div class="fill" id="f-health" style="background:var(--red)"></div></div></div>
+      <div class="bar"><div class="lbl"><span>🍗 Food</span><span id="v-food">-</span></div><div class="track"><div class="fill" id="f-food" style="background:var(--orange)"></div></div></div>
+      <div class="bar"><div class="lbl"><span>🫧 Air</span><span id="v-air">-</span></div><div class="track"><div class="fill" id="f-air" style="background:var(--blue)"></div></div></div>
+      <div class="hands">
+        <div class="hand"><div class="k">Main hand</div><div id="h-main">-</div></div>
+        <div class="hand"><div class="k">Other hand</div><div id="h-off">-</div></div>
+        <div class="hand"><div class="k">Level</div><div id="h-xp">-</div></div>
+      </div>
+    </div>
+    <div class="card"><h2>Where</h2>
+      <div class="grid2">
+        <div class="k">Position</div><div class="v" id="w-pos">-</div>
+        <div class="k">Place</div><div class="v" id="w-place">-</div>
+        <div class="k">Weather</div><div class="v" id="w-weather">-</div>
+        <div class="k">Home</div><div class="v" id="w-home">-</div>
+        <div class="k">Bed</div><div class="v" id="w-bed">-</div>
+      </div>
+    </div>
+    <div class="card"><h2>Inventory <span id="inv-count" style="float:right;text-transform:none;letter-spacing:0"></span></h2><div id="inv"></div></div>
+    <div class="card"><h2>Around it</h2><div id="near"></div></div>
+    <div class="card"><h2>What happened</h2><div id="events"></div></div>
+  </div>
+</div>
+<script type="module">
+import * as THREE from 'three'
+import { OrbitControls } from '/three/OrbitControls.js'
+
+const $ = (id) => document.getElementById(id)
+const nice = (s) => String(s || '').replace(/^minecraft:/, '').replace(/_/g, ' ')
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+
+// ================= 3D view =================
+const view = $('view')
+const renderer = new THREE.WebGLRenderer({ antialias: true })
+renderer.setPixelRatio(Math.min(2, window.devicePixelRatio))
+renderer.shadowMap.enabled = true
+renderer.shadowMap.type = THREE.PCFSoftShadowMap
+renderer.localClippingEnabled = true
+view.prepend(renderer.domElement)
+const scene = new THREE.Scene()
+scene.fog = new THREE.Fog(0x87b7ff, 40, 80)
+const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 500)
+camera.position.set(12, 13, 12)
+const controls = new OrbitControls(camera, renderer.domElement)
+controls.enableDamping = true
+controls.dampingFactor = 0.08
+controls.maxDistance = 90
+const hemi = new THREE.HemisphereLight(0xdfefff, 0x50463a, 0.9)
+scene.add(hemi)
+const sun = new THREE.DirectionalLight(0xfff3df, 1.6)
+sun.castShadow = true
+sun.shadow.mapSize.set(2048, 2048)
+Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40, near: 1, far: 160 })
+sun.shadow.bias = -0.0006
+scene.add(sun); scene.add(sun.target)
+function resize () {
+  const w = view.clientWidth; const h = view.clientHeight
+  renderer.setSize(w, h)
+  camera.aspect = w / h
+  camera.updateProjectionMatrix()
+}
+addEventListener('resize', resize); resize()
+
+// ---- block tiles: 16x16 patterns made here (no game textures) ----
+function rng (seed) { let s = seed >>> 0; return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296 } }
+function shade (hex, f) { const c = new THREE.Color(hex); c.multiplyScalar(f); return '#' + c.getHexString() }
+function tile (base, pattern, opt = {}) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 16
+  const g = cv.getContext('2d'); const r = rng(opt.seed || 7)
+  const px = (x, y, col) => { g.fillStyle = col; g.fillRect(x, y, 1, 1) }
+  g.fillStyle = base; g.fillRect(0, 0, 16, 16)
+  const noise = (amt) => { for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) px(x, y, shade(base, 1 + (r() - 0.5) * amt)) }
+  if (pattern === 'noise' || pattern === 'stone' || pattern === 'water' || pattern === 'lava' || pattern === 'glass' || pattern === 'wool') noise(pattern === 'stone' ? 0.22 : pattern === 'water' ? 0.12 : pattern === 'glass' ? 0.04 : 0.16)
+  if (pattern === 'stone') for (let k = 0; k < 6; k++) { const x = (r() * 14) | 0; const y = (r() * 16) | 0; g.fillStyle = shade(base, 0.8); g.fillRect(x, y, 2 + (r() * 3 | 0), 1) }
+  if (pattern === 'ore') { noise(0.2); for (let k = 0; k < 7; k++) { const x = (r() * 13) | 0; const y = (r() * 13) | 0; g.fillStyle = opt.spot; g.fillRect(x, y, 2, 2); px(x + 2, y + 1, shade(opt.spot, 0.7)) } }
+  if (pattern === 'cobble') { noise(0.3); g.strokeStyle = shade(base, 0.6); for (let k = 0; k < 7; k++) { g.strokeRect(((r() * 12) | 0) + 0.5, ((r() * 12) | 0) + 0.5, 3 + (r() * 3 | 0), 3 + (r() * 2 | 0)) } }
+  if (pattern === 'bricks') { noise(0.12); g.fillStyle = shade(base, 0.62); for (let y = 0; y < 16; y += 4) { g.fillRect(0, y, 16, 1); for (let x = (y / 4) % 2 ? 0 : 4; x < 16; x += 8) g.fillRect(x, y, 1, 4) } }
+  if (pattern === 'pebbles') { noise(0.25); for (let k = 0; k < 18; k++) { g.fillStyle = shade(base, 0.7 + r() * 0.6); g.fillRect((r() * 15) | 0, (r() * 15) | 0, 2, 2) } }
+  if (pattern === 'bands') { noise(0.08); g.fillStyle = shade(base, 0.85); g.fillRect(0, 4, 16, 1); g.fillRect(0, 11, 16, 1) }
+  if (pattern === 'planks') { noise(0.1); g.fillStyle = shade(base, 0.7); for (let y = 3; y < 16; y += 4) g.fillRect(0, y, 16, 1); for (let y = 0; y < 16; y += 4) g.fillRect(((y * 5) % 13) + 1, y, 1, 3) }
+  if (pattern === 'log' || pattern === 'birch') {
+    if (opt.face === 'top') { g.fillStyle = opt.top; g.fillRect(0, 0, 16, 16); g.strokeStyle = shade(opt.top, 0.75); for (const s of [2, 5, 8]) g.strokeRect(s + 0.5, s + 0.5, 15 - 2 * s, 15 - 2 * s); g.strokeStyle = base; g.strokeRect(0.5, 0.5, 15, 15) } else {
+      noise(0.1)
+      if (pattern === 'log') { for (let x = 0; x < 16; x += 3) { g.fillStyle = shade(base, 0.72); g.fillRect(x, 0, 1, 16) } } else { for (let k = 0; k < 9; k++) { g.fillStyle = '#2b2b2b'; g.fillRect((r() * 13) | 0, (r() * 16) | 0, 2 + (r() * 2 | 0), 1) } }
+    }
+  }
+  if (pattern === 'leaves') { for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) { const v = r(); if (v < 0.16) g.clearRect(x, y, 1, 1); else px(x, y, shade(base, 0.75 + v * 0.5)) } }
+  if (pattern === 'grass') {
+    if (opt.face === 'top') { for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) px(x, y, shade(base, 0.85 + r() * 0.3)) } else if (opt.face === 'bottom') { for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) px(x, y, shade(opt.side, 0.85 + r() * 0.3)) } else {
+      for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) px(x, y, shade(opt.side, 0.85 + r() * 0.3))
+      for (let x = 0; x < 16; x++) { const d = 3 + (r() * 3 | 0); for (let y = 0; y < d; y++) px(x, y, shade(base, 0.85 + r() * 0.3)) }
+    }
+  }
+  if (pattern === 'chest') { noise(0.1); g.fillStyle = shade(base, 0.6); g.fillRect(0, 5, 16, 1); g.fillStyle = '#d8d8d8'; g.fillRect(7, 4, 2, 3) }
+  if (pattern === 'table') { if (opt.face === 'top') { g.fillStyle = opt.top; g.fillRect(0, 0, 16, 16); g.fillStyle = shade(opt.top, 0.7); g.fillRect(0, 0, 16, 1); g.fillRect(0, 15, 16, 1); g.fillRect(0, 0, 1, 16); g.fillRect(15, 0, 1, 16); g.fillRect(5, 0, 1, 16); g.fillRect(10, 0, 1, 16) } else { noise(0.1); g.fillStyle = '#555'; g.fillRect(3, 3, 4, 4); g.fillStyle = '#999'; g.fillRect(10, 4, 3, 2) } }
+  if (pattern === 'wool' && opt.face === 'side' && opt.side) { g.fillStyle = opt.side; g.fillRect(0, 9, 16, 7) }
+  const t = new THREE.CanvasTexture(cv)
+  t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestFilter; t.colorSpace = THREE.SRGBColorSpace
+  return t
+}
+const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 9999)
+const matCache = new Map()
+function materialsFor (look, idx) {
+  if (matCache.has(idx)) return matCache.get(idx)
+  const water = look.shape === 'water'
+  const opts = { seed: idx * 31 + 3, spot: look.spot, top: look.top || look.c, side: look.side }
+  const mk = (face) => {
+    const map = tile(look.c, look.p, { ...opts, face })
+    const m = new THREE.MeshLambertMaterial({ map, clippingPlanes: [clipPlane] })
+    if (look.p === 'leaves' || look.shape === 'plant') { m.alphaTest = 0.5; m.side = THREE.DoubleSide }
+    if (water) { m.transparent = true; m.opacity = look.key === 'lava' ? 0.95 : 0.62; m.depthWrite = false }
+    if (look.key === 'lava' || look.key === 'light') { m.emissive = new THREE.Color(look.c); m.emissiveIntensity = 0.7 }
+    if (look.p === 'glass') { m.transparent = true; m.opacity = 0.35 }
+    return m
+  }
+  const side = mk('side'); const top = (look.top || look.p === 'grass' || look.p === 'table') ? mk('top') : side
+  const bottom = look.p === 'grass' ? mk('bottom') : (look.top ? top : side)
+  const mats = [side, side, top, bottom, side, side]
+  matCache.set(idx, mats)
+  return mats
+}
+// shapes
+const GEO = {
+  full: new THREE.BoxGeometry(1, 1, 1),
+  water: new THREE.BoxGeometry(1, 0.88, 1),
+  slab: new THREE.BoxGeometry(1, 0.5, 1),
+  carpet: new THREE.BoxGeometry(1, 0.07, 1),
+  path: new THREE.BoxGeometry(1, 0.94, 1),
+  post: new THREE.BoxGeometry(0.26, 1, 0.26),
+  panel: new THREE.BoxGeometry(1, 1, 0.19),
+  bed: new THREE.BoxGeometry(1, 0.56, 1),
+  chest: new THREE.BoxGeometry(0.875, 0.875, 0.875),
+  torch: new THREE.BoxGeometry(0.16, 0.62, 0.16),
+  plant: (() => { const a = new THREE.PlaneGeometry(0.85, 0.85); const b = a.clone(); a.rotateY(Math.PI / 4); b.rotateY(-Math.PI / 4); const g = new THREE.BufferGeometry(); const pos = [...a.attributes.position.array, ...b.attributes.position.array]; const uv = [...a.attributes.uv.array, ...b.attributes.uv.array]; const nor = [...a.attributes.normal.array, ...b.attributes.normal.array]; g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setIndex([0, 2, 1, 2, 3, 1, 4, 6, 5, 6, 7, 5]); return g })()
+}
+// how each shape sits in its block (y offset; for panels which side)
+function place (shape, f, m, x, y, z) {
+  let ox = 0.5; let oy = 0.5; let oz = 0.5; let ry = 0
+  if (shape === 'water') oy = 0.44
+  else if (shape === 'slab') { if (f === 2) { m.makeScale(1, 2, 1) } oy = f === 1 ? 0.75 : f === 2 ? 0.5 : 0.25 }
+  else if (shape === 'carpet') oy = 0.035
+  else if (shape === 'path') oy = 0.47
+  else if (shape === 'bed') oy = 0.28
+  else if (shape === 'chest') oy = 0.4375
+  else if (shape === 'torch') oy = 0.31
+  else if (shape === 'plant') oy = 0.42
+  else if (shape === 'panel') { const dir = f & 3; ry = dir % 2 ? Math.PI / 2 : 0; const off = 0.405; if (dir === 0) oz = 0.5 + off; else if (dir === 2) oz = 0.5 - off; else if (dir === 1) ox = 0.5 - off; else ox = 0.5 + off }
+  const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), ry)
+  const s = new THREE.Vector3(1, shape === 'slab' && f === 2 ? 2 : 1, 1)
+  m.compose(new THREE.Vector3(x + ox, y + oy, z + oz), q, s)
+}
+
+let origin = null // world position of the scene's (0, 0, 0)
+let world = null
+const worldGroup = new THREE.Group(); scene.add(worldGroup)
+let cutRoof = true; let follow = true; let shadows = true; let labels = true
+function buildWorld () {
+  if (!world || !origin) return
+  for (const c of [...worldGroup.children]) { worldGroup.remove(c); c.dispose && c.dispose() }
+  const b = world.blocks; const n = b.length / 5
+  const groups = new Map()
+  for (let i = 0; i < n; i++) {
+    const li = b[i * 5 + 3]; const shape = world.looks[li].shape
+    const key = li + ':' + shape
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(i)
+  }
+  const m = new THREE.Matrix4(); const col = new THREE.Color()
+  for (const [key, list] of groups) {
+    const li = +key.split(':')[0]; const look = world.looks[li]; const shape = look.shape
+    const mesh = new THREE.InstancedMesh(GEO[shape] || GEO.full, materialsFor(look, li), list.length)
+    const water = shape === 'water'
+    mesh.castShadow = !water && shape !== 'plant'; mesh.receiveShadow = true
+    mesh.userData.solid = !water && !look.see && shape !== 'plant' && shape !== 'torch' && shape !== 'carpet'
+    let k = 0
+    for (const i of list) {
+      const x = b[i * 5] + world.origin.x - origin.x; const y = b[i * 5 + 1] + world.origin.y - origin.y; const z = b[i * 5 + 2] + world.origin.z - origin.z
+      place(shape, b[i * 5 + 4], m, x, y, z)
+      mesh.setMatrixAt(k, m)
+      // a little variation from block to block, so flat ground isn't one flat colour
+      const v = (((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) >>> 0) % 1000 / 1000
+      col.setScalar(0.9 + v * 0.14)
+      mesh.setColorAt(k, col)
+      k++
+    }
+    mesh.instanceMatrix.needsUpdate = true
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+    worldGroup.add(mesh)
+  }
+  $('wait').style.display = 'none'
+}
+
+// ---- people, mobs, animals, items ----
+function label (text, colour) {
+  const c = document.createElement('canvas'); const g = c.getContext('2d')
+  g.font = 'bold 30px Segoe UI, sans-serif'
+  c.width = Math.ceil(g.measureText(text).width) + 20; c.height = 44
+  g.font = 'bold 30px Segoe UI, sans-serif'
+  g.fillStyle = 'rgba(8,10,14,.62)'; g.beginPath(); g.roundRect(0, 0, c.width, c.height, 10); g.fill()
+  g.fillStyle = colour; g.fillText(text, 10, 32)
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false }))
+  s.scale.set(c.width / 88, 0.5, 1); s.renderOrder = 10; s.userData.isLabel = true
+  return s
+}
+const lam = (c) => new THREE.MeshLambertMaterial({ color: c })
+function box (g, w, h, d, c, x, y, z) { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), lam(c)); m.position.set(x, y, z); m.castShadow = true; g.add(m); return m }
+// a blocky person: legs, body, arms, head with a face (which way it looks)
+function person ({ skin = 0xe0ac7e, shirt = 0x00a8a8, pants = 0x2a3a8c, hair = 0x4a2f1a, name = '', colour = '#fff', thin = false }) {
+  const g = new THREE.Group(); const w = thin ? 0.6 : 1
+  const legL = new THREE.Group(); legL.position.set(-0.125, 0.75, 0); box(legL, 0.24 * w, 0.75, 0.24 * w, pants, 0, -0.375, 0); g.add(legL)
+  const legR = new THREE.Group(); legR.position.set(0.125, 0.75, 0); box(legR, 0.24 * w, 0.75, 0.24 * w, pants, 0, -0.375, 0); g.add(legR)
+  box(g, 0.5, 0.75, 0.26, shirt, 0, 1.125, 0)
+  const armL = new THREE.Group(); armL.position.set(-0.37, 1.45, 0); box(armL, 0.22 * w, 0.72, 0.22 * w, skin, 0, -0.32, 0); g.add(armL)
+  const armR = new THREE.Group(); armR.position.set(0.37, 1.45, 0); box(armR, 0.22 * w, 0.72, 0.22 * w, skin, 0, -0.32, 0); g.add(armR)
+  const head = new THREE.Group(); head.position.set(0, 1.5, 0); g.add(head)
+  box(head, 0.5, 0.5, 0.5, skin, 0, 0.25, 0)
+  box(head, 0.52, 0.14, 0.52, hair, 0, 0.47, 0)
+  box(head, 0.09, 0.07, 0.02, 0x2a2a6a, -0.11, 0.27, -0.255); box(head, 0.09, 0.07, 0.02, 0x2a2a6a, 0.11, 0.27, -0.255)
+  const held = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.42, 0.12), lam(0x999999)); held.position.set(0, -0.62, -0.18); held.rotation.x = -0.9; held.visible = false; armR.add(held)
+  const shield = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.62, 0.45), lam(0x8a6a3a)); shield.position.set(-0.08, -0.42, -0.05); shield.visible = false; armL.add(shield)
+  if (name) { const l = label(name, colour); l.position.y = 2.3; g.add(l) }
+  g.userData.parts = { legL, legR, armL, armR, head, held, shield }
+  return g
+}
+function quad ({ body, head, w = 0.9, h = 0.9, l = 1.3, legs = 0x333333, headSize = 0.5, name, colour, legH = 0.45 }) {
+  const g = new THREE.Group()
+  box(g, w, h - legH, l, body, 0, legH + (h - legH) / 2, 0)
+  const hd = box(g, headSize, headSize, headSize, head, 0, h - 0.05, -l / 2 - headSize / 2 + 0.08)
+  box(hd, headSize * 0.9, 0.06, 0.02, 0x222222, 0, 0.02, -headSize / 2 - 0.01)
+  for (const [x, z] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) box(g, 0.22, legH, 0.22, legs, x * (w / 2 - 0.13), legH / 2, z * (l / 2 - 0.15))
+  if (name) { const lb = label(name, colour); lb.position.y = h + 0.6; g.add(lb) }
+  return g
+}
+const MOB = {
+  zombie: (n) => person({ skin: 0x5d9b45, shirt: 0x2e8b8b, pants: 0x3b2f8f, hair: 0x3f6b2f, name: n, colour: '#ff9a9d' }),
+  husk: (n) => person({ skin: 0xb9a26a, shirt: 0x7a6a42, pants: 0x5a4a32, hair: 0x8a7a4a, name: n, colour: '#ff9a9d' }),
+  drowned: (n) => person({ skin: 0x5fa3a0, shirt: 0x3f7f7f, pants: 0x2f5f6f, hair: 0x3f8f7f, name: n, colour: '#ff9a9d' }),
+  zombie_villager: (n) => person({ skin: 0x5d9b45, shirt: 0x6b4a2a, pants: 0x6b4a2a, hair: 0x3f6b2f, name: n, colour: '#ff9a9d' }),
+  skeleton: (n) => person({ skin: 0xc8c8c8, shirt: 0xbcbcbc, pants: 0xa8a8a8, hair: 0xc8c8c8, thin: true, name: n, colour: '#ff9a9d' }),
+  stray: (n) => person({ skin: 0xb8c8cc, shirt: 0x8aa0a6, pants: 0x7a9096, hair: 0xb8c8cc, thin: true, name: n, colour: '#ff9a9d' }),
+  bogged: (n) => person({ skin: 0x9aa878, shirt: 0x6a7a4a, pants: 0x5a6a3a, hair: 0x7a8a5a, thin: true, name: n, colour: '#ff9a9d' }),
+  creeper: (n) => { const g = new THREE.Group(); box(g, 0.5, 0.9, 0.35, 0x4caf3c, 0, 0.85, 0); const h = box(g, 0.5, 0.5, 0.5, 0x5cc04a, 0, 1.55, 0); box(h, 0.12, 0.12, 0.02, 0x111111, -0.12, 0.06, -0.26); box(h, 0.12, 0.12, 0.02, 0x111111, 0.12, 0.06, -0.26); box(h, 0.12, 0.16, 0.02, 0x111111, 0, -0.1, -0.26); for (const [x, z] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) box(g, 0.22, 0.4, 0.22, 0x3f9a32, x * 0.13, 0.2, z * 0.2); const l = label(n, '#ff9a9d'); l.position.y = 2.2; g.add(l); return g },
+  spider: (n) => { const g = new THREE.Group(); box(g, 0.9, 0.5, 1.1, 0x2b2522, 0, 0.55, 0.15); const h = box(g, 0.6, 0.5, 0.5, 0x2f2826, 0, 0.55, -0.55); box(h, 0.08, 0.08, 0.02, 0xd02020, -0.14, 0.08, -0.26); box(h, 0.08, 0.08, 0.02, 0xd02020, 0.14, 0.08, -0.26); for (let i = 0; i < 4; i++) for (const s of [-1, 1]) { const leg = box(g, 0.9, 0.1, 0.1, 0x1f1a18, s * 0.75, 0.5, -0.3 + i * 0.25); leg.rotation.z = s * 0.45 } const l = label(n, '#ff9a9d'); l.position.y = 1.3; g.add(l); return g },
+  cow: (n) => quad({ body: 0x4a3222, head: 0x5a3e2a, legs: 0x3a2618, h: 1.3, l: 1.4, w: 0.9, name: n, colour: '#9be3b1', legH: 0.55 }),
+  mooshroom: (n) => quad({ body: 0xa02a22, head: 0xa83a2a, legs: 0x8a2a22, h: 1.3, l: 1.4, w: 0.9, name: n, colour: '#9be3b1', legH: 0.55 }),
+  pig: (n) => quad({ body: 0xf0a0a0, head: 0xf4b0b0, legs: 0xe08a8a, h: 0.85, l: 1.0, w: 0.75, name: n, colour: '#9be3b1', legH: 0.3 }),
+  sheep: (n) => quad({ body: 0xececec, head: 0xd8c8b8, legs: 0xd0c0b0, h: 1.2, l: 1.1, w: 0.85, name: n, colour: '#9be3b1', legH: 0.5 }),
+  chicken: (n) => quad({ body: 0xf4f4f4, head: 0xf8f8f8, legs: 0xe0a020, h: 0.7, l: 0.5, w: 0.4, headSize: 0.3, name: n, colour: '#9be3b1', legH: 0.25 }),
+  rabbit: (n) => quad({ body: 0x9a7a5a, head: 0xa88a6a, legs: 0x8a6a4a, h: 0.5, l: 0.5, w: 0.35, headSize: 0.28, name: n, colour: '#9be3b1', legH: 0.15 }),
+  horse: (n) => quad({ body: 0x8a5a2a, head: 0x7a4a22, legs: 0x6a3a1a, h: 1.6, l: 1.6, w: 0.8, name: n, colour: '#9be3b1', legH: 0.8 }),
+  wolf: (n) => quad({ body: 0xd8d8d8, head: 0xe0e0e0, legs: 0xc8c8c8, h: 0.85, l: 0.95, w: 0.5, headSize: 0.4, name: n, colour: '#9be3b1', legH: 0.4 }),
+  llama: (n) => { const g = quad({ body: 0xd8c8a0, head: 0xe0d0a8, legs: 0xc8b890, h: 1.4, l: 1.1, w: 0.8, headSize: 0.42, name: n, colour: '#9be3b1', legH: 0.7 }); box(g, 0.32, 0.7, 0.32, 0xd8c8a0, 0, 1.55, -0.55); return g },
+  trader_llama: (n) => { const g = MOB.llama(n); box(g, 0.84, 0.3, 0.9, 0x2a5ad8, 0, 1.3, 0.05); return g },
+  goat: (n) => quad({ body: 0xe8e4dc, head: 0xf0ece4, legs: 0xd8d4cc, h: 1.1, l: 1.0, w: 0.6, headSize: 0.38, name: n, colour: '#9be3b1', legH: 0.5 }),
+  fox: (n) => quad({ body: 0xe07a2a, head: 0xe88a3a, legs: 0x3a2a1a, h: 0.65, l: 0.8, w: 0.4, headSize: 0.36, name: n, colour: '#9be3b1', legH: 0.25 }),
+  cat: (n) => quad({ body: 0x9a8a6a, head: 0xa89a7a, legs: 0x8a7a5a, h: 0.6, l: 0.7, w: 0.3, headSize: 0.3, name: n, colour: '#9be3b1', legH: 0.25 }),
+  donkey: (n) => quad({ body: 0x8a7a6a, head: 0x7a6a5a, legs: 0x6a5a4a, h: 1.4, l: 1.3, w: 0.7, name: n, colour: '#9be3b1', legH: 0.7 }),
+  panda: (n) => quad({ body: 0xf0f0f0, head: 0xf4f4f4, legs: 0x1a1a1a, h: 1.25, l: 1.5, w: 1.2, headSize: 0.6, name: n, colour: '#9be3b1', legH: 0.4 }),
+  polar_bear: (n) => quad({ body: 0xf4f4f0, head: 0xf8f8f4, legs: 0xe8e8e0, h: 1.4, l: 1.6, w: 1.1, headSize: 0.6, name: n, colour: '#9be3b1', legH: 0.5 }),
+  turtle: (n) => quad({ body: 0x3a7a3a, head: 0x7ab86a, legs: 0x5a9a4a, h: 0.4, l: 1.1, w: 1.0, headSize: 0.3, name: n, colour: '#9be3b1', legH: 0.1 }),
+  iron_golem: (n) => { const g = person({ skin: 0xd0c8c0, shirt: 0xc8c0b8, pants: 0xb8b0a8, hair: 0xc8c0b8, name: n, colour: '#9ccaff' }); g.scale.set(1.5, 1.45, 1.5); return g },
+  wandering_trader: (n) => person({ skin: 0xb8865a, shirt: 0x2a4aa8, pants: 0x2a4aa8, hair: 0x2a4aa8, name: n, colour: '#9ccaff' }),
+  villager: (n) => person({ skin: 0xb8865a, shirt: 0x6b4a2a, pants: 0x6b4a2a, hair: 0x6b4a2a, name: n, colour: '#9ccaff' }),
+  enderman: (n) => { const g = person({ skin: 0x161616, shirt: 0x161616, pants: 0x161616, hair: 0x161616, thin: true, name: n, colour: '#ff9a9d' }); g.scale.set(1, 1.45, 1); return g }
+}
+const KIND_COLOUR = { hostile: 0xd03030, animal: 0x6fbf4a, item: 0xffd23f, projectile: 0xcccccc, player: 0x3a6bd8 }
+function modelFor (e) {
+  if (e.kind === 'player') return person({ shirt: 0x3a6bd8, name: e.name, colour: '#9ccaff' })
+  if (e.kind === 'item') { const g = new THREE.Group(); const m = box(g, 0.25, 0.25, 0.25, new THREE.Color(e.c || '#ffd23f').getHex(), 0, 0.25, 0); m.userData.spin = true; return g }
+  if (e.kind === 'projectile') { const g = new THREE.Group(); box(g, 0.06, 0.06, 0.5, 0xcccccc, 0, 0.1, 0); return g }
+  const f = MOB[e.name]
+  if (f) return f(nice(e.name))
+  const g = new THREE.Group()
+  const w = Math.max(0.3, e.w); const h = Math.max(0.3, e.h)
+  box(g, w, h, w, KIND_COLOUR[e.kind] || 0x999999, 0, h / 2, 0)
+  const l = label(nice(e.name), e.kind === 'hostile' ? '#ff9a9d' : '#9be3b1'); l.position.y = h + 0.45; g.add(l)
+  return g
+}
+const botModel = person({ name: 'AIBotV2', colour: '#ffd166' })
+scene.add(botModel)
+const others = new Map() // entity id -> model
+// where it is walking to: a yellow beam
+const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 24, 12, 1, true), new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.35, depthWrite: false }))
+beam.visible = false; scene.add(beam)
+const ring = new THREE.Mesh(new THREE.RingGeometry(0.35, 0.55, 24), new THREE.MeshBasicMaterial({ color: 0xffd166, side: THREE.DoubleSide, transparent: true, opacity: 0.8 }))
+ring.rotation.x = -Math.PI / 2; ring.visible = false; scene.add(ring)
+// its house: an outline and a label
+const homeBox = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(5, 4, 5)), new THREE.LineBasicMaterial({ color: 0xb18cff }))
+homeBox.visible = false; scene.add(homeBox)
+const homeLabel = label('Home', '#d6c2ff'); homeLabel.visible = false; scene.add(homeLabel)
+
+// ---- the buttons ----
+const toggle = (id, fn) => { $(id).onclick = () => { const on = !$(id).classList.contains('on'); $(id).classList.toggle('on', on); fn(on) } }
+toggle('b-follow', (on) => { follow = on })
+toggle('b-roof', (on) => { cutRoof = on })
+toggle('b-shadows', (on) => { shadows = on; renderer.shadowMap.enabled = on; sun.castShadow = on; for (const m of matCache.values()) for (const x of m) x.needsUpdate = true })
+toggle('b-labels', (on) => { labels = on; scene.traverse((o) => { if (o.userData.isLabel) o.visible = on }) })
+$('b-top').onclick = () => { const t = controls.target; camera.position.set(t.x + 0.01, t.y + 40, t.z); wantDist = 40 }
+const zoom = (f) => { wantDist = Math.max(2, Math.min(90, (wantDist || 20) * f)) }
+$('b-near').onclick = () => zoom(0.7); $('b-far').onclick = () => zoom(1.4)
+
+// ---- following the bot smoothly ----
+let target = null // where the bot is (scene coordinates), eased towards
+const shown = new THREE.Vector3()
+let walkPhase = 0
+let state = null
+
+function updateScene (dt) {
+  if (!state || !state.connected || !origin) return
+  const b = state.bot
+  const want = new THREE.Vector3(b.x - origin.x, b.y - origin.y, b.z - origin.z)
+  if (!target || want.distanceTo(shown) > 8) { shown.copy(want) } // a jump (teleport): no gliding across
+  target = want
+  const before = shown.clone()
+  shown.lerp(target, Math.min(1, dt * 10))
+  const moved = shown.clone().sub(before)
+  botModel.position.copy(shown)
+  // turn smoothly to its yaw (the model looks along -z at yaw 0)
+  const dy = ((b.yaw - botModel.rotation.y + Math.PI * 3) % (Math.PI * 2)) - Math.PI
+  botModel.rotation.y += dy * Math.min(1, dt * 10)
+  const speed = Math.hypot(moved.x, moved.z) / Math.max(dt, 1e-3)
+  walkPhase += dt * Math.min(speed, 6) * 2.2
+  const sw = Math.min(1, speed / 3) * 0.7
+  const P = botModel.userData.parts
+  P.legL.rotation.x = Math.sin(walkPhase) * sw; P.legR.rotation.x = -Math.sin(walkPhase) * sw
+  P.armL.rotation.x = -Math.sin(walkPhase) * sw * 0.8; P.armR.rotation.x = Math.sin(walkPhase) * sw * 0.8
+  P.head.rotation.x = -(b.pitch || 0) * 0.8
+  botModel.rotation.z = 0
+  if (b.sleeping) { botModel.rotation.x = -Math.PI / 2; botModel.position.y += 0.3 } else botModel.rotation.x = 0
+  if (follow) { controls.target.add(moved); camera.position.add(moved) }
+  sun.position.set(shown.x + 30, shown.y + 60, shown.z + 20); sun.target.position.copy(shown)
+  // the roof cut: underground, nothing above its head
+  const h = state.house
+  const inHouse = h && b.x >= h.x0 && b.x <= h.x0 + 5 && b.z >= h.z0 && b.z <= h.z0 + 5 && b.y >= h.y && b.y < h.y + 4
+  clipPlane.constant = cutRoof && (state.underground || inHouse) ? shown.y + 2.2 : 9999
+  // others: ease them too
+  for (const o of others.values()) {
+    if (o.userData.to) o.position.lerp(o.userData.to, Math.min(1, dt * 8))
+    o.traverse((m) => { if (m.userData.spin) m.rotation.y += dt * 2 })
+  }
+}
+
+function applyState (s) {
+  state = s
+  $('offline').style.display = s.connected ? 'none' : 'flex'
+  $('dot').classList.toggle('on', !!s.connected)
+  if (!s.connected) { $('hud-doing').textContent = 'The bot is not connected'; return }
+  if (!origin) {
+    origin = { x: Math.floor(s.bot.x), y: Math.floor(s.bot.y), z: Math.floor(s.bot.z) }
+    controls.target.set(s.bot.x - origin.x, s.bot.y - origin.y + 1.2, s.bot.z - origin.z)
+    camera.position.copy(controls.target).add(new THREE.Vector3(10, 9, 10))
+    if (world) buildWorld()
+  }
+  // A big jump (a teleport, or it came back after dying): start the scene again around the new place,
+  // with the camera looking at it from the same side and distance as before.
+  const far = Math.max(Math.abs(s.bot.x - origin.x - shown.x), Math.abs(s.bot.z - origin.z - shown.z), Math.abs(s.bot.y - origin.y - shown.y))
+  if (target && far > 16) {
+    const off = camera.position.clone().sub(controls.target)
+    origin = { x: Math.floor(s.bot.x), y: Math.floor(s.bot.y), z: Math.floor(s.bot.z) }
+    shown.set(s.bot.x - origin.x, s.bot.y - origin.y, s.bot.z - origin.z); target = null
+    controls.target.copy(shown).add(new THREE.Vector3(0, 1.2, 0)); camera.position.copy(controls.target).add(off)
+    for (const [id, o] of others) { scene.remove(o); others.delete(id) }
+    for (const c of [...worldGroup.children]) worldGroup.remove(c)
+    $('wait').style.display = 'flex'
+    world = null; worldAt = 0
+  }
+  // others
+  const seen = new Set()
+  for (const e of s.near) {
+    let o = others.get(e.id)
+    if (!o || o.userData.name !== e.name) {
+      if (o) scene.remove(o)
+      o = modelFor(e); o.userData.name = e.name; others.set(e.id, o); scene.add(o)
+      o.position.set(e.x - origin.x, e.y - origin.y, e.z - origin.z)
+      o.traverse((m) => { if (m.userData.isLabel) m.visible = labels })
+    }
+    o.userData.to = new THREE.Vector3(e.x - origin.x, e.y - origin.y, e.z - origin.z)
+    o.rotation.y = e.yaw
+    seen.add(e.id)
+  }
+  for (const [id, o] of others) if (!seen.has(id)) { scene.remove(o); others.delete(id) }
+  // held things
+  const P = botModel.userData.parts
+  P.held.visible = !!s.hand; if (s.hand) P.held.material.color.set(s.hand.c)
+  P.shield.visible = !!(s.offhand && s.offhand.name === 'shield')
+  // goal beam
+  if (s.goal && s.goal.x !== undefined) {
+    const gx = s.goal.x + 0.5 - origin.x; const gz = s.goal.z + 0.5 - origin.z; const gy = (s.goal.y ?? s.bot.y) - origin.y
+    beam.position.set(gx, gy + 12, gz); ring.position.set(gx, gy + 0.05, gz); beam.visible = ring.visible = true
+  } else beam.visible = ring.visible = false
+  // home
+  if (s.house) {
+    homeBox.position.set(s.house.x0 + 2.5 - origin.x, s.house.y + 3 - origin.y, s.house.z0 + 2.5 - origin.z)
+    homeLabel.position.set(s.house.x0 + 2.5 - origin.x, s.house.y + 5.6 - origin.y, s.house.z0 + 2.5 - origin.z)
+    homeBox.visible = true; homeLabel.visible = labels
+  } else { homeBox.visible = false; homeLabel.visible = false }
+  // sky: day, dusk, night, underground
+  const t = s.tod
+  const day = t < 12000 || t > 23500 ? 1 : t < 13000 ? 1 - (t - 12000) / 1000 : t > 22500 ? (t - 22500) / 1000 : 0
+  const sky = new THREE.Color(0x0b1430).lerp(new THREE.Color(s.rain ? 0x7d8ea3 : 0x87b7ff), day)
+  const bg = s.underground ? new THREE.Color(0x0d1017) : sky
+  scene.background = bg; scene.fog.color.copy(bg)
+  sun.intensity = 0.25 + 1.35 * day; hemi.intensity = 0.45 + 0.5 * day
+  updatePanel(s)
+}
+
+// ================= the panel =================
+const JOB = {
+  wood: 'Getting wood', tools: 'Making tools', food: 'Getting food', come: 'Coming to you', follow: 'Following you', goto: 'Walking somewhere',
+  house: 'Building its house', bed: 'Making a bed', iron: 'Getting iron', items: 'Going back for its things', home: 'Going home', cross: 'Crossing water'
+}
+const SURVIVING = {
+  run: 'Running away from monsters', fight: 'Fighting', shelter: 'Sheltering for the night', hunt: 'Hunting for food', eat: 'Eating', weapon: 'Making a weapon',
+  home: 'At home for the night', swim: 'Swimming', air: 'Swimming up for air', lava: 'Getting out of lava', unstuck: 'Getting unstuck'
+}
+function setBar (id, v, max) { $('f-' + id).style.width = Math.max(0, Math.min(100, v / max * 100)) + '%'; $('v-' + id).textContent = `${Math.round(v * 10) / 10} / ${max}` }
+function clock (t) { const h = Math.floor((t / 1000 + 6) % 24); const m = Math.floor((t % 1000) / 1000 * 60); return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') }
+let lastInv = new Map()
+let lastEventsKey = ''
+function updatePanel (s) {
+  $('name').textContent = s.name
+  const night = s.tod >= 12600 && s.tod < 23300
+  $('clock').innerHTML = `${night ? '🌙' : '☀️'} ${clock(s.tod)}<br>Day ${s.day}`
+  // doing now
+  let doing = 'Waiting for orders'; let sub = 'Say "help" in the game chat to see what it can do'
+  if (s.sleeping || s.bot.sleeping) { doing = 'Sleeping in its bed'; sub = '' }
+  if (s.job) { doing = JOB[s.job.name] || nice(s.job.name); sub = s.job.cmd ? `Order: "${s.job.cmd}"` : (s.job.who ? `Asked by ${s.job.who}` : '') }
+  if (s.surviving) { const was = s.job ? doing : ''; doing = SURVIVING[s.surviving] || nice(s.surviving); sub = was ? `then back to: ${was.toLowerCase()}` : (s.paused ? `then back to: "${s.paused}"` : '') }
+  $('doing').textContent = doing; $('doing-sub').textContent = sub
+  $('hud-doing').textContent = doing
+  $('hud-sub').textContent = `❤️ ${Math.round(s.health)}  🍗 ${s.food}  ${s.hand ? '✋ ' + nice(s.hand.name) : ''}`
+  // body
+  setBar('health', s.health, 20); setBar('food', s.food, 20); setBar('air', Math.max(0, s.air), 20)
+  $('f-health').style.background = s.health <= 6 ? '#ff3b3b' : 'var(--red)'
+  const chip = (it) => it ? `<span style="display:inline-flex;align-items:center;gap:5px"><span class="chip" style="width:12px;height:12px;background:${it.c}"></span>${esc(nice(it.name))}</span>` : '<span style="color:#8b95a5">nothing</span>'
+  $('h-main').innerHTML = chip(s.hand); $('h-off').innerHTML = chip(s.offhand); $('h-xp').textContent = s.xp
+  // where
+  $('w-pos').textContent = `${Math.floor(s.bot.x)}, ${Math.floor(s.bot.y)}, ${Math.floor(s.bot.z)}`
+  $('w-place').textContent = [s.underground ? 'underground' : s.bot.inWater ? 'in water' : 'outside', nice(s.biome || '')].filter(Boolean).join(' · ')
+  $('w-weather').textContent = s.thunder ? '⛈️ thunder' : s.rain ? '🌧️ rain' : 'clear'
+  if (s.house) {
+    const c = { x: s.house.x0 + 2, y: s.house.y + 1, z: s.house.z0 + 2 }
+    const d = Math.round(Math.hypot(c.x - s.bot.x, c.z - s.bot.z))
+    $('w-home').textContent = `${c.x}, ${c.y}, ${c.z} (${d} away)${s.house.built ? '' : ' · half built'}`
+    $('w-bed').textContent = s.house.bed ? 'yes, in the house' : 'not yet'
+  } else { $('w-home').textContent = 'no house yet'; $('w-bed').textContent = '-' }
+  // inventory: one tile per kind of item (counts added up), most first
+  const sum = new Map()
+  for (const it of s.inventory) { const o = sum.get(it.name) || { name: it.name, count: 0, c: it.c }; o.count += it.count; sum.set(it.name, o) }
+  const items = [...sum.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+  $('inv').innerHTML = items.length ? items.map((it) => `<div class="item${(lastInv.get(it.name) || 0) < it.count && lastInv.size ? ' new' : ''}" title="${esc(nice(it.name))}"><span class="chip" style="background:${it.c}"></span><span class="t">${esc(nice(it.name))}</span><span class="n">${it.count}</span></div>`).join('') : '<div class="empty">Nothing yet</div>'
+  lastInv = new Map(items.map((it) => [it.name, it.count]))
+  $('inv-count').textContent = `${s.inventory.length} of 36 slots`
+  // around it
+  const near = s.near.filter((e) => e.kind !== 'projectile').slice(0, 12)
+  $('near').innerHTML = near.length ? near.map((e) => `<div class="row"><span class="tag ${e.kind}">${e.kind === 'hostile' ? 'monster' : e.kind}</span>${esc(e.kind === 'item' ? nice(e.item || 'item') : nice(e.name))}<span class="d">${e.d} m</span></div>`).join('') : '<div class="empty">Nothing close</div>'
+  // events
+  const evs = (s.events || []).slice(-60).reverse()
+  const key = evs.length + ':' + (evs[0] ? evs[0].t + evs[0].text : '')
+  if (key !== lastEventsKey) {
+    lastEventsKey = key
+    $('events').innerHTML = evs.length ? evs.map((e) => {
+      const cls = /died|couldn't|can't|refused|failed|giving up|stuck|wrong/i.test(e.text) ? 'bad' : /fight|running away|monster|zombie|skeleton|creeper/i.test(e.text) ? 'fight' : /done|made|got |killed|built|sleeping/i.test(e.text) ? 'good' : ''
+      return `<div class="ev ${cls}"><span class="t">${esc(e.t)}</span><span>${esc(e.text)}</span></div>`
+    }).join('') : '<div class="empty">Nothing yet</div>'
+  }
+}
+
+// ================= talking to the bot =================
+async function pollState () {
+  try { applyState(await (await fetch('/api/state')).json()) } catch (err) { applyState({ connected: false }) }
+}
+let worldAt = 0
+async function pollWorld () {
+  try {
+    const w = await (await fetch('/api/world')).json()
+    if (w.origin && w.at !== worldAt) { worldAt = w.at; world = w; buildWorld() }
+  } catch (err) { /* try again */ }
+}
+setInterval(pollState, 350)
+setInterval(pollWorld, 2000)
+pollState(); pollWorld()
+// The camera keeps the distance you chose, but comes closer when a wall or hill would hide the bot
+// (like in games). Leaves, glass and water don't count.
+let wantDist = null
+let blockedAt = Infinity; let lastRay = 0
+const ray = new THREE.Raycaster()
+function cameraCollide (now) {
+  const dir = camera.position.clone().sub(controls.target)
+  const d = dir.length(); dir.normalize()
+  if (now - lastRay > 120) {
+    lastRay = now
+    ray.set(controls.target, dir); ray.far = d
+    const solid = worldGroup.children.filter((m) => m.userData.solid)
+    const hit = ray.intersectObjects(solid, false).find((h) => h.distance > 0.6 && h.point.y < clipPlane.constant)
+    blockedAt = hit ? hit.distance : Infinity
+  }
+  if (blockedAt < d) camera.position.copy(controls.target).addScaledVector(dir, Math.max(2.2, blockedAt - 0.4))
+}
+let last = performance.now()
+function frame (now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now
+  updateScene(dt)
+  // back to the chosen distance first, so pulling in for a wall doesn't stick
+  if (wantDist) { const dir = camera.position.clone().sub(controls.target).normalize(); camera.position.copy(controls.target).addScaledVector(dir, wantDist) }
+  controls.update()
+  wantDist = camera.position.distanceTo(controls.target)
+  cameraCollide(now)
+  renderer.render(scene, camera)
+  requestAnimationFrame(frame)
+}
+requestAnimationFrame(frame)
+</script>
+</body>
+</html>

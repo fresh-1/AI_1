@@ -9,6 +9,32 @@ itself a small house with a bed, fights monsters like a player (with a shield), 
 2. Double-click `start-v2.bat`. A black window opens and AIBotV2 joins the server (localhost:25566).
 3. To stop the bot, close that window.
 
+## Watch it in the browser (dashboard)
+
+While the bot runs you can watch it live in your web browser: a 3D view of the bot and the world around
+it, and a panel with its health, food, air, what it is doing, its items, what is near it and what happened.
+
+1. Start the bot (see above) and wait until the black window says `[dashboard] open http://localhost:3000`.
+2. Open Chrome or Edge.
+3. Click the address bar at the top, type `localhost:3000` and press Enter.
+4. The page opens. Left: the 3D view. Right: the status panel.
+
+In the 3D view:
+- **Drag** with the left mouse button to turn around the bot. **Right-drag** to move sideways. **Mouse wheel** to zoom.
+- **Follow** (on): the camera stays with the bot. Turn it off to look around freely.
+- **Cut roof**: when the bot is in a cave, hides the rock above its head so you can see it.
+- **Shadows**: turn off if the page is slow on your PC.
+- **Names**: the names over the bot, players and animals.
+- **Top view**: look straight down. **＋ / －**: zoom.
+- The yellow beam shows where it is walking to. The purple box is its house.
+
+Good to know:
+- The page only works on this PC, and it only watches: it can't give the bot orders (use the game chat).
+- If the bot stops, the page says "The bot isn't running" and connects again by itself when it is back.
+- The blocks are drawn from what the bot knows, with made-up looks (not real Minecraft textures).
+- Another port: put `"dashPort": 3001` in config.json, then open `localhost:3001`.
+- If the page says three.js is missing: open a terminal in this folder and run `npm install` once.
+
 ## Chat commands (type them in Minecraft chat)
 
 - `come` - walks to you
