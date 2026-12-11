@@ -169,6 +169,7 @@ async function main () {
     const queue = (TASKS[task].then || []).slice()
     const notes = []; const evDone = new Set(); let pit = null
     let smeltUntil = 0 // standing at its furnace is not being stuck
+    let homeUntil = 0; let homeSeen = 0 // nor is sitting at home at night
     let deaths = 0; let stuckFor = 0; let stuckTimes = 0; let last = pos; let minH = 20; let nightUntil = 0; let thunderUntil = 0
     let outcome = 'timeout'
     let doneAt = 0
@@ -209,13 +210,15 @@ async function main () {
       if (m) {
         const p = { x: Number(m[1]), y: Number(m[2]), z: Number(m[3]) }
         const moved = Math.hypot(p.x - last.x, p.y - last.y, p.z - last.z)
-        const resting = nightUntil || thunderUntil || Date.now() < smeltUntil
+        const resting = nightUntil || thunderUntil || Date.now() < smeltUntil || Date.now() < homeUntil
         if (moved < 1 && !resting) stuckFor += 2; else stuckFor = 0
         if (stuckFor === 60) { stuckTimes++; notes.push(`stuck 60s at ${p.x.toFixed(0)} ${p.y.toFixed(0)} ${p.z.toFixed(0)}`); log(`  STUCK 60s at ${p.x.toFixed(0)} ${p.y.toFixed(0)} ${p.z.toFixed(0)}`) }
         last = p
         if (task !== 'come' && (Math.hypot(p.x - pos.x, p.z - pos.z) > 15 || secs % 20 < 2)) { send(`tp TestPlayer ${p.x.toFixed(1)} ${(p.y + 25).toFixed(1)} ${p.z.toFixed(1)}`); pos = p } // (for 'come' the tester stays on the ground)
       }
-      const reply = replies[replies.length - 1] || ''
+      // the job's own answer may not be the last line (e.g. "Done! ..." then "Going home for the night.")
+      const reply = [...replies].reverse().find((m) => TASKS[task].done.test(m) || (TASKS[task].skip && TASKS[task].skip.test(m)) || /couldn't|Done!|Got food|some food/.test(m)) || replies[replies.length - 1] || ''
+      { const n = replies.filter((m) => /Going home (to sleep|for the night)/.test(m)).length; if (n > homeSeen) { homeSeen = n; homeUntil = Date.now() + 240000 } }
       { const sm = reply.match(/Smelting (\d+)/); if (sm) smeltUntil = Date.now() + (+sm[1]) * 11000 + 15000 }
       if (TASKS[task].done.test(reply) || /Got food|some food|Done!/.test(reply)) {
         if (queue.length && !/Got \d+ wood|I got \d+ wood/.test(reply)) { const next = queue.shift(); replies.length = 0; log(`  next job: ${next}`); tester.chat(next); continue }
@@ -232,6 +235,18 @@ async function main () {
       const at = arrived || last
       const off = Math.hypot(at.x - (target.x + 0.5), at.z - (target.z + 0.5))
       if (off > 4) outcome = `said it arrived but is ${off.toFixed(1)} blocks off`
+    }
+    // after a wood job it goes back to trees it left half cut: give it up to 3 min, until it stops cutting for 30 s
+    if (/wood|house|life/.test(task) && outcome === 'done') {
+      const clock = () => new Date().toTimeString().slice(0, 8)
+      const lastCut = () => { const ls = fs.readFileSync(BOTLOG, 'utf8').split('\n').filter((l) => l.includes('[debug] cut ')); return ls.length ? ls[ls.length - 1].slice(1, 9) : '' }
+      const t0 = Date.now()
+      while (Date.now() - t0 < 180000) {
+        await sleep(5000)
+        const lc = lastCut(); const now = clock()
+        const ago = lc ? (Date.parse(`1970-01-01T${now}Z`) - Date.parse(`1970-01-01T${lc}Z`)) / 1000 : 999
+        if (ago > 30) break
+      }
     }
     // trees it cut: nothing left of them (no stump below, no logs floating above)
     try {

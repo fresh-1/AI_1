@@ -954,7 +954,22 @@ async function getOutOfLiquid (j) {
       }
     }
   }
-  if (!best) { log('In water/lava and no dry land close by: swimming up'); return false }
+  if (!best) {
+    // water in a pit (walls all round, no shore within 24): at the top of the water, next to a wall,
+    // dig steps up out of it (never in lava; not when it would dig into a cave, sand or more water)
+    if (!inLava() && !eyesInWater(bot.entity.position) && Date.now() - lastPitClimb > 20000) {
+      lastPitClimb = Date.now()
+      const wall = SIDES.some(([dx, dz]) => solid(at(feetPos(), dx, 0, dz)))
+      if (wall) {
+        log('In water in a pit with no shore: digging steps up out of it')
+        const y0 = feetPos().y
+        await digStairsUp(y0 + 12)
+        if (feetPos().y > y0 && !inWater()) return true
+      }
+    }
+    log('In water/lava and no dry land close by: swimming up')
+    return false
+  }
   log(`Getting out of ${inLava() ? 'lava' : 'water'} to ${fmt(best)}`)
   bot.pathfinder.setGoal(null)
   const until = Date.now() + 12000 + Math.max(0, me.distanceTo(best) - 8) * 1000 // further out: more time
@@ -1313,7 +1328,7 @@ function treeLogs (base) {
     out.push(b)
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
       const q = p.offset(dx, dy, dz)
-      if (Math.abs(q.x - base.x) > 6 || Math.abs(q.z - base.z) > 6 || q.y < base.y || q.y > base.y + 30) continue
+      if (Math.abs(q.x - base.x) > 6 || Math.abs(q.z - base.z) > 6 || q.y < base.y - 2 || q.y > base.y + 30) continue // (on a slope a root log can sit below the base)
       const k = q.toString()
       if (seen.has(k)) continue
       seen.add(k)
@@ -1397,6 +1412,8 @@ async function pickUpItems (p, j, radius = 8) {
   }
 }
 let pickMoves = null
+let lastPitClimb = 0
+let unfinishedTrees = [] // { base, t, tries }: trees it was cutting when it got stopped (monsters, night, "stop")
 const cutLogs = new Map() // logs it cut in the last 10 minutes (position -> time)
 async function cutLog (b) {
   await holdBestToolFor(b)
@@ -1465,6 +1482,22 @@ async function chopTree (base, j) {
       await comeDown(startY, j, base)
     } finally { j.upATree = false }
   }
+  // logs still high up (a climb that got refused half way): back to the trunk and climb again, twice more
+  for (let again = 0; again < 2 && !j.cancelled; again++) {
+    const high = treeLogs(base).filter((b) => b.position.y - base.y >= 5)
+    if (!high.length || !hasBuildBlocks()) break
+    log(`${high.length} logs still high up: climbing again`)
+    await goTo({ x: base.x, y: base.y, z: base.z }, j, 1, 2).catch(() => {})
+    if (!atTrunk()) break
+    const topY = Math.max(...high.map((b) => b.position.y))
+    const startY = feetPos().y
+    j.upATree = true
+    try {
+      await climbUp(j, Math.min(12, topY - startY), topY - 3)
+      for (const b of treeLogs(base).sort((a, c) => c.position.y - a.position.y)) { if (j.cancelled) break; if (inReach(b)) await cutLog(b).catch(() => {}) }
+      await comeDown(startY, j, base)
+    } finally { j.upATree = false }
+  }
   // anything left that it can reach now
   for (const b of treeLogs(base)) if (!j.cancelled && inReach(b) && !underPlayer(b.position)) await cutLog(b).catch(() => {})
   // branch logs still up there out of reach: walk under each and cut it from below (low ones), or
@@ -1498,7 +1531,15 @@ async function getWood (want, j) {
   const started = Date.now()
   while (!j.cancelled && logCount() < goal && Date.now() - started < 300000) {
     await sleep(20)
-    let base = findTree()
+    // a tree it was cutting when something stopped it (monsters, night, a "stop"): finish that one first,
+    // so no half tree is left hanging in the air
+    let base = null
+    unfinishedTrees = unfinishedTrees.filter((u) => Date.now() - u.t < 900000 && u.tries < 3 && (!bot.blockAt(u.base.offset(0, 1, 0)) || treeLogs(u.base).length > 0))
+    const me0 = bot.entity.position
+    const u = unfinishedTrees.filter((t) => t.base.distanceTo(me0) < 64 && (weapon() || !mobsNear(64, FIGHT).some((e) => e.position.distanceTo(t.base) < 16)))
+      .sort((a, b) => a.base.distanceTo(me0) - b.base.distanceTo(me0))[0]
+    if (u) { base = u.base; u.tries++; log(`Finishing the tree I started at ${fmt(base)}`) }
+    if (!base) base = findTree()
     // none in sight: walk off up to 3 times (about 50 blocks each, a different way each time) and look again
     for (let hop = 0; !base && hop < 3 && !j.cancelled; hop++) {
       if (hop === 0) bot.chat('No trees right here: looking further away.')
@@ -1508,10 +1549,27 @@ async function getWood (want, j) {
       base = findTree()
     }
     if (!base) { bot.chat('No trees near me (64 blocks).'); return false }
+    if (!unfinishedTrees.some((t) => t.base.equals(base))) unfinishedTrees.push({ base, t: Date.now(), tries: 0 })
     const got = await chopTree(base, j)
+    if (!j.cancelled && (got <= 0 || treeLogs(base).length === 0)) unfinishedTrees = unfinishedTrees.filter((t) => !t.base.equals(base))
     if (got <= 0 && !j.cancelled) badTrees.set(`${base.x},${base.y},${base.z}`, { t: Date.now(), logs: treeLogCount(base) })
   }
   return logCount() >= goal
+}
+// After a wood job (once it has answered): trees it left half cut (chased off by monsters) don't stay
+// hanging in the air. At most 3 minutes; never to a tree with monsters at it when it has no weapon.
+async function tidyTrees (j) {
+  const tidyUntil = Date.now() + 180000
+  while (!j.cancelled && Date.now() < tidyUntil) {
+    const me = bot.entity.position
+    const t = unfinishedTrees.filter((u) => Date.now() - u.t < 900000 && u.tries < 3 && u.base.distanceTo(me) < 96 && treeLogs(u.base).length > 0 &&
+      (weapon() || !mobsNear(64, FIGHT).some((e) => e.position.distanceTo(u.base) < 16))).sort((a, b) => a.base.distanceTo(me) - b.base.distanceTo(me))[0]
+    if (!t) break
+    t.tries++
+    log(`Going back to finish the tree I left at ${fmt(t.base)}`)
+    const got = await chopTree(t.base, j)
+    if (!j.cancelled && (got <= 0 || treeLogs(t.base).length === 0)) unfinishedTrees = unfinishedTrees.filter((u) => u !== t)
+  }
 }
 
 
@@ -1851,12 +1909,14 @@ async function placeAt (p, itemName) {
   for (let tries = 0; tries < 3; tries++) {
     const it = bot.inventory.items().find((i) => i.name === itemName)
     if (!it) return false
+    // each solid neighbour in turn (one side can be refused where another works)
     for (const [dx, dy, dz] of faces) {
       const ref = bot.blockAt(p.offset(dx, dy, dz))
-      if (!solid(ref) || /_door$|chest|crafting_table/.test(ref.name)) continue
-      try { await bot.equip(it, 'hand'); await bot.lookAt(p.offset(0.5, 0.5, 0.5), true); await bot.placeBlock(ref, new Vec3(-dx, -dy, -dz)) } catch (e) {}
-      if (await waitFor(() => { const b = bot.blockAt(p); return b && b.boundingBox !== 'empty' || /_door$|_fence$/.test((b || {}).name || '') }, 1200)) return true
-      break
+      if (!solid(ref) || /_door$|chest|crafting_table|_bed$/.test(ref.name)) continue
+      let why = ''
+      try { await bot.equip(it, 'hand'); await bot.lookAt(p.offset(0.5, 0.5, 0.5), true); await bot.placeBlock(ref, new Vec3(-dx, -dy, -dz)) } catch (e) { why = e.message }
+      if (await waitFor(() => { const b = bot.blockAt(p); return b && b.boundingBox !== 'empty' || /_door$|_fence$/.test((b || {}).name || '') }, 800)) return true
+      if (process.env.BOT_DEBUG) log(`[debug] place ${itemName} at ${fmt(p)} against ${ref.name} ${dx},${dy},${dz}: ${why || 'not there'}`)
     }
     await sleep(300)
   }
@@ -2414,6 +2474,13 @@ let survivalJob = null // can be cancelled by a player's command (hunting only)
 let pausedCmd = null // the command it was doing before, to start again after
 let lastCmd = null // the command being started (set by runCommand)
 function runCommand (who, word, args) {
+  // busy staying alive (running from monsters, fighting, getting out of water): the order waits for
+  // that to end (two things steering it at once got it killed). Night at home doesn't hold orders up.
+  if (surviving && surviving !== 'home' && !/^(stop|where|help|_\w+)$/.test(word)) {
+    pausedCmd = { who, word, args }
+    log(`Order "${word}" waits: I'm busy (${surviving})`)
+    return Promise.resolve()
+  }
   lastCmd = { who, word, args }
   return Promise.resolve(commands[word](who, args)).catch((err) => log(`Command failed: ${err.message}`))
 }
@@ -2913,12 +2980,16 @@ let leaveFails = 0
 // one over its head), then jumps up onto the step. Only natural ground, never into water, lava or sand.
 async function digStairsUp (topY) {
   log('Digging steps up out of the hole')
+  let lastStep = null
   const ok = (b) => !b || b.boundingBox === 'empty' || (NATURAL.test(b.name) && b.diggable)
   const wet = (b) => b && (isWater(b) || isLava(b) || /sand|gravel|powder/.test(b.name))
   for (const [dx, dz] of SIDES) {
     let guard = 0
     while (feetPos().y < topY && guard++ < 8) {
       const f = feetPos()
+      // (a monster close, or moved somewhere else, e.g. teleported: stop, staying alive comes first)
+      if (mobsNear(10, FIGHT).length || (lastStep && f.distanceTo(lastStep) > 3)) { log('Stopped digging steps'); return false }
+      lastStep = f
       const step = f.offset(dx, 0, dz)
       const cells = [f.offset(0, 2, 0), step.offset(0, 1, 0), step.offset(0, 2, 0)]
       const around = [...cells, step.offset(0, 3, 0), step.offset(dx, 1, dz), step.offset(dx, 2, dz)].map((c) => bot.blockAt(c))
@@ -3033,16 +3104,19 @@ async function surviveTick () {
   }
   // 1b. scared off with bare hands and it has the wood: make a wooden axe right away (the axe is its
   //     weapon: 2 logs make a table, sticks and the axe), with no monster close
-  if (!weapon() && Date.now() - lastScare < 180000 && mobsNear(24, FIGHT).length === 0 && !swordFailed &&
+  if (!weapon() && Date.now() - lastScare < 180000 && mobsNear(32, FIGHT).length === 0 && !swordFailed &&
       countItem(/_log$/) * 4 + countItem(/_planks$/) >= (hasItem('crafting_table') ? 5 : 9) && bot.entity.onGround && !inWater()) {
     takeOver('weapon')
     survivalJob = { cancelled: false }
+    // (crafting takes about 15 s: a zombie walks 30 blocks in that time, so it checks between steps)
+    const close = () => { if (mobsNear(12, FIGHT).length) throw new Error('a monster is coming') }
     try {
-      await makeSticks(2)
-      await makePlanks(3 + (hasItem('crafting_table') ? 0 : 4))
-      await atTable(survivalJob, async (table) => { await craftItem('wooden_axe', 1, table) })
+      await makeSticks(2); close()
+      if (!hasItem('crafting_table')) { await makePlanks(4); await craftItem('crafting_table', 1); close() }
+      await planksOfOneKind(3); close()
+      await atTable(survivalJob, async (table) => { close(); await craftItem('wooden_axe', 1, table) })
       if (weapon()) { log('Made a wooden axe to fight with'); bot.chat('Made a wooden axe.') }
-    } catch (e) { log(`Couldn't make an axe: ${e.message}`); swordFailed = true; setTimeout(() => { swordFailed = false }, 60000) }
+    } catch (e) { log(`Couldn't make an axe: ${e.message}`); if (!/monster is coming/.test(e.message)) { swordFailed = true; setTimeout(() => { swordFailed = false }, 60000) } else lastScare = Date.now() }
     giveBack()
     return
   }
@@ -3146,6 +3220,7 @@ const commands = {
     const ok = await getWood(n, j)
     if (j.cancelled) return
     bot.chat(ok ? `Got ${logCount() - before} wood. I have ${logCount()} logs now.` : `I got ${logCount() - before} wood (I have ${logCount()}).`)
+    await tidyTrees(j)
     if (job === j) job = null
   },
   iron: async (who) => {
@@ -3161,6 +3236,7 @@ const commands = {
     j.who = who
     bot.chat('Building a house.')
     try { await buildHouse(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't finish the house: ${e.message}.`) }
+    if (!j.cancelled) await tidyTrees(j)
     if (job === j) job = null
   },
   bed: async (who) => {
