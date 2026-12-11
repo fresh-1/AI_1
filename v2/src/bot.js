@@ -2437,6 +2437,8 @@ async function stairDigTo (p, j, canMine) {
       bot.setControlState('forward', false)
       if (!there) continue
       await centerOnBlock(dest, 800)
+      // a torch on the step behind it, every 6 steps down (light for the way back, no monsters spawning)
+      if (down && steps % 6 === 5 && countItem('torch') && covered(f)) { if (await placeTorch(f)) log(`Torch on my steps at ${fmt(f)}`) }
       lastDir = [dx, dz]
       done = true
       break
@@ -2507,6 +2509,8 @@ async function mineOre (re, itemRe, want, j, what, maxMs = 360000) {
   if (!groundSnap || groundSnap.start.distanceTo(start) > 8 || Date.now() - groundSnap.t > 1800000) snapGround(start)
   const started = Date.now()
   let fails = 0
+  // torches for the way down, if it has coal (no charcoal trip for this)
+  if (countItem('torch') < 8 && countItem(/^(coal|charcoal)$/)) await makeTorches(j, 8, false).catch((e) => log(`Torches: ${e.message}`))
   while (!j.cancelled && countItem(itemRe) < want && Date.now() - started < maxMs && fails < 6) {
     await sleep(20)
     if (!(await ensurePickaxe(j))) { log('No pickaxe to mine with'); break }
@@ -2698,26 +2702,34 @@ async function useFurnace (j, fb, input, n) {
   } finally { f.close() }
   return got
 }
-async function cookFood (j) {
-  if (!rawFoodCount()) return 0
-  let fb = null; let carried = false
+// the furnace to use: the house one (put there the first time), or one it carries / makes, placed beside it
+async function furnaceToUse (j) {
   if (houseFurnaceNear()) {
     const plan = housePlan(house)
-    if (!(await enterHouse(j))) { if (j.cancelled) return 0; throw new Error("I couldn't get into my house to use the furnace") }
+    if (!(await enterHouse(j))) { if (j.cancelled) return null; throw new Error("I couldn't get into my house to use the furnace") }
     if ((bot.blockAt(plan.furnace) || {}).name !== 'furnace') {
       await makeFurnace(j)
-      if (j.cancelled) return 0
+      if (j.cancelled) return null
       if (!inHouse()) await enterHouse(j)
       if (!(await placeAt(plan.furnace, 'furnace'))) throw new Error("I couldn't put a furnace in my house")
       log('Put a furnace in my house')
     }
-    fb = bot.blockAt(plan.furnace)
-  } else {
-    await makeFurnace(j)
-    if (j.cancelled) return 0
-    fb = await placeNearMe('furnace'); carried = true
+    return { fb: bot.blockAt(plan.furnace), carried: false }
   }
-  if (j.cancelled) return 0
+  await makeFurnace(j)
+  if (j.cancelled) return null
+  return { fb: await placeNearMe('furnace'), carried: true }
+}
+async function putFurnaceAway (fb, j) {
+  await holdBestToolFor(fb)
+  await bot.dig(bot.blockAt(fb.position), true).catch(() => {})
+  await pickUpItems(fb.position.offset(0.5, 0, 0.5), j, 4)
+}
+async function cookFood (j) {
+  if (!rawFoodCount()) return 0
+  const got = await furnaceToUse(j)
+  if (!got || j.cancelled) return 0
+  const { fb, carried } = got
   let total = 0
   try {
     for (const it of rawFood()) {
@@ -2728,13 +2740,88 @@ async function cookFood (j) {
       total += await useFurnace(j, bot.blockAt(fb.position), it.name, n)
     }
   } finally {
-    if (carried) {
-      await holdBestToolFor(fb)
-      await bot.dig(bot.blockAt(fb.position), true).catch(() => {})
-      await pickUpItems(fb.position.offset(0.5, 0, 0.5), j, 4)
-    }
+    if (carried) await putFurnaceAway(fb, j)
   }
   return total
+}
+// ---------- torches ----------
+// A torch is a stick and a coal (or charcoal): 4 torches. No coal: logs burnt into charcoal in a furnace.
+// It lights its house (one inside, two by the door, one at each outside corner) and puts torches down in
+// the steps it digs underground (one every 6 steps).
+const TORCH = /^(torch|wall_torch)$/
+async function makeTorches (j, want, charcoalOk = true) {
+  const need = () => Math.ceil(Math.max(0, want - countItem('torch')) / 4)
+  if (!need()) return true
+  let coal = countItem(/^(coal|charcoal)$/)
+  if (coal < need() && charcoalOk && !j.cancelled) {
+    const n = need() - coal
+    if (logCount() < n + 1) { bot.chat('Getting wood for charcoal.'); await getWood(n + 1 - logCount() + 1, j) }
+    if (j.cancelled) return false
+    const log1 = bot.inventory.items().find((i) => /_log$/.test(i.name))
+    if (!log1) throw new Error('I have no logs to make charcoal')
+    const got = await furnaceToUse(j)
+    if (!got || j.cancelled) return false
+    try {
+      // fuel: planks from one more log (keeps the logs for burning into charcoal)
+      if (!countItem(/^(coal|charcoal)$/) && countItem(/_planks$/) < Math.ceil(n / 1.5)) await makePlanks(Math.ceil(n / 1.5))
+      log(`Making ${n} charcoal`)
+      await useFurnace(j, bot.blockAt(got.fb.position), bot.inventory.items().find((i) => /_log$/.test(i.name)).name, n)
+    } finally { if (got.carried) await putFurnaceAway(got.fb, j) }
+    coal = countItem(/^(coal|charcoal)$/)
+  }
+  const times = Math.min(need(), coal)
+  if (!times) return countItem('torch') > 0
+  if (countItem('stick') < times) await makeSticks(times)
+  await craftItem('torch', times)
+  await waitFor(() => countItem('torch') >= want || countItem('torch') >= times * 4, 3000)
+  return countItem('torch') >= want
+}
+// a torch in cell p, standing on the block below it (or on a wall next to it)
+async function placeTorch (p) {
+  const cur = bot.blockAt(p)
+  if (!cur) return false
+  if (TORCH.test(cur.name)) return true
+  if (cur.boundingBox !== 'empty' || isWater(cur) || isLava(cur)) return false
+  for (const [dx, dy, dz] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
+    const ref = bot.blockAt(p.offset(dx, dy, dz))
+    if (!solid(ref) || /_door$|chest|crafting_table|_bed$|furnace|_fence|leaves|glass/.test(ref.name)) continue
+    const it = bot.inventory.items().find((i) => i.name === 'torch')
+    if (!it) return false
+    handsBusy++
+    try {
+      await bot.equip(it, 'hand')
+      await bot.lookAt(p.offset(0.5 + dx * 0.5, 0.5 + dy * 0.5, 0.5 + dz * 0.5), true)
+      await bot.placeBlock(ref, new Vec3(-dx, -dy, -dz))
+    } catch (e) {} finally { handsBusy-- }
+    if (await waitFor(() => TORCH.test((bot.blockAt(p) || {}).name || ''), 1000)) return true
+  }
+  return false
+}
+function houseTorchSpots () {
+  const h = house
+  return [new Vec3(h.x0 + 2, h.y + 1, h.z0 + 3), // inside, between the table and the chest
+    new Vec3(h.x0 + 1, h.y + 1, h.z0 - 1), new Vec3(h.x0 + 3, h.y + 1, h.z0 - 1), // either side of the door, outside
+    new Vec3(h.x0 - 1, h.y + 1, h.z0 - 1), new Vec3(h.x0 + 5, h.y + 1, h.z0 - 1), new Vec3(h.x0 - 1, h.y + 1, h.z0 + 5), new Vec3(h.x0 + 5, h.y + 1, h.z0 + 5)]
+}
+const houseLit = () => house && house.built && houseTorchSpots().every((p) => { const b = bot.blockAt(p); return !b || TORCH.test(b.name) || b.boundingBox !== 'empty' })
+async function lightHouse (j) {
+  if (!house || !house.built) throw new Error('I have no house yet (say: build house)')
+  const spots = houseTorchSpots().filter((p) => !TORCH.test((bot.blockAt(p) || {}).name || ''))
+  if (!spots.length) return 0
+  if (countItem('torch') < spots.length) await makeTorches(j, spots.length + 8)
+  if (j.cancelled) return 0
+  let n = 0
+  // inside first, then round the outside
+  for (const p of spots) {
+    if (j.cancelled || !countItem('torch')) break
+    const inside = p.x > house.x0 && p.x < house.x0 + 4 && p.z > house.z0 && p.z < house.z0 + 4
+    if (inside) { if (!(await enterHouse(j))) continue } else {
+      await leaveHouse(j)
+      if (bot.entity.position.distanceTo(p.offset(0.5, 0, 0.5)) > 3.5) await goTo({ x: p.x, y: p.y, z: p.z }, j, 2, 2).catch(() => {})
+    }
+    if (await placeTorch(p)) n++; else log(`Couldn't put a torch at ${fmt(p)}`)
+  }
+  return n
 }
 async function cookJob (j, quiet = false) {
   const n = rawFoodCount()
@@ -2748,8 +2835,8 @@ async function cookJob (j, quiet = false) {
 // What it keeps on it: tools, weapon, shield, armour, food, a crafting table, saplings, and a few of the
 // blocks and wood it uses all the time. Everything else goes into the chest in its house.
 const KEEP = [
-  [/_(pickaxe|axe|sword|shovel|hoe)$|^shield$|_(helmet|chestplate|leggings|boots)$|^crafting_table$|^shears$|^flint_and_steel$|^bucket$|_bed$/, Infinity],
-  [/_sapling$/, Infinity], [/_log$/, 8], [/_planks$/, 16], [/^stick$/, 8], [/^(cobblestone|cobbled_deepslate|dirt)$/, 32], [/^torch$/, Infinity]
+  [/_(pickaxe|axe|sword|shovel|hoe)$|^shield$|^bow$|_(helmet|chestplate|leggings|boots)$|^crafting_table$|^shears$|^flint_and_steel$|^bucket$|_bed$/, Infinity],
+  [/_sapling$/, Infinity], [/^(coal|charcoal)$/, 16], [/^(arrow|spectral_arrow)$/, Infinity], [/^(string|feather|flint)$/, 16], [/_log$/, 8], [/_planks$/, 16], [/^stick$/, 8], [/^(cobblestone|cobbled_deepslate|dirt)$/, 32], [/^torch$/, Infinity]
 ]
 function keepCount (name) {
   if (bot.registry.foodsByName[name]) return Infinity
@@ -3068,6 +3155,128 @@ const HOSTILE = /^(zombie|husk|drowned|zombie_villager|skeleton|stray|bogged|par
 // - crowded (2+ monsters close): sprinting hits instead, to knock them back;
 // - a creeper: one sprinting hit then straight back until charged (the knock-back stops the fuse);
 // - it never steps back or sideways off an edge, into water or next to lava.
+// ---------- bow and arrows ----------
+// It shoots skeletons, creepers, witches and pillagers from 6-26 blocks when it has a bow and arrows, and
+// fights with the axe up close. It never shoots when a player, a villager or a tame or farm animal is near
+// the line of the shot, or a block is in the way (it then walks in as before).
+const SHOOT_AT = /^(skeleton|stray|bogged|parched|pillager|creeper|witch|blaze|zombie|husk|drowned|spider|slime)$/
+const bowReady = () => hasItem('bow') && countItem(/^(arrow|spectral_arrow)$/) > 0
+function aimPoint (mob) {
+  const eye = bot.entity.position.offset(0, 1.62, 0)
+  let target = mob.position.offset(0, (mob.height || 1.8) * 0.6, 0)
+  const flat = Math.hypot(target.x - eye.x, target.z - eye.z)
+  const t = flat / 2.8 // ticks in the air (full draw: about 3 blocks a tick, slowed by the air)
+  const v = mob.velocity || new Vec3(0, 0, 0)
+  target = target.offset(v.x * t, 0, v.z * t)
+  return target.offset(0, 0.025 * t * t, 0) // it drops 0.05 a tick per tick
+}
+function shotClear (mob) {
+  const eye = bot.entity.position.offset(0, 1.62, 0)
+  const to = mob.position.offset(0, (mob.height || 1.8) * 0.6, 0)
+  const line = to.minus(eye); const len = line.norm()
+  if (len < 1) return false
+  const dir = line.scaled(1 / len)
+  // blocks in the way
+  try { const hitBlock = bot.world.raycast(eye, dir, len - 0.5); if (hitBlock && hitBlock.boundingBox === 'block') return false } catch (e) {}
+  // anyone it mustn't hit, near the line (or just behind the target)
+  for (const e of Object.values(bot.entities)) {
+    if (e === mob || e === bot.entity || !e.position) continue
+    if (e.type !== 'player' && HOSTILE.test(e.name || '')) continue
+    if (/^(object|orb|projectile|other)$/.test(e.type || '') || /arrow|item|experience|boat|minecart/.test(e.name || '')) continue
+    const c = e.position.offset(0, (e.height || 1.8) / 2, 0)
+    const k = c.minus(eye).dot(dir)
+    if (k < 0 || k > len + 4) continue
+    const off = c.minus(eye.plus(dir.scaled(k))).norm()
+    if (off < 1.6) return false
+  }
+  return true
+}
+async function shootAt (mob) {
+  const bow = bot.inventory.items().find((i) => i.name === 'bow')
+  if (!bow) return false
+  shield(false)
+  bot.clearControlStates()
+  await bot.equip(bow, 'hand')
+  bot.activateItem()
+  let fired = false
+  try {
+    const t0 = Date.now()
+    while (Date.now() - t0 < 1150) { if (!mob.isValid) break; await bot.lookAt(aimPoint(mob), true).catch(() => {}); await bot.waitForTicks(1) }
+    if (mob.isValid && shotClear(mob)) {
+      await bot.lookAt(aimPoint(mob), true).catch(() => {})
+      bot.deactivateItem(); fired = true
+      await bot.waitForTicks(2)
+    }
+  } finally {
+    // (changing the held item lets the string go without shooting)
+    const w = weapon()
+    if (w) await bot.equip(w, 'hand').catch(() => {}); else if (!fired) bot.deactivateItem()
+  }
+  if (fired && process.env.BOT_DEBUG) log(`[debug] shot an arrow at the ${mob.name} (${bot.entity.position.distanceTo(mob.position).toFixed(1)} away)`)
+  return fired
+}
+// gravel dug again and again until it drops flint (put back each time it drops gravel)
+async function getFlint (want, j) {
+  const g = bot.findBlocks({ matching: bot.registry.blocksByName.gravel.id, maxDistance: 32, count: 20 }).map((p) => bot.blockAt(p)).filter((b) => b && !wetNear(b.position))
+  if (!g.length) return false
+  for (let k = 0; k < 60 && countItem('flint') < want && !j.cancelled; k++) {
+    let b = bot.findBlock({ matching: bot.registry.blocksByName.gravel.id, maxDistance: 32, useExtraInfo: (x) => !wetNear(x.position) })
+    if (!b) {
+      // put a gravel it got back down beside it and dig that
+      if (!hasItem('gravel')) break
+      const q = await placeNearMe('gravel').catch(() => null)
+      if (!q) break
+      b = q
+    }
+    if (!inReach(b)) { if (!(await goTo({ x: b.position.x, y: b.position.y, z: b.position.z }, j, 2, 2).catch(() => false))) { await sleep(200); continue } }
+    b = bot.blockAt(b.position)
+    if (!b || b.name !== 'gravel') continue
+    await holdBestToolFor(b)
+    await bot.dig(b, true).catch(() => {})
+    await pickUpItems(b.position.offset(0.5, 0, 0.5), j, 3)
+  }
+  return countItem('flint') >= want
+}
+async function hunt (re, itemRe, want, j, what) {
+  const started = Date.now()
+  while (countItem(itemRe) < want && Date.now() - started < 120000 && !j.cancelled) {
+    const prey = mobsNear(48, re).filter((e) => !(Date.now() - (ignoreMob.get(e.id) || 0) < 60000))[0]
+    if (!prey) break
+    const r = await fightMob(prey, re.test('chicken') ? 'food' : 'hunt', 56)
+    if (r === 'won') { await sleep(400); await pickUpItems(prey.position.clone(), j, 5) } else ignoreMob.set(prey.id, Date.now())
+    if (r === 'run') break
+  }
+  return countItem(itemRe) >= want
+}
+async function makeBow (j, arrowsWanted = 16) {
+  const say = (t) => { log(t); bot.chat(t) }
+  if (!hasItem('bow')) {
+    if (countItem('string') < 3) {
+      // cobwebs give string when cut with a sword; spiders drop it
+      const webs = bot.findBlocks({ matching: bot.registry.blocksByName.cobweb.id, maxDistance: 24, count: 6 })
+      if (webs.length && hasItem(/_sword$/)) for (const p of webs) { if (countItem('string') >= 3 || j.cancelled) break; await goTo({ x: p.x, y: p.y, z: p.z }, j, 2, 2).catch(() => {}); const b = bot.blockAt(p); if (b && b.name === 'cobweb') { const sw = bot.inventory.items().find((i) => /_sword$/.test(i.name)); await bot.equip(sw, 'hand'); await bot.dig(b, true).catch(() => {}); await pickUpItems(p, j, 3) } }
+      if (countItem('string') < 3) { say('Hunting spiders for string.'); await hunt(/^(spider|cave_spider)$/, 'string', 3, j) }
+      if (j.cancelled) return false
+      if (countItem('string') < 3) throw new Error(`I need 3 string for a bow and have ${countItem('string')}: spiders drop it (they come out at night)`)
+    }
+    if (countItem('stick') < 3) await makeSticks(3)
+    await withTable(j, async (t) => { await craftItem('bow', 1, t) })
+    if (!(await waitFor(() => hasItem('bow'), 3000))) throw new Error("the bow I made didn't arrive")
+  }
+  const crafts = Math.ceil(Math.max(0, arrowsWanted - countItem('arrow')) / 4)
+  if (crafts) {
+    if (countItem('feather') < crafts) { say('Hunting chickens for feathers.'); await hunt(/^chicken$/, 'feather', crafts, j) }
+    if (countItem('flint') < crafts && !j.cancelled) { say('Digging gravel for flint.'); await getFlint(crafts, j) }
+    if (j.cancelled) return false
+    const n = Math.min(crafts, countItem('feather'), countItem('flint'))
+    if (n) {
+      if (countItem('stick') < n) await makeSticks(n)
+      await withTable(j, async (t) => { await craftItem('arrow', n, t) })
+      await waitFor(() => countItem('arrow') >= n * 4, 3000)
+    }
+  }
+  return hasItem('bow') && countItem('arrow') > 0
+}
 async function fightMob (firstMob, why, maxDist = 20, cornered = false) {
   let mob = firstMob
   const w = weapon()
@@ -3144,6 +3353,13 @@ async function fightMob (firstMob, why, maxDist = 20, cornered = false) {
       if (isCreeper && tick - lastHit < cdTicks && d > 4.5) {
         if (manual || bot.pathfinder.goal) { bot.pathfinder.setGoal(null); bot.clearControlStates(); manual = true }
         bot.setControlState('back', d < 6 && safeStep(mob.position.minus(bot.entity.position).scaled(-1 / Math.max(0.1, d))))
+        continue
+      }
+      // a bow and arrows: shoot it from range (not a lit creeper: that one is run from above)
+      if (!animal && d > 6 && d < 26 && SHOOT_AT.test(mob.name) && (ranged || isCreeper || mob.name === 'witch' || d > 9) && bowReady() && shotClear(mob)) {
+        if (manual || bot.pathfinder.goal) { bot.pathfinder.setGoal(null); bot.clearControlStates() }
+        manual = true
+        if (await shootAt(mob)) { noProgress = Date.now(); best = Math.min(best, d) }
         continue
       }
       if (d > 4.5 || !level) {
@@ -3618,12 +3834,14 @@ async function surviveTick () {
 }
 
 const commands = {
-  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, cook, make tools, iron, armour, build house, bed, home, plant trees, store'),
+  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, cook, torches, bow, make tools, iron, armour, build house, bed, home, plant trees, store'),
   make: async (who, args) => {
     if (/^iron$/i.test(args[0] || '') && /^armou?r$/i.test(args[1] || '')) return commands.armour(who)
     if (/^armou?r$/i.test(args[0] || '')) return commands.armour(who)
     if (/^iron$/i.test(args[0] || '')) return commands.iron(who)
     if (/^beds?$/i.test(args[0] || '')) return commands.bed(who)
+    if (/^(bow|arrows?)$/i.test(args[0] || '')) return commands.bow(who)
+    if (/^torch(es)?$/i.test(args[0] || '')) return commands.torches(who)
     if (!/^tools?$/i.test(args[0] || '')) return bot.chat('I can make: tools, iron, armour, bed. Say: make tools')
     const j = newJob('tools')
     j.who = who
@@ -3669,6 +3887,37 @@ const commands = {
     try { await cookJob(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't cook: ${e.message}.`) }
     if (job === j) job = null
   },
+  torches: async (who) => {
+    if (!house || !house.built) {
+      const j = newJob('torches')
+      j.who = who
+      bot.chat('Making torches.')
+      try { await makeTorches(j, 16); if (!j.cancelled) bot.chat(`Done! I have ${countItem('torch')} torches.`) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't make torches: ${e.message}.`) }
+      if (job === j) job = null
+      return
+    }
+    const j = newJob('torches')
+    j.who = who
+    bot.chat('Making torches and lighting up my house.')
+    try {
+      const n = await lightHouse(j)
+      if (!j.cancelled) bot.chat(houseLit() ? `Done! My house is lit (${n} new torches; I have ${countItem('torch')} left).` : `I put up ${n} torches, but some spots are still dark.`)
+    } catch (e) { if (!j.cancelled) bot.chat(`I couldn't light my house: ${e.message}.`) }
+    if (job === j) job = null
+  },
+  torch: (who) => commands.torches(who),
+  bow: async (who) => {
+    const j = newJob('bow')
+    j.who = who
+    bot.chat('Making a bow and arrows.')
+    try {
+      await makeBow(j)
+      if (!j.cancelled) bot.chat(countItem('arrow') ? `Done! I have a bow and ${countItem('arrow')} arrows.` : `I have a bow but no arrows yet (I need feathers from chickens and flint from gravel).`)
+    } catch (e) { if (!j.cancelled) bot.chat(`I couldn't make a bow: ${e.message}.`) }
+    if (job === j) job = null
+  },
+  arrows: (who) => commands.bow(who),
+  light: (who) => commands.torches(who),
   store: async (who) => {
     const j = newJob('store')
     j.who = who
@@ -3716,6 +3965,8 @@ const commands = {
     try { await buildHouse(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't finish the house: ${e.message}.`) }
     if (!j.cancelled) await tidyTrees(j)
     if (!j.cancelled) await plantFarm(j).catch((e) => log(`Planting: ${e.message}`))
+    // torches round the house, when it can make them without a trip (it has torches or coal)
+    if (!j.cancelled && house && house.built && (countItem('torch') >= 7 || countItem(/^(coal|charcoal)$/) >= 2)) await lightHouse(j).catch((e) => log(`Lighting the house: ${e.message}`))
     if (job === j) job = null
   },
   bed: async (who) => {

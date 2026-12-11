@@ -58,6 +58,11 @@ Good to know:
   the first time, beside the door); away from home it uses one it carries, or makes one from 8 cobblestone,
   and picks it up again after. Fuel: coal or charcoal, else planks or logs. `get food` cooks what it
   hunted, and when it has nothing to do and a furnace at hand it cooks raw food by itself.
+- `torches` (or `light`, `make torches`) - makes torches (a stick and a coal, or charcoal it burns from
+  logs in its furnace when it has no coal: 4 torches each) and lights its house: one inside and six
+  outside (beside the door and at the corners). With no house it just makes 16 torches. After `build
+  house` it lights the house by itself when it has coal or torches. When it digs steps down to ore it puts
+  a torch on every 6th step (it makes 8 torches first if it has coal).
 - `build house` - a small wooden house (5x5, walls 3 high, flat roof) all of one kind of wood, with a
   door, 3 fence windows, a chest and a crafting table inside. It gets the wood itself (about 25 logs,
   a few planks spare) if it has too little. While it builds it never uses its planks to bridge water or

@@ -120,6 +120,16 @@ const TESTS = {
     wantInv: { cooked_beef: 2 }, noInv: ['beef'], reply: /Done! I cooked/,
     give: ['stone_axe 1', 'cobblestone 8', 'oak_log 3'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt', 'fill 113 70 18 147 70 52 minecraft:grass_block',
       'kill @e[type=minecraft:cow]', 'summon minecraft:cow 134 71 40', 'summon minecraft:cow 136 71 42', 'summon minecraft:cow 120 71 30', 'summon minecraft:cow 132 71 28'] },
+  // bow: 3 string given; feathers from 3 chickens, flint from a row of gravel; crafts a bow and arrows
+  bow_make: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'make bow', goal: null, check: 'items', area: [113, 147, 18, 52], empty: true, time: 300000,
+    wantInv: { bow: 1, arrow: 4 }, reply: /Done! I have a bow|bow but no arrows/,
+    give: ['string 3', 'oak_log 4', 'stone_axe 1', 'stone_shovel 1'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt', 'fill 113 70 18 147 70 52 minecraft:grass_block',
+      'fill 132 71 40 137 71 40 minecraft:gravel', 'kill @e[type=minecraft:chicken]', 'summon minecraft:chicken 120 71 30', 'summon minecraft:chicken 121 71 44', 'summon minecraft:chicken 138 71 30', 'summon minecraft:chicken 136 71 46'] },
+  // torches: builds a house, then 'torches' with 6 logs: charcoal in the house furnace, 7 torches round the house
+  torch_house: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', then: ['@give oak_log 6', '@give cobblestone 8', 'torches'], goal: null, check: 'items', area: [113, 147, 18, 52], empty: true, time: 480000,
+    wantInv: {}, torchesMin: 7, reply: /Done! My house is lit|still dark/,
+    give: ['oak_log 26', 'stone_axe 1'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
+      'fill 113 70 18 147 70 52 minecraft:grass_block'] },
   // builds a house, then gets wool from the 7 sheep around (6 white; no wool given), makes a bed, and sleeps in it at dusk
   bed: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', then: ['bed'], goal: null, check: 'bed', area: [113, 147, 18, 52], empty: true, time: 540000,
     give: ['oak_log 26'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
@@ -129,6 +139,10 @@ const TESTS = {
   iron: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'iron', goal: null, check: 'iron', area: [113, 147, 18, 52], empty: true, time: 480000,
     give: ['stone_pickaxe 1', 'oak_log 8'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 52 18 147 69 52 minecraft:stone',
       'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 113 66 18 147 69 52 minecraft:dirt', 'fill 132 59 38 133 60 39 minecraft:iron_ore'] },
+  // iron with 2 coal on it: makes 8 torches and puts them on its steps down (and still closes the steps)
+  iron_torch: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'iron', goal: null, check: 'iron', area: [113, 147, 18, 52], empty: true, time: 480000, torchesBelow: 1,
+    give: ['stone_pickaxe 1', 'oak_log 8', 'coal 2'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 52 18 147 69 52 minecraft:stone',
+      'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 113 66 18 147 69 52 minecraft:dirt', 'fill 132 54 38 133 55 39 minecraft:iron_ore'] },
   // iron armour: 27 iron ore in 3 veins underground (24 needed); helmet, chestplate, leggings, boots worn
   armour: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'armour', goal: null, check: 'armour', area: [113, 147, 18, 52], empty: true, time: 1200000,
     give: ['stone_pickaxe 1', 'oak_log 10'], during: [/Mining/, ['time set 1000'], 420000], first: ['time set 1000', 'fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 52 18 147 69 52 minecraft:stone',
@@ -169,6 +183,14 @@ const TESTS = {
   edge_fight: { lane: 'ravine', bot: [80, 71, L('ravine').z0 + 2], say: null, give: ['stone_axe'], check: 'mob', mob: 'zombie', minH: 8, time: 60000, edge: true,
     pre: [`summon minecraft:zombie 92 71 ${L('ravine').z1} ${HELMET}`] },
   // With a shield (Faze allowed /give for this: a shield needs iron, which the bot can't get yet)
+  // bow: skeleton and creeper shot from range (arrows used), then the axe up close
+  bow_skeleton: { lane: 'arena', bot: [74, 71, L('arena').zc], say: null, give: ['stone_axe', 'bow', 'arrow 16'], check: 'mob', mob: 'skeleton', minH: 8, time: 60000, shots: 1,
+    pre: [`summon minecraft:skeleton 92 71 ${L('arena').zc} ${HELMET}`] },
+  bow_creeper: { lane: 'arena', bot: [74, 71, L('arena').zc], say: null, give: ['stone_axe', 'bow', 'arrow 16'], check: 'mob', mob: 'creeper', minH: 12, time: 60000, shots: 1,
+    pre: [`summon minecraft:creeper 90 71 ${L('arena').zc}`] },
+  // a villager in the line of the shot: it must not be hit
+  bow_villager: { lane: 'arena', bot: [74, 71, L('arena').zc], say: null, give: ['stone_axe', 'bow', 'arrow 16'], check: 'mob', mob: 'skeleton', minH: 6, time: 70000, villager: true,
+    pre: [`summon minecraft:skeleton 92 71 ${L('arena').zc} ${HELMET}`, `summon minecraft:villager 83 71 ${L('arena').zc} {NoAI:1b,PersistenceRequired:1b,Invulnerable:0b}`] },
   shield_skeleton: { lane: 'arena', bot: [74, 71, L('arena').zc], say: null, give: ['stone_axe', 'shield'], check: 'mob', mob: 'skeleton', minH: 8, time: 60000,
     pre: [`summon minecraft:skeleton 90 71 ${L('arena').zc} ${HELMET}`] },
   shield_creeper: { lane: 'arena', bot: [76, 71, L('arena').zc], say: null, give: ['stone_axe', 'shield'], check: 'mob', mob: 'creeper', minH: 12, time: 60000,
@@ -374,6 +396,12 @@ async function main () {
       notes.push(`reply: ${lastReply}`)
       if (!ok) pass = false
     }
+    if (t.torchesBelow) {
+      const a = t.area; let k = 0
+      for (let x = a[0]; x <= a[1]; x++) for (let z = a[2]; z <= a[3]; z++) for (let y = 50; y <= 68; y++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && /^(wall_)?torch$/.test(b.name)) k++ }
+      notes.push(`torches underground ${k}`)
+      if (k < t.torchesBelow) pass = false
+    }
     if (t.check === 'items') {
       let invText = ''
       for (let k = 0; k < 4 && !/AIBotV2 has the following entity data: \[/.test(invText); k++) invText = (await query(['data get entity AIBotV2 Inventory'], 1500)).join(' ')
@@ -385,6 +413,7 @@ async function main () {
       if (t.wantBlock && !blocks(t.wantBlock)) bad.push(`no ${t.wantBlock} placed`)
       if (t.noBlock && blocks(t.noBlock)) bad.push(`${t.noBlock} left standing`)
       if (t.reply && !replies.some((m) => t.reply.test(m))) bad.push('no reply ' + t.reply)
+      if (t.torchesMin) { const k = blocks('torch') + blocks('wall_torch'); notes.push(`torches up ${k}`); if (k < t.torchesMin) bad.push(`torches ${k}/${t.torchesMin}`) }
       notes.push(`has ${Object.entries(t.wantInv || {}).map(([n]) => `${n} ${inv[n] || 0}`).join(', ')}`, bad.length ? 'WRONG: ' + bad.join('; ') : 'all ok', `reply: ${lastReply}`)
       if (bad.length) pass = false
     }
@@ -442,6 +471,21 @@ async function main () {
       const left = mobsLeft(); const holes = t.edge ? 0 : holesIn()
       notes.push(`${t.mob}s left ${left}`, `holes ${holes}`)
       if (left || holes) pass = false
+      if (t.shots || t.villager) {
+        let invText = ''
+        for (let k = 0; k < 4 && !/AIBotV2 has the following entity data: \[/.test(invText); k++) invText = (await query(['data get entity AIBotV2 Inventory'], 1500)).join(' ')
+        const m = invText.match(/id: "minecraft:arrow", count: (\d+)/); const arrows = m ? +m[1] : 0
+        notes.push(`arrows shot ${16 - arrows}`)
+        if (t.shots && 16 - arrows < t.shots) pass = false
+      }
+      if (t.villager) {
+        const v = Object.values(tester.entities).find((e) => e.name === 'villager')
+        const hp = v ? (await query([`data get entity @e[type=minecraft:villager,limit=1] Health`], 1200)).join(' ') : ''
+        const h = (hp.match(/has the following entity data: ([\d.]+)f?/) || [])[1]
+        notes.push(v ? `villager health ${h}` : 'VILLAGER GONE')
+        if (!v || (h && +h < 20)) pass = false
+        send(['kill @e[type=minecraft:villager]'])
+      }
       if (t.edge) { const low = Math.min(...trace.map((q) => q.y)); notes.push(low < 70.5 ? `FELL to y ${low.toFixed(1)}` : 'stayed on the ledge'); if (low < 70.5) pass = false }
     }
     if (t.check === 'food') {
