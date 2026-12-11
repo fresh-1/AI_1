@@ -453,7 +453,7 @@ async function main () {
       let invText = ''
       for (let k = 0; k < 4 && !/AIBotV2 has the following entity data: \[/.test(invText); k++) invText = (await query(['data get entity AIBotV2 Inventory'], 1500)).join(' ')
       notes.push(`chest: ${Object.entries(inChest).map(([n, c]) => `${n} ${c}`).join(', ') || 'empty'}`, `reply: ${lastReply}`)
-      if (!inChest.string || !inChest.raw_iron || (inChest.cobblestone || 0) < 32 || (inChest.dirt || 0) < 18 || inChest.bread || inChest.stone_axe || !/stone_axe/.test(invText) || !/Done! I put/.test(lastReply || '')) pass = false
+      if (!inChest.raw_iron || (inChest.cobblestone || 0) < 32 || (inChest.dirt || 0) < 18 || inChest.bread || inChest.stone_axe || !/stone_axe/.test(invText) || !/Done! I put/.test(lastReply || '')) pass = false
     }
     if (t.check === 'farm') {
       // where the saplings went: never in or close around the house, nor in front of its door

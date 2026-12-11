@@ -682,6 +682,9 @@ async function swimAcross (target, j) {
 // target may be a function (for "come": where the player is now).
 async function goTo (where, j, range = 2, maxFails = 6) {
   let fails = 0
+  // inside its house and going somewhere outside: out through the door first (the path-finder doesn't
+  // open doors, and it must never dig or build its way out of its own house)
+  if (house && house.built && inHouse() && where && where.x !== undefined && !(where.x > house.x0 && where.x < house.x0 + 4 && where.z > house.z0 && where.z < house.z0 + 4)) await leaveHouse(j).catch(() => {})
   try {
   while (!j.cancelled) {
     await sleep(20) // never spin without letting the rest of the bot run
