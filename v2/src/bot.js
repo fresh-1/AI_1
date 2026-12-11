@@ -3716,7 +3716,15 @@ bot.once('spawn', () => {
   } catch (e) { log(`The dashboard didn't start: ${e.message}`) }
   // What it says in the game chat goes into the dashboard's list too (once: say() logs it already).
   const chat = bot.chat.bind(bot)
-  bot.chat = (t) => { if (!events.length || events[events.length - 1].text !== String(t).slice(0, 200)) addEvent('💬 ' + t); return chat(t) }
+  let lastSaid = ''; let lastSaidAt = 0
+  bot.chat = (t) => {
+    // the same line again within 30 s (e.g. "Getting 120 wood." each time it goes back to the job after a
+    // fight) is only logged, not said again
+    if (t === lastSaid && Date.now() - lastSaidAt < 30000 && !/Done|Stopped|couldn't/i.test(t)) { log(`(not said again: ${t})`); return }
+    lastSaid = t; lastSaidAt = Date.now()
+    if (!events.length || events[events.length - 1].text !== String(t).slice(0, 200)) addEvent('💬 ' + t)
+    return chat(t)
+  }
   startSurvival()
   startFreezeGuard()
   watchCrits()

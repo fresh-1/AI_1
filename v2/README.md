@@ -72,6 +72,10 @@ Good to know:
   leggings and boots (24 iron). Mined, smelted and crafted the same way as `iron`, then it puts them on.
   It only makes the pieces it doesn't wear yet. If it finds too little iron it makes the most useful
   pieces it can (the chestplate first) and says which.
+- `store` - goes into its house and puts what it doesn't need into its chest. It keeps its tools, weapon,
+  shield, armour, food, saplings, its crafting table, torches, and up to 8 logs, 16 planks, 8 sticks and
+  32 cobblestone/dirt (for building on the way). Everything else (stone and dirt over 32, ores, string,
+  spare doors...) goes in.
 - `plant trees` (or `farm`) - plants saplings on its tree farm near its house: 6 to 20 blocks from it,
   3 apart, never on or next to the house, in front of its door or in water (up to 10 trees). It also
   plants the saplings it picks up by itself after building the house and after `get wood` near home.

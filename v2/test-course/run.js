@@ -77,7 +77,7 @@ const TESTS = {
     first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
       'fill 113 70 18 147 70 52 minecraft:grass_block', 'place feature minecraft:dark_oak 124 71 35', 'place feature minecraft:dark_oak 137 71 28', 'place feature minecraft:mega_spruce 136 71 44'] },
   // the same, with 3 zombies arriving while it cuts: it fights, then goes back and finishes the trees
-  giant_horde: { lane: 'field', bot: [118, 71, 35], tester: [130, 100, 35], say: 'get wood 120', quiet: true, goal: null, check: 'treegone', area: [113, 147, 18, 52], time: 480000,
+  giant_horde: { lane: 'field', bot: [118, 71, 35], tester: [130, 100, 35], say: 'get wood 120', quiet: true, minH: 6, goal: null, check: 'treegone', area: [113, 147, 18, 52], time: 480000,
     give: ['stone_axe', 'stone_sword'], during: [/Chopping|Getting/, ['summon minecraft:zombie 140 71 20 ' + HELMET, 'summon minecraft:zombie 142 71 22 ' + HELMET, 'summon minecraft:zombie 115 71 50 ' + HELMET], 25000],
     first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
       'fill 113 70 18 147 70 52 minecraft:grass_block', 'kill @e[type=minecraft:zombie]', 'place feature minecraft:dark_oak 124 71 35', 'place feature minecraft:dark_oak 137 71 28'] },
@@ -365,8 +365,8 @@ async function main () {
       const lines = chest ? await query([`data get block ${chest.x} ${chest.y} ${chest.z} Items`], 800) : []
       const items = (lines.join(' ').match(/id: "minecraft:(\w+)", count: (\d+)/g) || []).map((m) => m.match(/minecraft:(\w+)", count: (\d+)/)).map((m) => [m[1], +m[2]])
       const inChest = {}; for (const [n, c] of items) inChest[n] = (inChest[n] || 0) + c
-      const inv = await query(['data get entity AIBotV2 Inventory'], 800)
-      const invText = inv.join(' ')
+      let invText = ''
+      for (let k = 0; k < 4 && !/AIBotV2 has the following entity data: \[/.test(invText); k++) invText = (await query(['data get entity AIBotV2 Inventory'], 1500)).join(' ')
       notes.push(`chest: ${Object.entries(inChest).map(([n, c]) => `${n} ${c}`).join(', ') || 'empty'}`, `reply: ${lastReply}`)
       if (!inChest.string || !inChest.raw_iron || (inChest.cobblestone || 0) < 32 || (inChest.dirt || 0) < 18 || inChest.bread || inChest.stone_axe || !/stone_axe/.test(invText) || !/Done! I put/.test(lastReply || '')) pass = false
     }
