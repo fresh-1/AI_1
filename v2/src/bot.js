@@ -1666,7 +1666,7 @@ async function getWood (want, j) {
     let base = null
     unfinishedTrees = unfinishedTrees.filter((u) => Date.now() - u.t < 900000 && u.tries < 3 && (!bot.blockAt(u.base.offset(0, 1, 0)) || treeLogs(u.base).length > 0))
     const me0 = bot.entity.position
-    const u = unfinishedTrees.filter((t) => t.base.distanceTo(me0) < 64 && (weapon() || !mobsNear(64, FIGHT).some((e) => e.position.distanceTo(t.base) < 16)))
+    const u = unfinishedTrees.filter((t) => t.base.distanceTo(me0) < 32 && (weapon() || !mobsNear(64, FIGHT).some((e) => e.position.distanceTo(t.base) < 16)))
       .sort((a, b) => a.base.distanceTo(me0) - b.base.distanceTo(me0))[0]
     if (u) { base = u.base; u.tries++; log(`Finishing the tree I started at ${fmt(base)}`) }
     // grown trees on its farm next, before walking off to the woods

@@ -447,7 +447,8 @@ async function main () {
     if (t.check === 'store') {
       const a = t.area; let chest = null
       for (let x = a[0]; x <= a[1] && !chest; x++) for (let z = a[2]; z <= a[3] && !chest; z++) { const b = tester.blockAt(new Vec3w(x, 71, z)); if (b && b.name === 'chest') chest = b.position }
-      const lines = chest ? await query([`data get block ${chest.x} ${chest.y} ${chest.z} Items`], 800) : []
+      let lines = []
+      for (let k = 0; chest && k < 4 && !/has the following block data/.test(lines.join(' ')); k++) lines = await query([`data get block ${chest.x} ${chest.y} ${chest.z} Items`], 1500)
       const items = (lines.join(' ').match(/id: "minecraft:(\w+)", count: (\d+)/g) || []).map((m) => m.match(/minecraft:(\w+)", count: (\d+)/)).map((m) => [m[1], +m[2]])
       const inChest = {}; for (const [n, c] of items) inChest[n] = (inChest[n] || 0) + c
       let invText = ''
