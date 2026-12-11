@@ -106,6 +106,20 @@ const TESTS = {
   store: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', then: ['@give cobblestone 64', '@give dirt 50', '@give raw_iron 5', '@give string 4', '@give bread 6', 'store'], goal: null, check: 'store', area: [113, 147, 18, 52], empty: true, time: 420000,
     give: ['oak_log 26', 'stone_axe 1'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
       'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 118 68 22 122 70 26 minecraft:water', 'fill 140 71 44 141 73 44 minecraft:stone_bricks'] },
+  // cooking: builds a house, gets raw beef and chicken and 8 cobblestone, 'cook': puts a furnace in the house and cooks it all
+  cook_house: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', then: ['@give beef 6', '@give chicken 3', '@give cobblestone 8', 'cook'], goal: null, check: 'items', area: [113, 147, 18, 52], empty: true, time: 420000,
+    wantInv: { cooked_beef: 6, cooked_chicken: 3 }, noInv: ['beef', 'chicken'], wantBlock: 'furnace', reply: /Done! I cooked/,
+    give: ['oak_log 26', 'stone_axe 1'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
+      'fill 113 70 18 147 70 52 minecraft:grass_block'] },
+  // cooking away from home: no house; raw porkchop, 8 cobblestone and 3 logs; makes a furnace, cooks, takes the furnace back
+  cook_field: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'cook', goal: null, check: 'items', area: [113, 147, 18, 52], empty: true, time: 180000,
+    wantInv: { cooked_porkchop: 5, furnace: 1 }, noInv: ['porkchop'], noBlock: 'furnace', reply: /Done! I cooked/,
+    give: ['porkchop 5', 'cobblestone 8', 'oak_log 3', 'stone_pickaxe 1'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt', 'fill 113 70 18 147 70 52 minecraft:grass_block'] },
+  // 'get food' with cows around and 8 cobblestone: hunts, then cooks the beef
+  food_cook: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'get food', goal: null, check: 'items', area: [113, 147, 18, 52], empty: true, time: 300000,
+    wantInv: { cooked_beef: 2 }, noInv: ['beef'], reply: /Done! I cooked/,
+    give: ['stone_axe 1', 'cobblestone 8', 'oak_log 3'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt', 'fill 113 70 18 147 70 52 minecraft:grass_block',
+      'kill @e[type=minecraft:cow]', 'summon minecraft:cow 134 71 40', 'summon minecraft:cow 136 71 42', 'summon minecraft:cow 120 71 30', 'summon minecraft:cow 132 71 28'] },
   // builds a house, then gets wool from the 7 sheep around (6 white; no wool given), makes a bed, and sleeps in it at dusk
   bed: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', then: ['bed'], goal: null, check: 'bed', area: [113, 147, 18, 52], empty: true, time: 540000,
     give: ['oak_log 26'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
@@ -222,7 +236,7 @@ async function main () {
     const snapTop = t.say ? 70 : 78
     const snap = () => { const m = new Map(); for (let x = 70; x <= 110; x++) for (let z = l.z0; z <= l.z1; z++) for (let y = 62; y <= snapTop; y++) { const b = tester.blockAt(new Vec3w(x, y, z)); m.set(`${x} ${y} ${z}`, b ? b.name : '?') } return m }
     const before = t.check === 'night' ? snap() : null
-    if (t.check === 'house' || t.check === 'bed' || t.check === 'farm' || t.check === 'store') { tester.chat('_nohouse'); await sleep(500) }
+    if (t.check === 'house' || t.check === 'bed' || t.check === 'farm' || t.check === 'store' || t.check === 'items') { tester.chat('_nohouse'); await sleep(500) }
     if (t.say) tester.chat(t.say)
     if (t.check === 'night') send(['time set 13000'])
     const mobRe = new RegExp(`^(${t.mob})$`)
@@ -272,6 +286,7 @@ async function main () {
         if (/couldn't/.test(lastReply)) break
         continue
       }
+      if (t.reply && lastReply) { if (t.reply.test(lastReply) || /couldn't/.test(lastReply)) { await sleep(1500); break } continue }
       if (t.say && lastReply && /I'm at|I'm here|couldn't|Got \d|I got|No trees|Done!|I wear iron/.test(lastReply) && t.check !== 'night') break
       if (t.check === 'mob' && n > 4 && mobsLeft() === 0) { await sleep(1000); break }
       if (t.check === 'food' && n % 4 === 0 && (await food() || 0) >= 14) break
@@ -358,6 +373,20 @@ async function main () {
       }
       notes.push(`reply: ${lastReply}`)
       if (!ok) pass = false
+    }
+    if (t.check === 'items') {
+      let invText = ''
+      for (let k = 0; k < 4 && !/AIBotV2 has the following entity data: \[/.test(invText); k++) invText = (await query(['data get entity AIBotV2 Inventory'], 1500)).join(' ')
+      const inv = {}; for (const m of invText.match(/id: "minecraft:\w+", count: \d+/g) || []) { const [, n, c] = m.match(/minecraft:(\w+)", count: (\d+)/); inv[n] = (inv[n] || 0) + +c }
+      const bad = []
+      for (const [n, c] of Object.entries(t.wantInv || {})) if ((inv[n] || 0) < c) bad.push(`${n} ${inv[n] || 0}/${c}`)
+      for (const n of t.noInv || []) if (inv[n]) bad.push(`still ${n} ${inv[n]}`)
+      const a = t.area; const blocks = (name) => { let k = 0; for (let x = a[0]; x <= a[1]; x++) for (let z = a[2]; z <= a[3]; z++) for (let y = 66; y <= 80; y++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && b.name === name) k++ } return k }
+      if (t.wantBlock && !blocks(t.wantBlock)) bad.push(`no ${t.wantBlock} placed`)
+      if (t.noBlock && blocks(t.noBlock)) bad.push(`${t.noBlock} left standing`)
+      if (t.reply && !replies.some((m) => t.reply.test(m))) bad.push('no reply ' + t.reply)
+      notes.push(`has ${Object.entries(t.wantInv || {}).map(([n]) => `${n} ${inv[n] || 0}`).join(', ')}`, bad.length ? 'WRONG: ' + bad.join('; ') : 'all ok', `reply: ${lastReply}`)
+      if (bad.length) pass = false
     }
     if (t.check === 'store') {
       const a = t.area; let chest = null

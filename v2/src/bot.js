@@ -1988,7 +1988,8 @@ function housePlan (h) {
   }
   return { walls, windows, roof, door, center: new Vec3(h.x0 + 2, h.y + 1, h.z0 + 2),
     table: new Vec3(h.x0 + 1, h.y + 1, h.z0 + 3), chest: new Vec3(h.x0 + 3, h.y + 1, h.z0 + 3),
-    bedFoot: new Vec3(h.x0 + 3, h.y + 1, h.z0 + 2), bedHead: new Vec3(h.x0 + 3, h.y + 1, h.z0 + 1) }
+    bedFoot: new Vec3(h.x0 + 3, h.y + 1, h.z0 + 2), bedHead: new Vec3(h.x0 + 3, h.y + 1, h.z0 + 1),
+    furnace: new Vec3(h.x0 + 1, h.y + 1, h.z0 + 1) }
 }
 // Find a flat spot for the house within r blocks.
 function findHouseSpot (r = 40) {
@@ -2642,6 +2643,106 @@ async function smeltIron (j, want = 99) {
     await bot.dig(bot.blockAt(fb.position), true).catch(() => {})
     await pickUpItems(fb.position.offset(0.5, 0, 0.5), j, 4)
   }
+}
+// ---------- cooking ----------
+// Raw meat and fish go in a furnace: cooked food fills 2-3 times as much. It uses the furnace in its house
+// (it puts one there the first time), or else one it carries (or makes from 8 cobblestone), placed
+// beside it and picked up again. Fuel: coal or charcoal (8 items each), else planks or logs (1.5 each).
+const RAW_FOOD = { beef: 'cooked_beef', porkchop: 'cooked_porkchop', mutton: 'cooked_mutton', chicken: 'cooked_chicken', rabbit: 'cooked_rabbit', cod: 'cooked_cod', salmon: 'cooked_salmon' }
+const rawFood = () => bot.inventory.items().filter((i) => RAW_FOOD[i.name])
+const rawFoodCount = () => rawFood().reduce((n, i) => n + i.count, 0)
+const cookedCount = () => bot.inventory.items().filter((i) => Object.values(RAW_FOOD).includes(i.name)).reduce((n, i) => n + i.count, 0)
+const houseFurnaceNear = (d = 48) => house && house.built && housePlan(house).center.distanceTo(bot.entity.position) < d
+async function makeFurnace (j) {
+  if (hasItem('furnace') || j.cancelled) return
+  if (countItem('cobblestone') < 8) { bot.chat('Mining stone for a furnace.'); await mineCobble(8, j) }
+  if (j.cancelled) return
+  if (countItem('cobblestone') < 8) throw new Error("I couldn't get 8 cobblestone for a furnace")
+  await withTable(j, async (t) => { await craftItem('furnace', 1, t) })
+  if (!(await waitFor(() => hasItem('furnace'), 3000))) throw new Error("the furnace I made didn't arrive")
+}
+// fuel for n items: returns false when there's nothing to burn
+async function fuelReady (n) {
+  if (countItem(/^(coal|charcoal)$/) * 8 >= n) return true
+  const wood = () => countItem(/_planks$/) + countItem(/_log$/) * 4
+  const need = Math.ceil(n / 1.5)
+  if (wood() < need) return countItem(/^(coal|charcoal)$/) > 0 || wood() > 0
+  if (countItem(/_planks$/) < need) await makePlanks(need)
+  return true
+}
+// smelt or cook n of `input` in furnace block fb; returns how many came out
+async function useFurnace (j, fb, input, n) {
+  const f = await bot.openFurnace(fb)
+  let got = 0
+  try {
+    // last time's output (house furnace) comes out first
+    if (f.outputItem()) await f.takeOutput().catch(() => {})
+    if (f.inputItem() && f.inputItem().name !== input) await f.takeInput().catch(() => {})
+    const coal = bot.inventory.items().find((i) => /^(coal|charcoal)$/.test(i.name))
+    const planks = bot.inventory.items().find((i) => /_planks$/.test(i.name))
+    const logs = bot.inventory.items().find((i) => /_log$/.test(i.name))
+    const fuel = coal && (coal.count * 8 >= n || !(planks || logs)) ? coal : planks || logs || coal
+    if (!fuel) throw new Error('I have nothing to burn in the furnace')
+    const fuelN = /coal/.test(fuel.name) ? Math.ceil(n / 8) : Math.ceil(n / 1.5)
+    if (!f.fuelItem() || f.fuelItem().name === fuel.name) await f.putFuel(fuel.type, null, Math.min(fuel.count, fuelN))
+    await f.putInput(bot.registry.itemsByName[input].id, null, n)
+    const until = Date.now() + n * 10500 + 15000
+    while (got < n && Date.now() < until && !j.cancelled) {
+      await sleep(1000)
+      const out = f.outputItem()
+      if (out) { const c = out.count; await f.takeOutput().then(() => { got += c }).catch(() => {}) }
+      if (!f.inputItem() && !f.outputItem() && got < n) break // nothing left to do (it ran out of fuel or the input is gone)
+    }
+    if (f.inputItem()) await f.takeInput().catch(() => {})
+    if (f.fuelItem() && !house) await f.takeFuel().catch(() => {})
+  } finally { f.close() }
+  return got
+}
+async function cookFood (j) {
+  if (!rawFoodCount()) return 0
+  let fb = null; let carried = false
+  if (houseFurnaceNear()) {
+    const plan = housePlan(house)
+    if (!(await enterHouse(j))) { if (j.cancelled) return 0; throw new Error("I couldn't get into my house to use the furnace") }
+    if ((bot.blockAt(plan.furnace) || {}).name !== 'furnace') {
+      await makeFurnace(j)
+      if (j.cancelled) return 0
+      if (!inHouse()) await enterHouse(j)
+      if (!(await placeAt(plan.furnace, 'furnace'))) throw new Error("I couldn't put a furnace in my house")
+      log('Put a furnace in my house')
+    }
+    fb = bot.blockAt(plan.furnace)
+  } else {
+    await makeFurnace(j)
+    if (j.cancelled) return 0
+    fb = await placeNearMe('furnace'); carried = true
+  }
+  if (j.cancelled) return 0
+  let total = 0
+  try {
+    for (const it of rawFood()) {
+      if (j.cancelled) break
+      const n = Math.min(it.count, 64)
+      if (!(await fuelReady(n))) { if (!total) throw new Error('I have nothing to burn (no coal, planks or logs)'); break }
+      log(`Cooking ${n} ${it.name}`)
+      total += await useFurnace(j, bot.blockAt(fb.position), it.name, n)
+    }
+  } finally {
+    if (carried) {
+      await holdBestToolFor(fb)
+      await bot.dig(bot.blockAt(fb.position), true).catch(() => {})
+      await pickUpItems(fb.position.offset(0.5, 0, 0.5), j, 4)
+    }
+  }
+  return total
+}
+async function cookJob (j, quiet = false) {
+  const n = rawFoodCount()
+  if (!n) { if (!quiet) bot.chat('I have no raw meat or fish to cook.'); return 0 }
+  bot.chat(`Cooking ${n} raw food.`)
+  const got = await cookFood(j)
+  if (!j.cancelled) bot.chat(got ? `Done! I cooked ${got} food (I have ${cookedCount()} cooked food now).` : "I couldn't cook anything.")
+  return got
 }
 // ---------- store things in the house chest ----------
 // What it keeps on it: tools, weapon, shield, armour, food, a crafting table, saplings, and a few of the
@@ -3352,6 +3453,7 @@ async function huntFood (wantPoints, j) {
 let deathSpot = null
 let lastHurt = 0
 let lastShelterTry = 0
+let lastCookTry = 0
 function startSurvival () {
   let busy = false
   setInterval(async () => {
@@ -3485,6 +3587,17 @@ async function surviveTick () {
     giveBack()
     return
   }
+  // 4b. nothing to do, raw food on it and a furnace at hand (house, or carried): cook it
+  if (!job && !surviving && rawFoodCount() >= 3 && Date.now() - lastCookTry > 300000 && ((houseFurnaceNear(32) && (bot.blockAt(housePlan(house).furnace) || {}).name === 'furnace') || hasItem('furnace')) && (!isNight() || inHouse())) {
+    lastCookTry = Date.now()
+    const j = newJob('cook')
+    j.cmd = null
+    ;(async () => {
+      try { await cookFood(j).then((n) => { if (n) log(`Cooked ${n} food while I had nothing else to do`) }) } catch (e) { log(`Cooking: ${e.message}`) }
+      if (job === j) job = null
+    })()
+    return
+  }
   // 5. after dying: go back for its things in the day, with some health (3 tries, items last 5 min)
   if (deathSpot && !job && fullDay() && bot.health >= 10 && Date.now() - deathSpot.t > 20000 && Date.now() - deathSpot.t < 280000 && deathSpot.tries < 3) {
     deathSpot.tries++
@@ -3505,7 +3618,7 @@ async function surviveTick () {
 }
 
 const commands = {
-  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, make tools, iron, armour, build house, bed, home, plant trees, store'),
+  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, cook, make tools, iron, armour, build house, bed, home, plant trees, store'),
   make: async (who, args) => {
     if (/^iron$/i.test(args[0] || '') && /^armou?r$/i.test(args[1] || '')) return commands.armour(who)
     if (/^armou?r$/i.test(args[0] || '')) return commands.armour(who)
@@ -3530,6 +3643,10 @@ const commands = {
       if (j.cancelled) return
       const n = goodFood().reduce((a, i) => a + i.count, 0)
       bot.chat(ok ? `Got food. I have ${n} food now.` : n ? `I got some food (I have ${n}).` : "I couldn't find any animals.")
+      // raw meat gets cooked (house furnace, or one it has or can make from stone)
+      if (rawFoodCount() && (houseFurnaceNear() || hasItem('furnace') || countItem('cobblestone') >= 8)) {
+        try { await cookJob(j, true) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't cook it: ${e.message}.`) }
+      }
       if (job === j) job = null
       return
     }
@@ -3544,6 +3661,12 @@ const commands = {
     await tidyTrees(j)
     // saplings it picked up go on its tree farm (when home is near)
     if (!j.cancelled && house && house.built && saplingCount() && bot.entity.position.distanceTo(new Vec3(house.x0 + 2, house.y, house.z0 + 2)) < 64) await plantFarm(j).catch((e) => log(`Planting: ${e.message}`))
+    if (job === j) job = null
+  },
+  cook: async (who) => {
+    const j = newJob('cook')
+    j.who = who
+    try { await cookJob(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't cook: ${e.message}.`) }
     if (job === j) job = null
   },
   store: async (who) => {

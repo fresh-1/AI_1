@@ -53,6 +53,11 @@ Good to know:
   It picks the crafting table back up and carries it. If the server and the bot ever disagree about
   its inventory (a Minecraft 26.1 problem), it says so, rejoins, and carries on by itself.
 - `get food` - hunts cows, pigs, sheep, rabbits (and chickens) nearby with its axe and picks up the meat.
+- `cook` - cooks its raw meat and fish (beef, pork, mutton, chicken, rabbit, cod, salmon) in a furnace:
+  cooked food fills 2-3 times as much. Near its house it uses the furnace in the house (it puts one there
+  the first time, beside the door); away from home it uses one it carries, or makes one from 8 cobblestone,
+  and picks it up again after. Fuel: coal or charcoal, else planks or logs. `get food` cooks what it
+  hunted, and when it has nothing to do and a furnace at hand it cooks raw food by itself.
 - `build house` - a small wooden house (5x5, walls 3 high, flat roof) all of one kind of wood, with a
   door, 3 fence windows, a chest and a crafting table inside. It gets the wood itself (about 25 logs,
   a few planks spare) if it has too little. While it builds it never uses its planks to bridge water or
