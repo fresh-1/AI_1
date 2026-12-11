@@ -111,6 +111,8 @@
     <div class="card"><h2>Inventory <span id="inv-count" style="float:right;text-transform:none;letter-spacing:0"></span></h2><div id="inv"></div></div>
     <div class="card"><h2>Around it</h2><div id="near"></div></div>
     <div class="card"><h2>What happened</h2><div id="events"></div></div>
+    <div class="card"><h2>Memory</h2><div id="memory"></div></div>
+    <div class="card"><h2>Try and compare</h2><div id="tuning"></div></div>
   </div>
 </div>
 <script type="module">
@@ -547,6 +549,7 @@ function updatePanel (s) {
   // around it
   const near = s.near.filter((e) => e.kind !== 'projectile').slice(0, 12)
   $('near').innerHTML = near.length ? near.map((e) => `<div class="row"><span class="tag ${e.kind}">${e.kind === 'hostile' ? 'monster' : e.kind}</span>${esc(e.kind === 'item' ? nice(e.item || 'item') : nice(e.name))}<span class="d">${e.d} m</span></div>`).join('') : '<div class="empty">Nothing close</div>'
+  renderMemory(s)
   // events
   const evs = (s.events || []).slice(-60).reverse()
   const key = evs.length + ':' + (evs[0] ? evs[0].t + evs[0].text : '')
@@ -557,6 +560,22 @@ function updatePanel (s) {
       return `<div class="ev ${cls}"><span class="t">${esc(e.t)}</span><span>${esc(e.text)}</span></div>`
     }).join('') : '<div class="empty">Nothing yet</div>'
   }
+}
+
+function renderMemory (s) {
+  const m = s.memory
+  const list = (o) => Object.entries(o || {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${esc(nice(k))}`).join(', ') || '-'
+  if ($('memory')) $('memory').innerHTML = !m ? '<div class="empty">Nothing yet</div>' : [
+    ['Deaths', `${m.deaths}${m.deaths ? ' (' + list(m.deathsBy) + ')' : ''}`],
+    ['Last death', m.lastDeath ? `${esc(m.lastDeath.cause)}${m.lastDeath.by ? ' by ' + esc(m.lastDeath.by) : ''} at ${m.lastDeath.x} ${m.lastDeath.y} ${m.lastDeath.z}` : '-'],
+    ['Danger spots', `${m.danger}${m.danger ? ' (' + list(m.dangerKinds) + ')' : ''}`],
+    ['Woods', `${m.woods}${m.woods ? ' (' + list(m.woodKinds) + ')' : ''}`],
+    ['Ores', `${m.ores}${m.ores ? ' (' + list(m.oreKinds) + ')' : ''}`]
+  ].map(([k, v]) => `<div class="row"><b>${k}</b>&nbsp; ${v}</div>`).join('')
+  const t = s.tuning
+  if ($('tuning')) $('tuning').innerHTML = !t ? '<div class="empty">Nothing yet</div>' : t.table.map((r) =>
+    `<div class="row" title="${esc(r.what)}"><b>${esc(r.name)}</b>&nbsp; ${r.choices.map((c) => `<span style="${c.value === r.best && c.tries ? 'color:#7bd88f' : ''}">${c.value}: ${c.tries ? c.score + ' ×' + c.tries : 'untried'}</span>`).join(' · ')}${r.now !== null ? ` <span class="d">now ${r.now}</span>` : ''}</div>`).join('') +
+    (t.recent.length ? '<div style="margin-top:6px;opacity:.8">' + t.recent.slice().reverse().map((x) => `<div class="ev"><span class="t">${new Date(x.t).toLocaleTimeString()}</span><span>${esc(x.name)} = ${x.choice}: ${x.score} ${esc(x.why || '')}</span></div>`).join('') + '</div>' : '')
 }
 
 // ================= talking to the bot =================

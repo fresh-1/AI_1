@@ -156,6 +156,7 @@ function makeMovements () {
     if (!solid(bot.blockAt(p.offset(0, -1, 0))) && !isWater(block)) return 0 // not a standing spot (e.g. head height)
     let cost = 0
     if (nearLava(p)) cost += 100 // never next to lava
+    cost += memory.stepCost(block) // danger spots it remembers (where it died, lava, spawners, outposts, drops)
     if (nearRim(p)) cost += m.rimCost // keep off ravine and cliff edges
     if (p.y < DEEP_Y && !targetIsDeep) cost += 40 // stay out of deep caves
     if (!targetIsDeep && covered(p)) cost += 10 // stay out of small caves and overhangs
@@ -1659,6 +1660,15 @@ async function getWood (want, j) {
   if (typeof inHouse === 'function' && house) await leaveHouse(j)
   const goal = logCount() + want
   const started = Date.now()
+  const woodRange = tuner.get('woodRange')
+  const logs0 = logCount()
+  try { return await getWoodInner(want, j, goal, started, woodRange) } finally {
+    // score: logs a minute (20 a minute = 1), for jobs of 4 logs or more that weren't stopped
+    const mins = (Date.now() - started) / 60000
+    if (!j.cancelled && want >= 4) tuner.reward('woodRange', Math.min(1, (logCount() - logs0) / Math.max(mins, 0.25) / 20), `${logCount() - logs0} logs in ${mins.toFixed(1)} min`)
+  }
+}
+async function getWoodInner (want, j, goal, started, woodRange) {
   while (!j.cancelled && logCount() < goal && Date.now() - started < 420000) {
     await sleep(20)
     // a tree it was cutting when something stopped it (monsters, night, a "stop"): finish that one first,
@@ -1673,7 +1683,17 @@ async function getWood (want, j) {
     // what is left of a tree it was just cutting (a giant tree's real trunk, logs beside the cut ones)
     if (!base) { base = remnantNear(32); if (base) log(`Finishing the rest of a tree at ${fmt(base)}`) }
     if (!base) { base = farmTree(); if (base) log(`Cutting a tree on my farm at ${fmt(base)}`) }
-    if (!base) base = findTree()
+    if (!base) base = findTree(woodRange)
+    // none in sight: a wood it remembers first
+    if (!base && !j.cancelled) {
+      const w = memory.woodNear(200)
+      if (w) {
+        bot.chat(`Going to the ${w.kind.replace(/_/g, ' ')} wood I remember at ${w.x} ${w.z}.`)
+        await goTo({ x: w.x, y: null, z: w.z }, j, 6, 4).catch(() => {})
+        base = findTree(32)
+        if (!base) memory.woodGone(w)
+      }
+    }
     // none in sight: walk off up to 3 times (about 50 blocks each, a different way each time) and look again
     for (let hop = 0; !base && hop < 3 && !j.cancelled; hop++) {
       if (hop === 0) bot.chat('No trees right here: looking further away.')
@@ -2353,7 +2373,8 @@ async function goHomeToSleep () {
   }
   return true
 }
-const evening = () => isNight() || (timeOfDay() >= 11500 && timeOfDay() < 23400)
+// (the time it heads home is tuned: see homeRound)
+const evening = () => isNight() || (timeOfDay() >= (typeof homeRound !== 'undefined' && homeRound ? homeRound.choice : 11500) && timeOfDay() < 23400)
 const thunderOnlyDay = () => thunder() && timeOfDay() < 11500
 const inHouseAsleep = () => inHouse() && (bot.isSleeping || surviving === 'home')
 const homeNear = () => house && house.built && Date.now() - homeFailAt > 600000 && housePlan(house).center.distanceTo(bot.entity.position) < 64
@@ -2518,6 +2539,19 @@ async function mineOre (re, itemRe, want, j, what, maxMs = 360000) {
     await sleep(20)
     if (!(await ensurePickaxe(j))) { log('No pickaxe to mine with'); break }
     let p = findOre(re)[0] || findOre(re, 64)[0]
+    // none in sight: ore it remembers seeing (not mined out)
+    if (!p && !j.cancelled) {
+      const o = memory.oreNear(/iron/.test(what) ? 'iron' : /coal/.test(what) ? 'coal' : what.replace(/^raw /, ''), 96)
+      if (o) {
+        bot.chat(`Going to the ${what} I remember at ${o.x} ${o.y} ${o.z}.`)
+        await climbBackTo(start, j)
+        await goTo({ x: o.x, y: null, z: o.z }, j, 4, 3).catch(() => {})
+        start.x = feetPos().x; start.y = feetPos().y; start.z = feetPos().z
+        snapGround(start)
+        p = findOre(re)[0] || findOre(re, 64)[0]
+        if (!p) memory.oreDone(o)
+      }
+    }
     for (let hop = 0; !p && hop < 3 && !j.cancelled; hop++) {
       if (hop === 0) bot.chat(`No ${what} I know of near here: looking somewhere else.`)
       await climbBackTo(start, j)
@@ -2542,10 +2576,15 @@ async function climbBackTo (start, j) {
     log('Going back up')
     bot.pathfinder.setMovements(digMoves || moves)
     const think = bot.pathfinder.thinkTimeout
-    for (let k = 0; k < 6 && !up() && !j.cancelled; k++) {
+    // all the way up (not standing in its top step, 1 below: it then closed the steps around itself)
+    const free = (q) => { const b = bot.blockAt(q); return b && b.boundingBox === 'empty' && !isWater(b) }
+    const top = () => feetPos().y >= start.y && bot.entity.position.distanceTo(start) < 4
+    for (let k = 0; k < 6 && !top() && !j.cancelled; k++) {
       bot.pathfinder.thinkTimeout = Math.min(30000, 10000 + k * 5000)
-      const w = walk(new goals.GoalNear(start.x, start.y, start.z, 1), 90000).catch((e) => log(`Going back up: ${e.message}`))
-      await Promise.race([w, waitFor(up, 90000)])
+      const goal = free(start) && free(start.offset(0, 1, 0)) && k < 3 ? new goals.GoalBlock(start.x, start.y, start.z) : new goals.GoalNear(start.x, start.y, start.z, 1)
+      const w = walk(goal, 90000).catch((e) => log(`Going back up: ${e.message}`))
+      await Promise.race([w, waitFor(top, 90000)])
+      if (!top() && up() && k >= 2) break // (at the top step and the goal can't be reached exactly: good enough)
       await sleep(300)
     }
     bot.pathfinder.thinkTimeout = think
@@ -3279,6 +3318,7 @@ function startBucketReflexes () {
     const e = bot.entity
     if (e.onGround || e.isInWater || inLava() || (bot.entity.elytraFlying)) {
       if (poured && e.onGround || poured && e.isInWater) { const at0 = bot.entity.position.floored(); const t = poured; poured = 0; if (Date.now() - t < 6000) setTimeout(() => takeWaterBack(at0).then((ok) => log(ok ? 'Took my water back' : "Couldn't take my water back")), 250) }
+      if (top !== null && e.onGround && top - e.position.y >= 8) memory.noteFall(e.position, top - e.position.y) // a big drop: remembered
       top = null; return
     }
     if (top === null || e.position.y > top) top = e.position.y
@@ -3661,7 +3701,8 @@ async function runFromGroup () {
     return false
   } finally { bot.pathfinder.setGoal(null); bot.clearControlStates() }
 }
-async function runFrom (mob, secs = 10, far = 16) {
+async function runFrom (mob, secs = 10, far = null) {
+  if (far === null) { far = tuner.get('fleeDistance'); fleeRound = { until: Date.now() + secs * 1000 + 10000, hs: bot.health } }
   log(`Running away from a ${mob.name} (health ${Math.round(bot.health)})`)
   bot.pathfinder.setMovements(calmMoves())
   const until = Date.now() + secs * 1000
@@ -3865,6 +3906,7 @@ function startSurvival () {
   }, 300)
 }
 async function surviveTick () {
+  if (fleeRound && Date.now() > fleeRound.until) { const r = fleeRound; fleeRound = null; tuner.reward('fleeDistance', bot.health >= r.hs - 1 ? 1 - (tuner.get('fleeDistance') - 16) / 64 : 0.2, bot.health >= r.hs - 1 ? 'got away' : 'still got hurt') }
   // 0. head under water and air running low, whatever it is doing (a flooded cave, a path under water):
   //    swim to the nearest place it can breathe (the swim routine has its own air check)
   if (!swimming && eyesInWater(bot.entity.position) && air < 160) {
@@ -3879,8 +3921,9 @@ async function surviveTick () {
   }
   // 1. monsters
   const me = bot.entity.position
-  const threats = mobsNear(16, FIGHT).filter((e) => !(Date.now() - (ignoreMob.get(e.id) || 0) < 30000) &&
-    (e.name === 'skeleton' || e.name === 'stray' || e.name === 'bogged' || e.name === 'pillager' ? e.position.distanceTo(me) < 18 : e.position.distanceTo(me) < 8))
+  const threats = mobsNear(bowReady() ? 24 : 16, FIGHT).filter((e) => !(Date.now() - (ignoreMob.get(e.id) || 0) < 30000) &&
+    // (archers: from 18 blocks; with a bow and arrows, from 24: it shoots first, before they come)
+    (e.name === 'skeleton' || e.name === 'stray' || e.name === 'bogged' || e.name === 'pillager' ? e.position.distanceTo(me) < (bowReady() ? 24 : 18) : e.position.distanceTo(me) < 8))
   const scary = mobsNear(12, RUN_FROM)[0]
   if (scary) { takeOver('run'); await runFrom(scary); giveBack(); return }
   // Being hurt by a mob it gave up on (can't reach it: a skeleton on a hill, a spider on a wall): never
@@ -3901,7 +3944,8 @@ async function surviveTick () {
     const armed = !!weapon()
     // no weapon: run from archers and groups; a single zombie or spider only when healthy and in the day
     // never fight surrounded: 3 or more at once with some damage taken already
-    const weak = bot.health <= 8 || (threats.length >= 3 && bot.health < 14) ||
+    const fightHealth = tuner.get('fightHealth')
+    const weak = bot.health <= fightHealth || (threats.length >= 3 && bot.health < 14) ||
       !armed // bare hands: a zombie takes 20 punches, it takes 3 hits a second from a group: never punch
     // a wooden or gold weapon against a group: still too weak (5 hits a zombie), get away from them all
     const weakWeapon = armed && /^(wooden|golden)_/.test(weapon().name) && mobsNear(16, FIGHT).length >= 2
@@ -3916,12 +3960,17 @@ async function surviveTick () {
     takeOver('fight')
     // a drowned with it (or the drowned) in the water: never fight there, get out (drowned swim fast)
     const drownedWet = mob.name === 'drowned' && (inWater() || isWater(bot.blockAt(mob.position.floored())))
-    let r = (weak || creeperAvoid || drownedWet) ? 'run' : await fightMob(mob)
+    // a monster that killed it twice before: only with a bow or full health
+    const feared = memory.deathsBy(mob.name) >= 2 && !bowReady() && bot.health < 20
+    if (feared) log(`A ${mob.name} killed me ${memory.deathsBy(mob.name)} times: not fighting it hurt`)
+    fightRound = (feared || creeperAvoid || drownedWet) ? null : { hs: bot.health } // (only its own fight-or-run choice is scored)
+    let r = (weak || creeperAvoid || drownedWet || feared) ? 'run' : await fightMob(mob)
     if (r === 'run') {
       const ran = await runFrom(mob)
       if (ran === 'cornered' && weapon() && mob.isValid && bot.health > 2) { r = await fightMob(mob, null, 20, true) }
     }
     if (r === 'won') log(`Killed the ${mob.name}`)
+    endFightRound(r === 'won' ? 'won' : r === 'run' ? 'run' : 'other')
     giveBack()
     return
   }
@@ -3948,6 +3997,13 @@ async function surviveTick () {
     if (await eatIfNeeded()) return
   }
   // 3a. a house with a bed, close enough: before dark, go home and sleep (not while following a player)
+  // (when it heads home is one of the settings it tunes)
+  if (homeNear() && !homeRound && timeOfDay() >= 6000 && timeOfDay() < 9000) homeRound = { day: Math.floor(((bot.time && bot.time.age) || 0) / 24000), choice: tuner.get('homeTime'), hurt: 0, h: bot.health }
+  if (homeRound && timeOfDay() >= 13000 && timeOfDay() < 14000) {
+    const r = homeRound; homeRound = null
+    const inside = inHouse()
+    tuner.reward('homeTime', inside ? Math.max(0.5, 1 - (bot.health < r.h ? 0.3 : 0)) - (r.choice < 11000 ? 0.15 : 0) : 0.2, inside ? 'home by dark' : 'not home by dark')
+  }
   if (homeNear() && evening() && !thunderOnlyDay() && !(job && job.name === 'house') && !(job && (job.name === 'follow' || job.upATree)) &&
       !inHouseAsleep() && Date.now() - lastShelterTry > 15000 && !inWater()) {
     lastShelterTry = Date.now()
@@ -4035,7 +4091,7 @@ async function surviveTick () {
 }
 
 const commands = {
-  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, cook, torches, bow, bucket, spare, make tools, iron, armour, build house, bed, home, plant trees, store'),
+  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, cook, torches, bow, bucket, spare, memory, tuning, make tools, iron, armour, build house, bed, home, plant trees, store'),
   make: async (who, args) => {
     if (/^iron$/i.test(args[0] || '') && /^armou?r$/i.test(args[1] || '')) return commands.armour(who)
     if (/^armou?r$/i.test(args[0] || '')) return commands.armour(who)
@@ -4120,6 +4176,16 @@ const commands = {
   },
   arrows: (who) => commands.bow(who),
   water: (who) => commands.bucket(who),
+  memory: (who, args) => {
+    if (args && /^(forget|clear|reset)$/.test(args[0] || '')) { memory.forget(); bot.chat('I forgot everything I remembered.'); return }
+    for (const l of memory.sayLine()) bot.chat(l)
+  },
+  remember: () => commands.memory(),
+  tuning: (who, args) => {
+    if (args && /^(reset|clear)$/.test(args[0] || '')) { tuner.reset(); bot.chat('Tuning reset: trying every choice again.'); return }
+    for (const l of tuner.sayLines()) bot.chat(l)
+  },
+  learned: () => commands.tuning(),
   spare: async (who) => {
     const j = newJob('spare')
     j.who = who
@@ -4278,6 +4344,22 @@ function startFreezeGuard () {
   }, 5000)
 }
 
+// ---------- memory and tuning (Phase 2) ----------
+const memory = require('./memory').createMemory(bot, (t) => log(t))
+const tuner = require('./tune').createTuner((t) => log(t))
+// open "try and compare" rounds that end in a score later
+let fightRound = null // { hs }
+let fleeRound = null // { until, hs }
+let woodRound = null // { t, logs }
+let homeRound = null // { day }
+function endFightRound (r) {
+  if (!fightRound) return
+  const hs = fightRound.hs; fightRound = null
+  const h = bot.health
+  const score = r === 'died' ? 0 : r === 'won' ? 0.4 + 0.6 * (h / 20) : r === 'run' ? (h >= hs - 2 ? 0.55 : 0.25) : 0.3
+  tuner.reward('fightHealth', score, `${r}, health ${Math.round(hs)} -> ${Math.round(h)}`)
+}
+
 // ---------- start ----------
 bot.once('spawn', () => {
   moves = makeMovements()
@@ -4288,6 +4370,7 @@ bot.once('spawn', () => {
   bot.pathfinder.setMovements(moves)
   bot.pathfinder.thinkTimeout = THINK_WALK
   bot.pathfinder.tickTimeout = 20 // smooth movement (v1)
+  memory.start()
   startSafety()
   startBucketReflexes()
   startWatchdog()
@@ -4302,7 +4385,9 @@ bot.once('spawn', () => {
         house,
         air: Math.round(air / 15), // its own count (300 ticks = 20 bubbles)
         goal: g && Number.isFinite(g.x) && Number.isFinite(g.z) ? { x: g.x, y: Number.isFinite(g.y) ? g.y : undefined, z: g.z } : null,
-        events
+        events,
+        memory: memory.summary(),
+        tuning: { table: tuner.table(), recent: tuner.recent(10) }
       }
     }, { port: config.dashPort || 3000 })
   } catch (e) { log(`The dashboard didn't start: ${e.message}`) }
@@ -4372,6 +4457,10 @@ bot.on('health', () => { if (bot.health < lastHealth) lastHurt = Date.now(); las
 bot.on('death', () => {
   log(`I died at ${fmt(bot.entity.position)}. Respawning.`)
   const p = bot.entity.position.floored()
+  memory.noteDeath(p, job && job.name)
+  endFightRound('died')
+  if (fleeRound) { fleeRound = null; tuner.reward('fleeDistance', 0, 'died') }
+  if (homeRound) { homeRound = null; tuner.reward('homeTime', 0, 'died') }
   // go back for its things later (after a while), unless it died in lava, deep down, or a monster was there
   const monster = mobsNear(16, FIGHT).length > 0 || mobsNear(16, RUN_FROM).length > 0
   if (monster) log('A monster was there: I only go back for my things with a weapon')

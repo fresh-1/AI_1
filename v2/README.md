@@ -76,6 +76,18 @@ Good to know:
   (when its house is within 160 blocks) and takes what it is missing from the chest: tools, weapon, shield,
   armour (it puts it on), bow and arrows, water bucket and food. Then, in the day, it goes back for its
   things (3 tries; where a monster killed it, only with a weapon).
+- `memory` (or `remember`) - says what it remembers: its deaths (where and what killed it), danger spots
+  (lava, big drops, mob spawners, pillager outposts, where it died), woods by kind of wood, and ores it has
+  seen. It is kept in `memory.json` (not in git), so it lasts after a restart. It uses it: its paths keep
+  away from danger spots, it goes to a wood or ore it remembers when none is in sight, and a monster that
+  killed it twice it only fights with full health (or a bow). `memory forget` clears it. Also on the
+  dashboard ("Memory").
+- `tuning` (or `learned`) - try and compare: it tunes 4 of its own settings by trying each choice 3
+  times, scoring how it went, then mostly using the best one (1 time in 5 it tries another again). The
+  settings and their safe choices: health it needs to fight (6/8/10), how far it runs from a monster
+  (16/24/32), how far it looks for trees (32/48/64), when it heads home (time 10500/11500/12000). Every
+  round is logged in `learned.json` (not in git) and on the dashboard ("Try and compare").
+  `tuning reset` starts again.
 - `build house` - a small wooden house (5x5, walls 3 high, flat roof) all of one kind of wood, with a
   door, 3 fence windows, a chest and a crafting table inside. It gets the wood itself (about 25 logs,
   a few planks spare) if it has too little. While it builds it never uses its planks to bridge water or
