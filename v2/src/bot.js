@@ -2488,6 +2488,19 @@ async function mineOreAt (p, re, j) {
   if (got) await pickUpItems(p.offset(0.5, 0, 0.5), j, 6)
   return got
 }
+// A pickaxe that can mine iron (stone or better). Long mining wears out a stone one (131 blocks):
+// it makes a new one from its cobblestone when it has none left.
+const canMineIron = () => bot.inventory.items().some((i) => /^(stone|iron|diamond|netherite)_pickaxe$/.test(i.name))
+async function ensurePickaxe (j) {
+  if (canMineIron() || countItem('cobblestone') < 3) return canMineIron()
+  log('My pickaxe broke: making a new stone pickaxe')
+  bot.chat('My pickaxe broke: making a new one.')
+  try {
+    await makeSticks(2)
+    await withTable(j, async (t) => { await craftItem('stone_pickaxe', 1, t) })
+  } catch (e) { log(`Couldn't make a pickaxe: ${e.message}`) }
+  return canMineIron()
+}
 async function mineOre (re, itemRe, want, j, what, maxMs = 360000) {
   const start = bot.entity.position.floored()
   if (!groundSnap || groundSnap.start.distanceTo(start) > 8 || Date.now() - groundSnap.t > 1800000) snapGround(start)
@@ -2495,6 +2508,7 @@ async function mineOre (re, itemRe, want, j, what, maxMs = 360000) {
   let fails = 0
   while (!j.cancelled && countItem(itemRe) < want && Date.now() - started < maxMs && fails < 6) {
     await sleep(20)
+    if (!(await ensurePickaxe(j))) { log('No pickaxe to mine with'); break }
     let p = findOre(re)[0] || findOre(re, 64)[0]
     for (let hop = 0; !p && hop < 3 && !j.cancelled; hop++) {
       if (hop === 0) bot.chat(`No ${what} I know of near here: looking somewhere else.`)
@@ -2555,7 +2569,8 @@ async function closeStairs (start, j) {
   let filled = 0
   // only what it can reach from there (the top of the way down, which is what matters): quick
   const eye = bot.entity.position.offset(0, 1.6, 0)
-  for (const c of cells.filter((c2) => c2.p.offset(0.5, 0.5, 0.5).distanceTo(eye) <= 4.3).sort((a, b) => a.p.y - b.p.y)) {
+  const near = (p) => { const q = new Vec3(Math.max(p.x, Math.min(eye.x, p.x + 1)), Math.max(p.y, Math.min(eye.y, p.y + 1)), Math.max(p.z, Math.min(eye.z, p.z + 1))); return q.distanceTo(eye) } // to the nearest corner
+  for (const c of cells.filter((c2) => near(c2.p) <= 4.4).sort((a, b) => a.p.y - b.p.y)) {
     if (j.cancelled) break
     const b = bot.blockAt(c.p)
     if (!b || b.boundingBox !== 'empty' || isWater(b) || isLava(b)) continue
@@ -2627,6 +2642,39 @@ async function smeltIron (j, want = 99) {
     await bot.dig(bot.blockAt(fb.position), true).catch(() => {})
     await pickUpItems(fb.position.offset(0.5, 0, 0.5), j, 4)
   }
+}
+// ---------- store things in the house chest ----------
+// What it keeps on it: tools, weapon, shield, armour, food, a crafting table, saplings, and a few of the
+// blocks and wood it uses all the time. Everything else goes into the chest in its house.
+const KEEP = [
+  [/_(pickaxe|axe|sword|shovel|hoe)$|^shield$|_(helmet|chestplate|leggings|boots)$|^crafting_table$|^shears$|^flint_and_steel$|^bucket$|_bed$/, Infinity],
+  [/_sapling$/, Infinity], [/_log$/, 8], [/_planks$/, 16], [/^stick$/, 8], [/^(cobblestone|cobbled_deepslate|dirt)$/, 32], [/^torch$/, Infinity]
+]
+function keepCount (name) {
+  if (bot.registry.foodsByName[name]) return Infinity
+  const k = KEEP.find(([re]) => re.test(name))
+  return k ? k[1] : 0
+}
+async function storeInChest (j) {
+  if (!house || !house.built) throw new Error('I have no house with a chest yet (say: build house)')
+  const plan = housePlan(house)
+  const chestBlock = () => bot.blockAt(plan.chest)
+  if (!chestBlock() || chestBlock().name !== 'chest') throw new Error('my chest is missing from my house')
+  if (!(await enterHouse(j))) { await goTo({ x: plan.center.x, y: plan.center.y, z: plan.center.z }, j, 1, 2).catch(() => {}) }
+  if (j.cancelled) return -1
+  const chest = await bot.openContainer(chestBlock())
+  let moved = 0
+  try {
+    // per kind of item: how many it keeps; the rest goes in
+    const have = {}
+    for (const i of bot.inventory.items()) have[i.name] = (have[i.name] || 0) + i.count
+    for (const [name, n] of Object.entries(have)) {
+      const extra = n - keepCount(name)
+      if (extra <= 0 || j.cancelled) continue
+      try { await chest.deposit(bot.registry.itemsByName[name].id, null, extra); moved += extra } catch (e) { log(`Couldn't put ${name} in the chest: ${e.message}`); if (/full|space/i.test(e.message)) break }
+    }
+  } finally { chest.close() }
+  return moved
 }
 // ---------- iron armour ----------
 // Helmet 5, chestplate 8, leggings 7, boots 4 iron (24 for all four). It mines it (several veins), smelts
@@ -3457,7 +3505,7 @@ async function surviveTick () {
 }
 
 const commands = {
-  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, make tools, iron, armour, build house, bed, home, plant trees'),
+  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, make tools, iron, armour, build house, bed, home, plant trees, store'),
   make: async (who, args) => {
     if (/^iron$/i.test(args[0] || '') && /^armou?r$/i.test(args[1] || '')) return commands.armour(who)
     if (/^armou?r$/i.test(args[0] || '')) return commands.armour(who)
@@ -3496,6 +3544,16 @@ const commands = {
     await tidyTrees(j)
     // saplings it picked up go on its tree farm (when home is near)
     if (!j.cancelled && house && house.built && saplingCount() && bot.entity.position.distanceTo(new Vec3(house.x0 + 2, house.y, house.z0 + 2)) < 64) await plantFarm(j).catch((e) => log(`Planting: ${e.message}`))
+    if (job === j) job = null
+  },
+  store: async (who) => {
+    const j = newJob('store')
+    j.who = who
+    bot.chat('Putting my things in my chest.')
+    try {
+      const n = await storeInChest(j)
+      if (!j.cancelled) bot.chat(n > 0 ? `Done! I put ${n} things in my chest.` : 'Done! I had nothing to put away.')
+    } catch (e) { if (!j.cancelled) bot.chat(`I couldn't put things away: ${e.message}.`) }
     if (job === j) job = null
   },
   plant: async (who) => {

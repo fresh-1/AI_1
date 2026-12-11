@@ -101,6 +101,11 @@ const TESTS = {
   farm: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', then: ['@give oak_sapling 6', 'plant', '@grow', '@give oak_sapling 3', 'get wood 5'], goal: null, check: 'farm', area: [113, 147, 18, 52], empty: true, time: 600000,
     give: ['oak_log 26'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
       'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 118 68 22 122 70 26 minecraft:water', 'fill 140 71 44 141 73 44 minecraft:stone_bricks'] },
+  // store: builds its house, then is given stone, dirt, raw iron and string and puts away what it doesn't
+  // need: the chest gets the string, the raw iron and the stone/dirt over 32; tools and food stay on it
+  store: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', then: ['@give cobblestone 64', '@give dirt 50', '@give raw_iron 5', '@give string 4', '@give bread 6', 'store'], goal: null, check: 'store', area: [113, 147, 18, 52], empty: true, time: 420000,
+    give: ['oak_log 26', 'stone_axe 1'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
+      'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 118 68 22 122 70 26 minecraft:water', 'fill 140 71 44 141 73 44 minecraft:stone_bricks'] },
   // builds a house, then gets wool from the 7 sheep around (6 white; no wool given), makes a bed, and sleeps in it at dusk
   bed: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', then: ['bed'], goal: null, check: 'bed', area: [113, 147, 18, 52], empty: true, time: 540000,
     give: ['oak_log 26'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
@@ -111,8 +116,8 @@ const TESTS = {
     give: ['stone_pickaxe 1', 'oak_log 8'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 52 18 147 69 52 minecraft:stone',
       'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 113 66 18 147 69 52 minecraft:dirt', 'fill 132 59 38 133 60 39 minecraft:iron_ore'] },
   // iron armour: 27 iron ore in 3 veins underground (24 needed); helmet, chestplate, leggings, boots worn
-  armour: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'armour', goal: null, check: 'armour', area: [113, 147, 18, 52], empty: true, time: 900000,
-    give: ['stone_pickaxe 1', 'oak_log 10'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 52 18 147 69 52 minecraft:stone',
+  armour: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'armour', goal: null, check: 'armour', area: [113, 147, 18, 52], empty: true, time: 1200000,
+    give: ['stone_pickaxe 1', 'oak_log 10'], during: [/Mining/, ['time set 1000'], 420000], first: ['time set 1000', 'fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 52 18 147 69 52 minecraft:stone',
       'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 113 66 18 147 69 52 minecraft:dirt', 'fill 132 59 38 134 60 40 minecraft:iron_ore', 'fill 120 58 30 121 59 31 minecraft:iron_ore', 'fill 138 58 28 138 58 28 minecraft:iron_ore'] },
   canyon_jump: { lane: 'canyon', bot: [80, 71, L('canyon').zc], say: `goto 98 49 ${L('canyon').zc}`, goal: [98, 49, L('canyon').zc], check: 'nofall', time: 120000 },
   ravine: { lane: 'ravine', bot: [80, 71, L('ravine').zc + 1], say: `goto 100 71 ${L('ravine').zc + 1}`, goal: [100, 71, L('ravine').zc + 1], check: 'awayFrom', zEdge: L('ravine').z0 + 1, xr: [85, 95] },
@@ -217,7 +222,7 @@ async function main () {
     const snapTop = t.say ? 70 : 78
     const snap = () => { const m = new Map(); for (let x = 70; x <= 110; x++) for (let z = l.z0; z <= l.z1; z++) for (let y = 62; y <= snapTop; y++) { const b = tester.blockAt(new Vec3w(x, y, z)); m.set(`${x} ${y} ${z}`, b ? b.name : '?') } return m }
     const before = t.check === 'night' ? snap() : null
-    if (t.check === 'house' || t.check === 'bed' || t.check === 'farm') { tester.chat('_nohouse'); await sleep(500) }
+    if (t.check === 'house' || t.check === 'bed' || t.check === 'farm' || t.check === 'store') { tester.chat('_nohouse'); await sleep(500) }
     if (t.say) tester.chat(t.say)
     if (t.check === 'night') send(['time set 13000'])
     const mobRe = new RegExp(`^(${t.mob})$`)
@@ -353,6 +358,17 @@ async function main () {
       }
       notes.push(`reply: ${lastReply}`)
       if (!ok) pass = false
+    }
+    if (t.check === 'store') {
+      const a = t.area; let chest = null
+      for (let x = a[0]; x <= a[1] && !chest; x++) for (let z = a[2]; z <= a[3] && !chest; z++) { const b = tester.blockAt(new Vec3w(x, 71, z)); if (b && b.name === 'chest') chest = b.position }
+      const lines = chest ? await query([`data get block ${chest.x} ${chest.y} ${chest.z} Items`], 800) : []
+      const items = (lines.join(' ').match(/id: "minecraft:(\w+)", count: (\d+)/g) || []).map((m) => m.match(/minecraft:(\w+)", count: (\d+)/)).map((m) => [m[1], +m[2]])
+      const inChest = {}; for (const [n, c] of items) inChest[n] = (inChest[n] || 0) + c
+      const inv = await query(['data get entity AIBotV2 Inventory'], 800)
+      const invText = inv.join(' ')
+      notes.push(`chest: ${Object.entries(inChest).map(([n, c]) => `${n} ${c}`).join(', ') || 'empty'}`, `reply: ${lastReply}`)
+      if (!inChest.string || !inChest.raw_iron || (inChest.cobblestone || 0) < 32 || (inChest.dirt || 0) < 18 || inChest.bread || inChest.stone_axe || !/stone_axe/.test(invText) || !/Done! I put/.test(lastReply || '')) pass = false
     }
     if (t.check === 'farm') {
       // where the saplings went: never in or close around the house, nor in front of its door
