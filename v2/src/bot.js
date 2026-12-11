@@ -230,17 +230,24 @@ function shoreSpots (p, range = 10) {
 // placing sometimes gets refused (v1), so plain walking comes first.
 const BUILD_BLOCKS = /^(dirt|coarse_dirt|cobblestone|cobbled_deepslate|stone|deepslate|andesite|diorite|granite|tuff|netherrack|sandstone|.*_planks)$/
 let builder = null
+let builderNoPlanks = null
+// While building the house (and other jobs that need their planks), planks are kept: a bridge over a
+// lake used up 17 of the house's planks once.
+let keepPlanks = false
+const isBuildBlock = (name) => BUILD_BLOCKS.test(name) && !(keepPlanks && /_planks$/.test(name))
 function builderMoves () {
-  if (!builder) {
-    builder = makeMovements()
-    builder.digCost = 1.5
-    builder.placeCost = 2
-    builder.rimCost = 2 // bridging is all edges: a high edge cost made it place extra blocks (Faze: wasted blocks)
-    builder.scafoldingBlocks = bot.registry.itemsArray.filter((i) => BUILD_BLOCKS.test(i.name)).map((i) => i.id)
+  const make = (planks) => {
+    const b = makeMovements()
+    b.digCost = 1.5
+    b.placeCost = 2
+    b.rimCost = 2 // bridging is all edges: a high edge cost made it place extra blocks (Faze: wasted blocks)
+    b.scafoldingBlocks = bot.registry.itemsArray.filter((i) => BUILD_BLOCKS.test(i.name) && (planks || !/_planks$/.test(i.name))).map((i) => i.id)
+    return b
   }
-  return builder
+  if (!builder) { builder = make(true); builderNoPlanks = make(false) }
+  return keepPlanks ? builderNoPlanks : builder
 }
-const hasBuildBlocks = () => bot.inventory.items().some((i) => BUILD_BLOCKS.test(i.name))
+const hasBuildBlocks = () => bot.inventory.items().some((i) => isBuildBlock(i.name))
 
 // ---------- always-on safety (every physics tick) ----------
 function startSafety () {
@@ -1443,6 +1450,31 @@ function treeRemnant (base) {
   }
   return false
 }
+// Logs still standing right next to logs it cut in the last 10 minutes (a giant tree's trunk when it
+// started on a root or a branch, a half-cut tree): the bottom of that column, nearest first.
+function remnantNear (maxDist = 48) {
+  const me = bot.entity.position
+  const out = []; const seen = new Set()
+  for (const [k, t] of cutLogs) {
+    if (Date.now() - t > 600000) continue
+    const [x, y, z] = k.replace(/[()\s]/g, '').split(',').map(Number)
+    const c = new Vec3(x, y, z)
+    if (c.distanceTo(me) > maxDist) continue
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      let p = c.offset(dx, dy, dz)
+      if (!isLog(bot.blockAt(p))) continue
+      while (isLog(at(p, 0, -1, 0))) p = p.offset(0, -1, 0)
+      const key = p.toString(); if (seen.has(key)) continue
+      seen.add(key)
+      // (only when it can stand near it: the column's bottom is on the ground or close above it)
+      let ground = p; for (let k2 = 0; k2 < 6 && at(ground, 0, -1, 0) && at(ground, 0, -1, 0).boundingBox === 'empty'; k2++) ground = ground.offset(0, -1, 0)
+      if (underPlayer(ground)) continue
+      const bt = badTrees.get(`${ground.x},${ground.y},${ground.z}`); if (bt && Date.now() - bt.t < 300000) continue // (given up on)
+      out.push(ground)
+    }
+  }
+  return out.sort((a, b) => a.distanceTo(me) - b.distanceTo(me))[0] || null
+}
 // Chop one tree down: the logs it can reach from the ground, then from inside the trunk, then climbing
 // up the trunk (breaking the log above, placing a block below) and coming back down.
 async function chopTree (base, j) {
@@ -1472,16 +1504,16 @@ async function chopTree (base, j) {
   const atTrunk = () => { const f = feetPos(); return Math.abs(f.x - base.x) <= 1 && Math.abs(f.z - base.z) <= 1 && Math.abs(f.y - base.y) <= 1 }
   // nothing to stand on while climbing: turn one log into 4 planks (no table needed)
   if (left.length && atTrunk() && logCount() > 0) {
-    const need = Math.min(12, Math.max(...left.map((b) => b.position.y)) - feetPos().y)
+    const need = Math.min(28, Math.max(...left.map((b) => b.position.y)) - feetPos().y)
     const have = bot.inventory.items().filter((i) => BUILD_BLOCKS.test(i.name)).reduce((n, i) => n + i.count, 0)
     if (have < need) { try { await makePlanks(countItem(/_planks$/) + need - have) } catch (e) {} }
   }
-  if (left.length && atTrunk() && hasBuildBlocks()) {
+  if (left.length && atTrunk() && bot.inventory.items().some((i) => BUILD_BLOCKS.test(i.name))) { // (its pillar comes down again, so planks are fine here)
     const topY = Math.max(...left.map((b) => b.position.y))
     const startY = feetPos().y
     j.upATree = true // night can wait until it is back down (don't leave it on top of a pillar)
     try {
-      await climbUp(j, Math.min(12, topY - startY), topY - 3)
+      await climbUp(j, Math.min(28, topY - startY), topY - 3)
       for (const b of treeLogs(base).sort((a, c) => c.position.y - a.position.y)) {
         if (j.cancelled) break
         if (inReach(b)) await cutLog(b).catch(() => {})
@@ -1500,7 +1532,7 @@ async function chopTree (base, j) {
     const startY = feetPos().y
     j.upATree = true
     try {
-      await climbUp(j, Math.min(12, topY - startY), topY - 3)
+      await climbUp(j, Math.min(28, topY - startY), topY - 3)
       for (const b of treeLogs(base).sort((a, c) => c.position.y - a.position.y)) { if (j.cancelled) break; if (inReach(b)) await cutLog(b).catch(() => {}) }
       await comeDown(startY, j, base)
     } finally { j.upATree = false }
@@ -1521,7 +1553,7 @@ async function chopTree (base, j) {
 }
 // Come back down a pillar it built: break the block under its feet, one at a time (only its own blocks).
 async function comeDown (toY, j, base = null) {
-  for (let i = 0; i < 16 && !j.cancelled && feetPos().y > toY; i++) {
+  for (let i = 0; i < 32 && !j.cancelled && feetPos().y > toY; i++) {
     if (base) for (const b of treeLogs(base)) if (inReach(b) && !underPlayer(b.position)) await cutLog(b).catch(() => {})
     const under = at(feetPos(), 0, -1, 0)
     if (!under || !BUILD_BLOCKS.test(under.name)) break
@@ -1532,11 +1564,99 @@ async function comeDown (toY, j, base = null) {
     while (bot.entity.position.y > y - 0.9 && Date.now() < until) await sleep(50)
   }
 }
+// ---------- tree farm ----------
+// Saplings (they drop from leaves while it chops) planted near the house, 3 blocks apart: when it needs
+// wood near home it cuts the grown ones first and plants a new sapling in each place.
+// Not on the house or close around it, not in front of the door, not in water. Saved in home.json.
+// (Dark oak and pale oak need 4 saplings in a square, so they aren't used.)
+const SAPLING = /^(oak|birch|spruce|cherry|acacia|jungle)_sapling$/
+const FARM_MAX = 10
+const saplingCount = () => countItem(SAPLING)
+function farmSpots () { return (house && house.farm) || [] }
+function farmSpotOk (p) {
+  if (!house) return false
+  const hx = house.x0; const hz = house.z0
+  if (p.x >= hx - 3 && p.x <= hx + 7 && p.z >= hz - 3 && p.z <= hz + 7) return false // the house and around it
+  if (p.x >= hx + 1 && p.x <= hx + 3 && p.z < hz && p.z >= hz - 12) return false // the way to the door
+  const ground = bot.blockAt(p.offset(0, -1, 0))
+  if (!ground || !/^(grass_block|dirt|podzol|coarse_dirt|rooted_dirt|moss_block)$/.test(ground.name)) return false
+  for (let dy = 0; dy <= 5; dy++) { const b = bot.blockAt(p.offset(0, dy, 0)); if (!b || (b.boundingBox !== 'empty' && !isLeaves(b)) || isWater(b) || isLava(b)) return false }
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const b = bot.blockAt(p.offset(dx, -1, dz)); if (isWater(b) || isLava(b)) return false }
+  return !farmSpots().some((f) => Math.abs(f.x - p.x) < 3 && Math.abs(f.z - p.z) < 3)
+}
+// a place on the ground in this column near height y (or null)
+function groundAt (x, z, y) {
+  for (let yy = y + 3; yy >= y - 3; yy--) {
+    const p = new Vec3(x, yy, z)
+    const b = bot.blockAt(p); const under = bot.blockAt(p.offset(0, -1, 0))
+    if (b && b.boundingBox === 'empty' && !isWater(b) && under && under.boundingBox === 'block') return p
+  }
+  return null
+}
+async function plantSapling (p, j) {
+  const it = bot.inventory.items().find((i) => SAPLING.test(i.name))
+  if (!it) return false
+  if (bot.entity.position.distanceTo(p.offset(0.5, 0, 0.5)) > 4) await goTo({ x: p.x, y: p.y, z: p.z }, j, 2, 2).catch(() => {})
+  if (j.cancelled) return false
+  const cur = bot.blockAt(p)
+  if (cur && cur.name !== 'air' && cur.boundingBox === 'empty' && !SAPLING.test(cur.name)) await bot.dig(cur, true).catch(() => {}) // grass
+  if (feetPos().equals(p)) return false
+  try {
+    await bot.equip(it, 'hand')
+    await bot.lookAt(p.offset(0.5, 0, 0.5), true)
+    await bot.placeBlock(bot.blockAt(p.offset(0, -1, 0)), new Vec3(0, 1, 0))
+  } catch (e) { /* checked below */ }
+  return waitFor(() => SAPLING.test((bot.blockAt(p) || {}).name || ''), 1500)
+}
+// Plant up to `max` new saplings on the farm (spots nearest the house first).
+async function plantFarm (j, max = FARM_MAX) {
+  if (!house || !house.built || !saplingCount() || farmSpots().length >= FARM_MAX) return 0
+  await leaveHouse(j)
+  const cx = house.x0 + 2; const cz = house.z0 + 2
+  const cands = []
+  for (let dx = -20; dx <= 20; dx += 3) {
+    for (let dz = -20; dz <= 20; dz += 3) {
+      const d = Math.hypot(dx, dz)
+      if (d < 6 || d > 20) continue
+      const p = groundAt(cx + dx, cz + dz, house.y + 1)
+      if (p && farmSpotOk(p)) cands.push({ p, d })
+    }
+  }
+  cands.sort((a, b) => a.d - b.d)
+  let planted = 0
+  for (const { p } of cands) {
+    if (j.cancelled || planted >= max || !saplingCount() || farmSpots().length >= FARM_MAX) break
+    if (!farmSpotOk(p)) continue
+    const name = (bot.inventory.items().find((i) => SAPLING.test(i.name)) || {}).name
+    if (await plantSapling(p, j)) {
+      house.farm = [...farmSpots(), { x: p.x, y: p.y, z: p.z, type: name.replace('_sapling', ''), t: Date.now() }]
+      saveHouse()
+      planted++
+    }
+  }
+  if (planted) log(`Planted ${planted} sapling${planted === 1 ? '' : 's'} on my tree farm (${farmSpots().length} in all)`)
+  return planted
+}
+// A grown tree on the farm (its trunk stands where the sapling was), nearest first.
+function farmTree () {
+  if (!house || !farmSpots().length) return null
+  const me = bot.entity.position
+  return farmSpots().map((f) => new Vec3(f.x, f.y, f.z)).filter((p) => isLog(bot.blockAt(p)) && p.distanceTo(me) < 96 && isTree(p))
+    .sort((a, b) => a.distanceTo(me) - b.distanceTo(me))[0] || null
+}
+// After cutting a farm tree: a new sapling in its place.
+async function replant (base, j) {
+  if (!farmSpots().some((f) => f.x === base.x && f.y === base.y && f.z === base.z)) return
+  if (!saplingCount()) { log('No sapling left to plant again on my farm'); return }
+  const b = bot.blockAt(base)
+  if (b && b.boundingBox !== 'empty') return
+  if (await plantSapling(base, j)) log(`Planted a new sapling at ${fmt(base)}`)
+}
 async function getWood (want, j) {
   if (typeof inHouse === 'function' && house) await leaveHouse(j)
   const goal = logCount() + want
   const started = Date.now()
-  while (!j.cancelled && logCount() < goal && Date.now() - started < 300000) {
+  while (!j.cancelled && logCount() < goal && Date.now() - started < 420000) {
     await sleep(20)
     // a tree it was cutting when something stopped it (monsters, night, a "stop"): finish that one first,
     // so no half tree is left hanging in the air
@@ -1546,6 +1666,10 @@ async function getWood (want, j) {
     const u = unfinishedTrees.filter((t) => t.base.distanceTo(me0) < 64 && (weapon() || !mobsNear(64, FIGHT).some((e) => e.position.distanceTo(t.base) < 16)))
       .sort((a, b) => a.base.distanceTo(me0) - b.base.distanceTo(me0))[0]
     if (u) { base = u.base; u.tries++; log(`Finishing the tree I started at ${fmt(base)}`) }
+    // grown trees on its farm next, before walking off to the woods
+    // what is left of a tree it was just cutting (a giant tree's real trunk, logs beside the cut ones)
+    if (!base) { base = remnantNear(32); if (base) log(`Finishing the rest of a tree at ${fmt(base)}`) }
+    if (!base) { base = farmTree(); if (base) log(`Cutting a tree on my farm at ${fmt(base)}`) }
     if (!base) base = findTree()
     // none in sight: walk off up to 3 times (about 50 blocks each, a different way each time) and look again
     for (let hop = 0; !base && hop < 3 && !j.cancelled; hop++) {
@@ -1559,6 +1683,7 @@ async function getWood (want, j) {
     if (!unfinishedTrees.some((t) => t.base.equals(base))) unfinishedTrees.push({ base, t: Date.now(), tries: 0 })
     const got = await chopTree(base, j)
     if (!j.cancelled && (got <= 0 || treeLogs(base).length === 0)) unfinishedTrees = unfinishedTrees.filter((t) => !t.base.equals(base))
+    if (!j.cancelled && treeLogs(base).length === 0) await replant(base, j)
     if (got <= 0 && !j.cancelled) badTrees.set(`${base.x},${base.y},${base.z}`, { t: Date.now(), logs: treeLogCount(base) })
   }
   return logCount() >= goal
@@ -1567,11 +1692,20 @@ async function getWood (want, j) {
 // hanging in the air. At most 3 minutes; never to a tree with monsters at it when it has no weapon.
 async function tidyTrees (j) {
   const tidyUntil = Date.now() + 180000
+  let tidyRemnants = 0
   while (!j.cancelled && Date.now() < tidyUntil) {
     const me = bot.entity.position
     const t = unfinishedTrees.filter((u) => Date.now() - u.t < 900000 && u.tries < 3 && u.base.distanceTo(me) < 96 && treeLogs(u.base).length > 0 &&
       (weapon() || !mobsNear(64, FIGHT).some((e) => e.position.distanceTo(u.base) < 16))).sort((a, b) => a.base.distanceTo(me) - b.base.distanceTo(me))[0]
-    if (!t) break
+    if (!t) {
+      // logs left standing beside ones it cut (giant trees): those too, a few times at most
+      const r = remnantNear(64)
+      if (!r || tidyRemnants >= 6 || (weapon() ? false : mobsNear(64, FIGHT).some((e) => e.position.distanceTo(r) < 16))) break
+      tidyRemnants++
+      log(`Going back to finish the rest of a tree at ${fmt(r)}`)
+      if ((await chopTree(r, j)) <= 0) tidyRemnants += 2
+      continue
+    }
     t.tries++
     log(`Going back to finish the tree I left at ${fmt(t.base)}`)
     const got = await chopTree(t.base, j)
@@ -1912,14 +2046,22 @@ async function placeAt (p, itemName) {
   if (cur && cur.name === itemName) return true
   if (cur && cur.boundingBox !== 'empty') return false
   if (cur && cur.name !== 'air' && cur.name !== 'cave_air') { await bot.dig(cur, true).catch(() => {}) } // grass, flowers
-  const faces = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]
+  // Faces it can see from where it stands first: Paper refuses a click on a face turned away from the
+  // player (the top of a wall, seen from inside the house, when putting the roof on).
+  const eye = bot.entity.position.offset(0, bot.entity.height * 0.9, 0)
+  const seen = ([dx, dy, dz]) => { const c = p.offset(0.5 + dx * 0.5, 0.5 + dy * 0.5, 0.5 + dz * 0.5); return (eye.x - c.x) * -dx + (eye.y - c.y) * -dy + (eye.z - c.z) * -dz > 0.05 }
+  const faces = [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]].sort((a, b) => seen(b) - seen(a))
   for (let tries = 0; tries < 3; tries++) {
-    const it = bot.inventory.items().find((i) => i.name === itemName)
-    if (!it) return false
+    const has = () => bot.inventory.items().some((i) => i.name === itemName)
+    // (after a refused click the stack can be missing from its inventory for a few seconds)
+    if (!has() && !(await waitFor(has, tries ? 3000 : 600))) return false
     // each solid neighbour in turn (one side can be refused where another works)
     for (const [dx, dy, dz] of faces) {
       const ref = bot.blockAt(p.offset(dx, dy, dz))
       if (!solid(ref) || /_door$|chest|crafting_table|_bed$/.test(ref.name)) continue
+      // (looked up again each time: after a refused click the old stack is gone until the server resends it)
+      const it = bot.inventory.items().find((i) => i.name === itemName)
+      if (!it) { await waitFor(() => bot.inventory.items().some((i) => i.name === itemName), 3000); continue }
       let why = ''
       try { await bot.equip(it, 'hand'); await bot.lookAt(p.offset(0.5, 0.5, 0.5), true); await bot.placeBlock(ref, new Vec3(-dx, -dy, -dz)) } catch (e) { why = e.message }
       if (await waitFor(() => { const b = bot.blockAt(p); return b && b.boundingBox !== 'empty' || /_door$|_fence$/.test((b || {}).name || '') }, 800)) return true
@@ -1951,6 +2093,11 @@ async function planksOfOneKind (n) {
   return best[0]
 }
 async function buildHouse (j) {
+  keepPlanks = true
+  try { return await buildHouseNow(j) } finally { keepPlanks = false }
+}
+const HOUSE_SPARE = 8 // extra planks, for blocks the server refuses or that drop
+async function buildHouseNow (j) {
   const say = (t) => { log(t); bot.chat(t) }
   if (house && house.built) { say(`I already have a house at ${house.x0 + 2} ${house.y + 1} ${house.z0 + 2}.`); return true }
   // 1) wood: enough of one kind (the most common one around)
@@ -1961,7 +2108,7 @@ async function buildHouse (j) {
   // planks already placed (a house half built) count too
   const plan0 = house ? housePlan(house) : null
   const placed = plan0 ? [...plan0.walls, ...plan0.roof].filter((p) => /_planks$/.test((bot.blockAt(p) || {}).name || '')).length : 0
-  const need = () => PLANKS_FOR_HOUSE - placed - (hasItem('crafting_table') ? 4 : 0)
+  const need = () => PLANKS_FOR_HOUSE + HOUSE_SPARE - placed - (hasItem('crafting_table') ? 4 : 0)
   let type = house && house.type ? house.type : bestType()
   for (let round = 0; round < 4 && !j.cancelled && (!type || woodOf(type) < need()); round++) {
     const missing = Math.ceil((need() - (type ? woodOf(type) : 0)) / 4)
@@ -2016,11 +2163,33 @@ async function buildHouse (j) {
   await placeAt(plan.door, `${type}_door`)
   if (!(await placeAt(plan.table, 'crafting_table'))) fails.push(plan.table)
   if (!(await placeAt(plan.chest, 'chest'))) fails.push(plan.chest)
+  // Out of planks (refused blocks, or some got used on the way): out of the door for more logs, back in.
+  const plankCells = () => fails.filter((p) => !plan.windows.some((w) => w.equals(p)) && !p.equals(plan.table) && !p.equals(plan.chest)).length
+  const allPlanks = () => bot.inventory.items().filter((i) => /_planks$/.test(i.name)).reduce((n, i) => n + i.count, 0) + logCount() * 4
+  for (let k = 0; k < 2 && fails.length && allPlanks() < plankCells() && !j.cancelled; k++) {
+    const logs = Math.ceil((plankCells() - allPlanks()) / 4) + 2
+    say(`I ran out of planks: getting ${logs} more logs to finish the house.`)
+    await leaveHouse(j)
+    await getWood(logs, j)
+    if (j.cancelled) return false
+    if (!(await enterHouse(j))) { await goTo({ x: plan.center.x, y: plan.center.y, z: plan.center.z }, j, 0).catch(() => {}); await centerOnBlock(plan.center, 3000) }
+  }
+  // any kind of planks will do now (logs too: made into planks as needed)
+  const anyPlanks = async () => {
+    if (countItem(planks) > 0) return planks
+    const other = bot.inventory.items().find((i) => /_planks$/.test(i.name))
+    if (other) return other.name
+    const log = bot.inventory.items().find((i) => /_log$/.test(i.name))
+    if (log) { const t = log.name.replace(/_log$/, '_planks'); await craftItem(t, 1).catch(() => {}); await sleep(1200); if (countItem(t) > 0) return t } // (placed right after crafting, the server refused it)
+    return planks
+  }
   // second go at anything that didn't go in (a neighbour may be there now)
   for (const p of fails.splice(0)) {
-    const name = plan.windows.some((w) => w.equals(p)) ? `${type}_fence` : p.equals(plan.table) ? 'crafting_table' : p.equals(plan.chest) ? 'chest' : planks
+    const name = plan.windows.some((w) => w.equals(p)) ? `${type}_fence` : p.equals(plan.table) ? 'crafting_table' : p.equals(plan.chest) ? 'chest' : await anyPlanks()
     if (!(await placeAt(p, name))) fails.push(p)
   }
+  // and one last go, a moment later
+  if (fails.length) { await sleep(1500); for (const p of fails.splice(0)) { const name = plan.windows.some((w) => w.equals(p)) ? `${type}_fence` : p.equals(plan.table) ? 'crafting_table' : p.equals(plan.chest) ? 'chest' : await anyPlanks(); if (!(await placeAt(p, name))) fails.push(p) } }
   if (fails.length) throw new Error(`${fails.length} block(s) wouldn't go in (first at ${fmt(fails[0])})`)
   house.built = true; saveHouse()
   say(`Done! My house is at ${plan.center.x} ${plan.center.y} ${plan.center.z}.`)
@@ -2211,6 +2380,19 @@ function findOre (re, max = 32) {
 // block: no water or lava next to it, no sand or gravel over it, solid floor to step on. False if
 // every way is blocked like that.
 const FALLING = /sand|gravel|powder|anvil|concrete_powder/
+// Blocks it dug out for its steps down (so it can close the way in again when it is back up).
+let stairTrail = []
+// The ground around where it started digging down (solid cells 1-4 below the surface, 6 blocks each way):
+// anything open there when it is back up (its steps, or what the path-finder dug) gets filled again.
+let groundSnap = null
+function snapGround (start) {
+  const solidCells = []
+  for (let dx = -6; dx <= 6; dx++) for (let dz = -6; dz <= 6; dz++) for (let dy = -4; dy <= -1; dy++) {
+    const p = start.offset(dx, dy, dz); const b = bot.blockAt(p)
+    if (b && b.boundingBox === 'block' && !isWater(b) && !isLava(b)) solidCells.push(p)
+  }
+  groundSnap = { start: start.clone(), cells: solidCells, t: Date.now() }
+}
 async function stairDigTo (p, j, canMine) {
   const bad = (q) => { const b = bot.blockAt(q); return !b || isWater(b) || isLava(b) || /bedrock|chest|spawner|_door$|_bed$/.test(b.name) || BUILT.test(b.name) }
   let lastDir = null
@@ -2242,6 +2424,8 @@ async function stairDigTo (p, j, canMine) {
         if (!b.diggable) { ok = false; break }
         await holdBestToolFor(b)
         try { await bot.dig(b, true) } catch (e) { ok = false; break }
+        stairTrail.push({ p: c.clone(), t: Date.now() })
+        if (stairTrail.length > 400) stairTrail.shift()
         if (canMine(p)) return true
       }
       if (!ok) continue
@@ -2304,11 +2488,12 @@ async function mineOreAt (p, re, j) {
   if (got) await pickUpItems(p.offset(0.5, 0, 0.5), j, 6)
   return got
 }
-async function mineOre (re, itemRe, want, j, what) {
+async function mineOre (re, itemRe, want, j, what, maxMs = 360000) {
   const start = bot.entity.position.floored()
+  if (!groundSnap || groundSnap.start.distanceTo(start) > 8 || Date.now() - groundSnap.t > 1800000) snapGround(start)
   const started = Date.now()
   let fails = 0
-  while (!j.cancelled && countItem(itemRe) < want && Date.now() - started < 360000 && fails < 6) {
+  while (!j.cancelled && countItem(itemRe) < want && Date.now() - started < maxMs && fails < 6) {
     await sleep(20)
     let p = findOre(re)[0] || findOre(re, 64)[0]
     for (let hop = 0; !p && hop < 3 && !j.cancelled; hop++) {
@@ -2317,6 +2502,7 @@ async function mineOre (re, itemRe, want, j, what) {
       const a = Math.random() * Math.PI * 2 + hop * 2.1; const me = bot.entity.position
       await goTo({ x: Math.round(me.x + Math.cos(a) * 60), y: null, z: Math.round(me.z + Math.sin(a) * 60) }, j, 6, 3).catch(() => {})
       start.x = feetPos().x; start.y = feetPos().y; start.z = feetPos().z
+      snapGround(start)
       p = findOre(re, 64)[0]
     }
     if (!p) break
@@ -2347,7 +2533,38 @@ async function climbBackTo (start, j) {
     for (let k = 0; k < 3 && feetPos().y < start.y - 1 && !j.cancelled; k++) await digStairsUp(start.y)
     if (feetPos().y < start.y - 1) log("I couldn't get back up")
   }
+  if (up() && !j.cancelled) await closeStairs(start, j)
   return up()
+}
+// Back on top: fill the top of the steps it dug down (from the bottom up, so each block has one under
+// it) with cobblestone or dirt, so the hole it made isn't left open for players and animals to fall in.
+async function closeStairs (start, j) {
+  const cells = stairTrail.filter((c) => Date.now() - c.t < 1800000 && c.p.y <= start.y + 1 && c.p.y >= start.y - 3 &&
+    Math.abs(c.p.x - start.x) <= 5 && Math.abs(c.p.z - start.z) <= 5)
+  if (groundSnap && Date.now() - groundSnap.t < 1800000 && groundSnap.start.distanceTo(start) < 8) {
+    for (const p of groundSnap.cells) {
+      const b = bot.blockAt(p)
+      if (b && b.boundingBox === 'empty' && !cells.some((c) => c.p.equals(p))) cells.push({ p, t: Date.now() })
+    }
+  }
+  if (!cells.length) return
+  const filler = () => bot.inventory.items().find((i) => /^(cobblestone|cobbled_deepslate|dirt|stone|andesite|diorite|granite|tuff|deepslate)$/.test(i.name))
+  if (!filler()) { log('Nothing to close my steps with'); return }
+  // stand where it started, out of the way of the steps
+  if (!feetPos().equals(start)) { await goTo({ x: start.x, y: start.y, z: start.z }, j, 0, 2).catch(() => {}); await centerOnBlock(start, 1500) }
+  let filled = 0
+  // only what it can reach from there (the top of the way down, which is what matters): quick
+  const eye = bot.entity.position.offset(0, 1.6, 0)
+  for (const c of cells.filter((c2) => c2.p.offset(0.5, 0.5, 0.5).distanceTo(eye) <= 4.3).sort((a, b) => a.p.y - b.p.y)) {
+    if (j.cancelled) break
+    const b = bot.blockAt(c.p)
+    if (!b || b.boundingBox !== 'empty' || isWater(b) || isLava(b)) continue
+    const f = feetPos(); if ((c.p.x === f.x && c.p.z === f.z && (c.p.y === f.y || c.p.y === f.y + 1))) continue
+    const it = filler(); if (!it) break
+    if (await placeAt(c.p, it.name)) filled++; else log(`Couldn't close ${fmt(c.p)}`)
+  }
+  stairTrail = stairTrail.filter((c) => !cells.includes(c))
+  log(`Closed my steps down (${filled} block${filled === 1 ? '' : 's'})`)
 }
 // put a block of this item down beside it (like the crafting table)
 async function placeNearMe (name) {
@@ -2410,6 +2627,53 @@ async function smeltIron (j, want = 99) {
     await bot.dig(bot.blockAt(fb.position), true).catch(() => {})
     await pickUpItems(fb.position.offset(0.5, 0, 0.5), j, 4)
   }
+}
+// ---------- iron armour ----------
+// Helmet 5, chestplate 8, leggings 7, boots 4 iron (24 for all four). It mines it (several veins), smelts
+// it, crafts the pieces it hasn't got and puts them on.
+const ARMOUR = [['iron_helmet', 'head', 5], ['iron_chestplate', 'torso', 8], ['iron_leggings', 'legs', 7], ['iron_boots', 'feet', 4]]
+const ARMOUR_SLOT = { head: 5, torso: 6, legs: 7, feet: 8 }
+const wearing = (slot) => { const it = bot.inventory.slots[ARMOUR_SLOT[slot]]; return it ? it.name : null }
+const ARMOUR_RANK = ['leather', 'golden', 'chainmail', 'copper', 'iron', 'diamond', 'netherite']
+const armourRank = (name) => name ? ARMOUR_RANK.indexOf(name.split('_')[0]) : -1
+async function wearArmour () {
+  for (const [name, slot] of ARMOUR) {
+    const it = bot.inventory.items().find((i) => i.name === name)
+    if (it && armourRank(wearing(slot)) < armourRank(name)) await bot.equip(it, slot).catch((e) => log(`Couldn't put on the ${name}: ${e.message}`))
+  }
+}
+async function makeIronArmour (j) {
+  const say = (t) => { log(t); bot.chat(t) }
+  await wearArmour()
+  const todo = ARMOUR.filter(([name, slot]) => armourRank(wearing(slot)) < armourRank(name) && !hasItem(name))
+  if (!todo.length) { await wearArmour(); say('I already wear iron armour.'); return true }
+  const need = todo.reduce((n, [, , k]) => n + k, 0)
+  if (!hasItem('stone_pickaxe') && !hasItem('iron_pickaxe') && !hasItem('diamond_pickaxe')) { say('I need a stone pickaxe first.'); await makeTools(j); if (j.cancelled) return false }
+  const start = feetPos()
+  const ore = need - countItem('iron_ingot') - countItem('raw_iron')
+  if (ore > 0) {
+    say(`Mining ${ore} iron for ${todo.map(([n]) => n.replace('iron_', '')).join(', ')}.`)
+    await mineOre(IRON_ORE, 'raw_iron', ore + countItem('raw_iron'), j, 'raw iron', 900000)
+    if (j.cancelled) return false
+  }
+  // fuel: planks when there's no coal (1.5 iron each)
+  const smelt = Math.max(0, Math.min(countItem('raw_iron'), need - countItem('iron_ingot')))
+  const planksNeeded = (countItem(/^(coal|charcoal)$/) ? 0 : Math.ceil(smelt / 1.5)) + (hasItem('crafting_table') ? 0 : 4)
+  const haveWood = countItem(/_log$/) * 4 + countItem(/_planks$/)
+  if (haveWood < planksNeeded) { say('Getting some wood for the furnace.'); await getWood(Math.ceil((planksNeeded - haveWood) / 4) + 1, j) }
+  if (j.cancelled) return false
+  await smeltIron(j, smelt)
+  if (j.cancelled) return false
+  // the pieces it can make with what it has, the chestplate first (most protection)
+  let ingots = countItem('iron_ingot')
+  const make = [...todo].sort((a, b) => b[2] - a[2]).filter(([, , k]) => { if (ingots >= k) { ingots -= k; return true } return false })
+  if (make.length) await withTable(j, async (t) => { for (const [name] of make) await craftItem(name, 1, t) })
+  await wearArmour()
+  await climbBackTo(start, j)
+  const worn = ARMOUR.filter(([name, slot]) => wearing(slot) === name).map(([n]) => n.replace('iron_', ''))
+  if (worn.length === 4) { say('Done! I wear a full set of iron armour.'); return true }
+  say(`I wear iron ${worn.join(', ') || 'nothing'} now: I found no more iron near here for the rest.`)
+  return false
 }
 async function makeIronGear (j) {
   const say = (t) => { log(t); bot.chat(t) }
@@ -3193,11 +3457,13 @@ async function surviveTick () {
 }
 
 const commands = {
-  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, make tools, iron, build house, bed, home'),
+  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, make tools, iron, armour, build house, bed, home, plant trees'),
   make: async (who, args) => {
+    if (/^iron$/i.test(args[0] || '') && /^armou?r$/i.test(args[1] || '')) return commands.armour(who)
+    if (/^armou?r$/i.test(args[0] || '')) return commands.armour(who)
     if (/^iron$/i.test(args[0] || '')) return commands.iron(who)
     if (/^beds?$/i.test(args[0] || '')) return commands.bed(who)
-    if (!/^tools?$/i.test(args[0] || '')) return bot.chat('I can make: tools, iron, bed. Say: make tools')
+    if (!/^tools?$/i.test(args[0] || '')) return bot.chat('I can make: tools, iron, armour, bed. Say: make tools')
     const j = newJob('tools')
     j.who = who
     bot.chat('Making tools: wooden pickaxe, then stone pickaxe and stone axe.')
@@ -3228,9 +3494,33 @@ const commands = {
     if (j.cancelled) return
     bot.chat(ok ? `Got ${logCount() - before} wood. I have ${logCount()} logs now.` : `I got ${logCount() - before} wood (I have ${logCount()}).`)
     await tidyTrees(j)
+    // saplings it picked up go on its tree farm (when home is near)
+    if (!j.cancelled && house && house.built && saplingCount() && bot.entity.position.distanceTo(new Vec3(house.x0 + 2, house.y, house.z0 + 2)) < 64) await plantFarm(j).catch((e) => log(`Planting: ${e.message}`))
     if (job === j) job = null
   },
-  iron: async (who) => {
+  plant: async (who) => {
+    if (!house || !house.built) return bot.chat('I plant my tree farm next to my house: I need a house first (say: build house).')
+    if (!saplingCount()) return bot.chat('I have no saplings (oak, birch, spruce, cherry, acacia or jungle). I get them from leaves when I cut trees.')
+    if (farmSpots().length >= FARM_MAX) return bot.chat(`My tree farm is full (${FARM_MAX} trees).`)
+    const j = newJob('farm')
+    j.who = who
+    bot.chat('Planting saplings on my tree farm.')
+    let n = 0
+    try { n = await plantFarm(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't finish: ${e.message}.`) }
+    if (!j.cancelled) bot.chat(n ? `Done! I planted ${n} sapling${n === 1 ? '' : 's'} (${farmSpots().length} on my farm).` : "I couldn't find a good place to plant near my house.")
+    if (job === j) job = null
+  },
+  farm: (who) => commands.plant(who),
+  armour: async (who) => {
+    const j = newJob('armour')
+    j.who = who
+    bot.chat('Getting iron for armour: helmet, chestplate, leggings and boots.')
+    try { await makeIronArmour(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't finish: ${e.message}.`) }
+    if (job === j) job = null
+  },
+  armor: (who) => commands.armour(who),
+  iron: async (who, args) => {
+    if (/^(armou?r)$/i.test((args && args[0]) || '')) return commands.armour(who)
     const j = newJob('iron')
     j.who = who
     bot.chat('Getting iron for an iron pickaxe, an iron axe and a shield.')
@@ -3244,6 +3534,7 @@ const commands = {
     bot.chat('Building a house.')
     try { await buildHouse(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't finish the house: ${e.message}.`) }
     if (!j.cancelled) await tidyTrees(j)
+    if (!j.cancelled) await plantFarm(j).catch((e) => log(`Planting: ${e.message}`))
     if (job === j) job = null
   },
   bed: async (who) => {

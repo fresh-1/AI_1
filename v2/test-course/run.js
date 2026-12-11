@@ -70,22 +70,50 @@ const TESTS = {
   hole_out: { lane: 'field', bot: [80, 67, L('field').zc], say: '_inhole', quiet: true, goal: null, check: 'outOfHole', empty: true, minH: 18, time: 60000,
     first: [`fill 80 67 ${L('field').zc} 80 70 ${L('field').zc} minecraft:air`] },
   // two big branchy oaks in an open clearing beside the course: the whole trees, no floating branch logs
+  // giant 2x2 trees: two dark oaks and a giant spruce (about 30 logs each, some much more): every log
+  // must come down, nothing left hanging in the air
+  giant: { lane: 'field', bot: [118, 71, 35], tester: [130, 100, 35], say: 'get wood 250', quiet: true, goal: null, check: 'treegone', area: [113, 147, 18, 52], time: 420000,
+    give: ['stone_axe', 'stone_sword'],
+    first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
+      'fill 113 70 18 147 70 52 minecraft:grass_block', 'place feature minecraft:dark_oak 124 71 35', 'place feature minecraft:dark_oak 137 71 28', 'place feature minecraft:mega_spruce 136 71 44'] },
+  // the same, with 3 zombies arriving while it cuts: it fights, then goes back and finishes the trees
+  giant_horde: { lane: 'field', bot: [118, 71, 35], tester: [130, 100, 35], say: 'get wood 120', quiet: true, goal: null, check: 'treegone', area: [113, 147, 18, 52], time: 480000,
+    give: ['stone_axe', 'stone_sword'], during: [/Chopping|Getting/, ['summon minecraft:zombie 140 71 20 ' + HELMET, 'summon minecraft:zombie 142 71 22 ' + HELMET, 'summon minecraft:zombie 115 71 50 ' + HELMET], 25000],
+    first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
+      'fill 113 70 18 147 70 52 minecraft:grass_block', 'kill @e[type=minecraft:zombie]', 'place feature minecraft:dark_oak 124 71 35', 'place feature minecraft:dark_oak 137 71 28'] },
   big_oak: { lane: 'field', bot: [118, 71, 35], tester: [130, 100, 35], say: 'get wood 64', quiet: true, goal: null, check: 'treegone', area: [113, 147, 18, 52], time: 300000,
     first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
       'fill 113 70 18 147 70 52 minecraft:grass_block', 'place feature minecraft:fancy_oak 124 71 35', 'place feature minecraft:fancy_oak 137 71 33'] },
   // a house in an open clearing with a pond and a small brick build in it: it must keep away from both
   house: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', goal: null, check: 'house', area: [113, 147, 18, 52], empty: true, time: 300000,
-    give: ['oak_log 24'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
+    give: ['oak_log 26'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
+      'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 118 68 22 122 70 26 minecraft:water', 'fill 140 71 44 141 73 44 minecraft:stone_bricks'] },
+  // the same, but 24 of its planks are taken away while it builds (as when a bridge used them up): it
+  // must go out for more logs (2 small oaks in the corner) and still finish the house
+  house_short: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', goal: null, check: 'house', area: [113, 147, 18, 52], empty: true, time: 420000,
+    give: ['oak_log 26'], during: [/Building a/, ['clear AIBotV2 minecraft:oak_planks 24'], 40000],
+    first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
+      'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 118 68 22 122 70 26 minecraft:water', 'fill 140 71 44 141 73 44 minecraft:stone_bricks',
+      'fill 143 74 47 147 76 51 minecraft:oak_leaves', 'fill 144 71 48 144 76 48 minecraft:oak_log', 'fill 114 74 45 118 76 49 minecraft:oak_leaves', 'fill 116 71 47 116 76 47 minecraft:oak_log'] },
+  // tree farm: builds its house, gets 6 oak saplings and plants them near it (not on the house or the door
+  // path); then every sapling is grown into a tree and it is asked for wood: it cuts a farm tree first
+  // and plants a new sapling in its place
+  farm: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', then: ['@give oak_sapling 6', 'plant', '@grow', '@give oak_sapling 3', 'get wood 5'], goal: null, check: 'farm', area: [113, 147, 18, 52], empty: true, time: 600000,
+    give: ['oak_log 26'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
       'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 118 68 22 122 70 26 minecraft:water', 'fill 140 71 44 141 73 44 minecraft:stone_bricks'] },
   // builds a house, then gets wool from the 7 sheep around (6 white; no wool given), makes a bed, and sleeps in it at dusk
   bed: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'build house', then: ['bed'], goal: null, check: 'bed', area: [113, 147, 18, 52], empty: true, time: 540000,
-    give: ['oak_log 24'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
+    give: ['oak_log 26'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 60 18 147 69 52 minecraft:dirt',
       'fill 113 70 18 147 70 52 minecraft:grass_block', 'kill @e[type=minecraft:sheep]', 'summon minecraft:sheep 140 71 22 {Color:0b}', 'summon minecraft:sheep 142 71 24 {Color:0b}',
       'summon minecraft:sheep 116 71 48 {Color:0b}', 'summon minecraft:sheep 118 71 50 {Color:14b}', 'summon minecraft:sheep 141 71 46 {Color:0b}', 'summon minecraft:sheep 143 71 47 {Color:0b}', 'summon minecraft:sheep 117 71 22 {Color:0b}'] },
   // iron: 8 iron ore 10 down under stone, a little stone at the top to see; it has a stone pickaxe and 8 logs
-  iron: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'iron', goal: null, check: 'iron', area: [113, 147, 18, 52], empty: true, time: 420000,
+  iron: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'iron', goal: null, check: 'iron', area: [113, 147, 18, 52], empty: true, time: 480000,
     give: ['stone_pickaxe 1', 'oak_log 8'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 52 18 147 69 52 minecraft:stone',
       'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 113 66 18 147 69 52 minecraft:dirt', 'fill 132 59 38 133 60 39 minecraft:iron_ore'] },
+  // iron armour: 27 iron ore in 3 veins underground (24 needed); helmet, chestplate, leggings, boots worn
+  armour: { lane: 'field', bot: [126, 71, 36], tester: [130, 100, 35], say: 'armour', goal: null, check: 'armour', area: [113, 147, 18, 52], empty: true, time: 900000,
+    give: ['stone_pickaxe 1', 'oak_log 10'], first: ['fill 113 71 18 147 90 52 minecraft:air', 'fill 113 91 18 147 110 52 minecraft:air', 'fill 113 52 18 147 69 52 minecraft:stone',
+      'fill 113 70 18 147 70 52 minecraft:grass_block', 'fill 113 66 18 147 69 52 minecraft:dirt', 'fill 132 59 38 134 60 40 minecraft:iron_ore', 'fill 120 58 30 121 59 31 minecraft:iron_ore', 'fill 138 58 28 138 58 28 minecraft:iron_ore'] },
   canyon_jump: { lane: 'canyon', bot: [80, 71, L('canyon').zc], say: `goto 98 49 ${L('canyon').zc}`, goal: [98, 49, L('canyon').zc], check: 'nofall', time: 120000 },
   ravine: { lane: 'ravine', bot: [80, 71, L('ravine').zc + 1], say: `goto 100 71 ${L('ravine').zc + 1}`, goal: [100, 71, L('ravine').zc + 1], check: 'awayFrom', zEdge: L('ravine').z0 + 1, xr: [85, 95] },
   wall: { lane: 'wall', bot: [80, 71, L('wall').zc], say: `goto 100 71 ${L('wall').zc}`, goal: [100, 71, L('wall').zc], check: 'inLaneNoHole' },
@@ -153,7 +181,8 @@ async function main () {
   const tester = mineflayer.createBot({ host: 'localhost', port: 25566, username: 'TestPlayer', version: '26.1', auth: 'offline' })
   await new Promise((resolve) => tester.once('spawn', resolve))
   let lastReply = null
-  tester.on('messagestr', (m) => { if (m.startsWith('<AIBotV2>')) { lastReply = m; log('  ' + m) } })
+  let replies = []
+  tester.on('messagestr', (m) => { if (m.startsWith('<AIBotV2>')) { lastReply = m; replies.push(m); log('  ' + m) } })
   send(['gamemode creative TestPlayer'])
   const results = []
   for (const name of names) {
@@ -180,13 +209,15 @@ async function main () {
     const Vec3w = require('../node_modules/vec3')
     const countLogs = (x0, x1) => { let n = 0; for (let x = x0; x <= x1; x++) for (let y = 71; y <= 90; y++) for (let z = l.z0; z <= l.z1; z++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && /_log$/.test(b.name)) n++ } return n }
     const treeLogsBefore = t.check === 'wood' ? countLogs(71, 103) : 0
-    lastReply = null
+    lastReply = null; replies = []
+    let duringSent = false
+    let farmBefore = []
     const started = Date.now()
     // night: remember every block of the lane (ground only when it is also chopping trees)
     const snapTop = t.say ? 70 : 78
     const snap = () => { const m = new Map(); for (let x = 70; x <= 110; x++) for (let z = l.z0; z <= l.z1; z++) for (let y = 62; y <= snapTop; y++) { const b = tester.blockAt(new Vec3w(x, y, z)); m.set(`${x} ${y} ${z}`, b ? b.name : '?') } return m }
     const before = t.check === 'night' ? snap() : null
-    if (t.check === 'house' || t.check === 'bed') { tester.chat('_nohouse'); await sleep(500) }
+    if (t.check === 'house' || t.check === 'bed' || t.check === 'farm') { tester.chat('_nohouse'); await sleep(500) }
     if (t.say) tester.chat(t.say)
     if (t.check === 'night') send(['time set 13000'])
     const mobRe = new RegExp(`^(${t.mob})$`)
@@ -202,6 +233,8 @@ async function main () {
       await sleep(500)
       const e = tester.players.AIBotV2 && tester.players.AIBotV2.entity
       if (e) trace.push(e.position.clone())
+      // something done to it in the middle of the job (e.g. planks taken away once it starts building)
+      if (t.during && !duringSent && replies.some((m) => t.during[0].test(m))) { duringSent = true; await sleep(t.during[2] || 4000); send(t.during[1]); log('  (taken away: ' + t.during[1].join(', ') + ')') }
       // walking smoothness while chasing an animal: distance to the nearest cow with each sample
       if (e && t.check === 'food' && t.pre) {
         const cows = Object.values(tester.entities).filter((c) => c.name === 'cow')
@@ -209,7 +242,22 @@ async function main () {
       }
       if (++n % 3 === 0) { const h = await health(); if (h !== null) minHealth = Math.min(minHealth, h) }
       // more commands, one after each "Done!" (e.g. build house, then bed)
-      if (t.then && lastReply && /Done!/.test(lastReply) && thenAt < t.then.length) { tester.chat(t.then[thenAt++]); lastReply = null; continue }
+      if (t.then && lastReply && /Done!/.test(lastReply) && thenAt < t.then.length) {
+        // "@give item n" and "@grow" are done by the tester, then straight on to the next one
+        while (thenAt < t.then.length && t.then[thenAt].startsWith('@')) {
+          const step = t.then[thenAt++]
+          if (step.startsWith('@give ')) { const [, item, n] = step.split(' '); send([`give AIBotV2 minecraft:${item} ${n}`]); await sleep(1500) }
+          if (step === '@grow') {
+            const a = t.area; farmBefore = []
+            for (let x = a[0]; x <= a[1]; x++) for (let z = a[2]; z <= a[3]; z++) for (let y = 70; y <= 76; y++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && /_sapling$/.test(b.name)) farmBefore.push(new Vec3w(x, y, z)) }
+            log(`  saplings planted: ${farmBefore.length} (${farmBefore.map((p) => `${p.x} ${p.y} ${p.z}`).join(', ')})`)
+            send(farmBefore.map((p) => `setblock ${p.x} ${p.y} ${p.z} minecraft:air`)); await sleep(500)
+            send(farmBefore.map((p) => `place feature minecraft:oak ${p.x} ${p.y} ${p.z}`)); await sleep(3000)
+          }
+        }
+        if (thenAt < t.then.length) tester.chat(t.then[thenAt++])
+        lastReply = null; continue
+      }
       // bed: after the last Done!, make it evening and watch for it lying in its bed
       if (t.check === 'bed' && lastReply && /Done!/.test(lastReply) && !eveningAt) { eveningAt = Date.now(); send(['time set 12000']) }
       if (t.check === 'bed' && eveningAt) {
@@ -219,7 +267,7 @@ async function main () {
         if (/couldn't/.test(lastReply)) break
         continue
       }
-      if (t.say && lastReply && /I'm at|I'm here|couldn't|Got \d|I got|No trees|Done!/.test(lastReply) && t.check !== 'night') break
+      if (t.say && lastReply && /I'm at|I'm here|couldn't|Got \d|I got|No trees|Done!|I wear iron/.test(lastReply) && t.check !== 'night') break
       if (t.check === 'mob' && n > 4 && mobsLeft() === 0) { await sleep(1000); break }
       if (t.check === 'food' && n % 4 === 0 && (await food() || 0) >= 14) break
       if (t.check === 'night' && n % 2 === 0) {
@@ -266,8 +314,19 @@ async function main () {
       let oreLeft = 0; for (let x = 132; x <= 133; x++) for (let y = 59; y <= 60; y++) for (let z = 38; z <= 39; z++) { const b = tester.blockAt(new Vec3w(x, y, z)); if (b && /iron_ore/.test(b.name)) oreLeft++ }
       const e3 = tester.players.AIBotV2 && tester.players.AIBotV2.entity
       const off = e3 && e3.equipment && e3.equipment[1] ? e3.equipment[1].name : 'nothing'
-      notes.push(`ore left ${oreLeft}/8, off hand ${off}, back up ${end && end.y >= 69.9 ? 'yes' : 'no'}, reply: ${lastReply}`)
-      if (!/Done! I have an iron pickaxe/.test(lastReply || '') || off !== 'shield' || !(end && end.y >= 69.9)) pass = false
+      // its steps down closed again: no hole 2+ deep left in the field's ground
+      let holes = 0; const a = t.area
+      for (let x = a[0]; x <= a[1]; x++) for (let z = a[2]; z <= a[3]; z++) { const b1 = tester.blockAt(new Vec3w(x, 70, z)); const b2 = tester.blockAt(new Vec3w(x, 69, z)); if (b1 && b2 && b1.boundingBox === 'empty' && b2.boundingBox === 'empty') { holes++; if (holes <= 4) notes.push(`hole at ${x} 70 ${z}`) } }
+      notes.push(`ore left ${oreLeft}/8, off hand ${off}, back up ${end && end.y >= 69.9 ? 'yes' : 'no'}, open holes ${holes}, reply: ${lastReply}`)
+      if (!/Done! I have an iron pickaxe/.test(lastReply || '') || off !== 'shield' || !(end && end.y >= 69.9) || holes > 0) pass = false
+    }
+    if (t.check === 'armour') {
+      const e3 = tester.players.AIBotV2 && tester.players.AIBotV2.entity
+      const worn = e3 && e3.equipment ? [2, 3, 4, 5].map((k) => (e3.equipment[k] || {}).name || '-') : []
+      let holes = 0; const a = t.area
+      for (let x = a[0]; x <= a[1]; x++) for (let z = a[2]; z <= a[3]; z++) { const b1 = tester.blockAt(new Vec3w(x, 70, z)); const b2 = tester.blockAt(new Vec3w(x, 69, z)); if (b1 && b2 && b1.boundingBox === 'empty' && b2.boundingBox === 'empty') { holes++; if (holes <= 4) notes.push(`hole at ${x} 70 ${z}`) } }
+      notes.push(`wears ${worn.join(', ')}, back up ${end && end.y >= 69.9 ? 'yes' : 'no'}, open holes ${holes}, reply: ${lastReply}`)
+      if (!/Done! I wear a full set/.test(lastReply || '') || worn.filter((n) => /^iron_/.test(n)).length < 4 || !(end && end.y >= 69.9) || holes > 0) pass = false
     }
     if (t.check === 'bed') {
       let beds = 0; const a = t.area
@@ -294,6 +353,19 @@ async function main () {
       }
       notes.push(`reply: ${lastReply}`)
       if (!ok) pass = false
+    }
+    if (t.check === 'farm') {
+      // where the saplings went: never in or close around the house, nor in front of its door
+      let bad = 0; let chest = null
+      const a = t.area
+      for (let x = a[0]; x <= a[1] && !chest; x++) for (let z = a[2]; z <= a[3] && !chest; z++) { const b = tester.blockAt(new Vec3w(x, 71, z)); if (b && b.name === 'chest') chest = b.position }
+      const x0 = chest ? chest.x - 3 : 0; const z0 = chest ? chest.z - 3 : 0 // (the chest is at x0+3, z0+3)
+      for (const p of farmBefore) if ((p.x >= x0 - 2 && p.x <= x0 + 6 && p.z >= z0 - 2 && p.z <= z0 + 6) || (p.x >= x0 + 1 && p.x <= x0 + 3 && p.z < z0 && p.z >= z0 - 10)) bad++
+      // farm trees cut (no log left at a sapling spot) and planted again
+      let cut = 0; let replanted = 0
+      for (const p of farmBefore) { const b = tester.blockAt(p); if (!b || !/_log$/.test(b.name)) cut++; if (b && /_sapling$/.test(b.name)) replanted++ }
+      notes.push(`saplings planted ${farmBefore.length}, in bad places ${bad}, farm trees cut ${cut}, planted again ${replanted}, reply: ${lastReply}`)
+      if (farmBefore.length < 5 || bad > 0 || cut < 1 || replanted < 1 || !/Got \d/.test(lastReply || '')) pass = false
     }
     if (t.check === 'treegone') {
       const a = t.area; let left = 0; const where = []

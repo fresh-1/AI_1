@@ -42,7 +42,7 @@ Good to know:
 - `stop` - stops
 - `goto x y z` (or `goto x z`) - walks to that spot
 - `where` - says where it is
-- `get wood` (or `get wood 32`) - chops trees nearby until it has that many more logs (16 if you
+- `get wood` (or `get wood 32`) - chops trees nearby (its own tree farm first, see `plant trees`) until it has that many more logs (16 if you
   don't say). It only cuts real trees (a trunk with natural leaves on top), never logs in houses or
   other builds, and never under a player. Tall trees: it climbs up the trunk and comes back down.
   It picks up the logs. An axe makes it faster. If monsters chase it off a tree half cut, it finishes
@@ -54,8 +54,9 @@ Good to know:
   its inventory (a Minecraft 26.1 problem), it says so, rejoins, and carries on by itself.
 - `get food` - hunts cows, pigs, sheep, rabbits (and chickens) nearby with its axe and picks up the meat.
 - `build house` - a small wooden house (5x5, walls 3 high, flat roof) all of one kind of wood, with a
-  door, 3 fence windows, a chest and a crafting table inside. It gets the wood itself (about 23 logs)
-  if it has too little. The spot: flat natural ground within 40 blocks (64 if none), no water or lava
+  door, 3 fence windows, a chest and a crafting table inside. It gets the wood itself (about 25 logs,
+  a few planks spare) if it has too little. While it builds it never uses its planks to bridge water or
+  build steps on the way, and if it still runs short it goes out, gets more logs and finishes. The spot: flat natural ground within 40 blocks (64 if none), no water or lava
   within 8, no player-built or village blocks within 14, no player close by. It builds standing in the
   middle, so nothing is left behind. It remembers its house (`home.json`), also after a restart.
 - `bed` (or `make bed`) - needs the house: kills 3 sheep for wool of one colour (it has no shears;
@@ -65,7 +66,16 @@ Good to know:
   within 32 blocks (never next to water or lava), digs steps down to it with its stone pickaxe (it
   makes the stone tools first if it has none), only mines ore it can see (so the iron doesn't drop in
   a closed pocket), climbs back up its steps, makes a furnace from 8 cobblestone, smelts with coal or
-  planks, crafts, and puts the shield in its other hand. The steps down stay open.
+  planks, crafts, and puts the shield in its other hand. Back on top it fills the top of its steps
+  with cobblestone, so no hole is left for anyone to fall in.
+- `armour` (or `armor`, `make armour`, `iron armour`) - a full set of iron armour: helmet, chestplate,
+  leggings and boots (24 iron). Mined, smelted and crafted the same way as `iron`, then it puts them on.
+  It only makes the pieces it doesn't wear yet. If it finds too little iron it makes the most useful
+  pieces it can (the chestplate first) and says which.
+- `plant trees` (or `farm`) - plants saplings on its tree farm near its house: 6 to 20 blocks from it,
+  3 apart, never on or next to the house, in front of its door or in water (up to 10 trees). It also
+  plants the saplings it picks up by itself after building the house and after `get wood` near home.
+  When it needs wood near home it cuts grown farm trees first, and plants a new sapling in each place.
 
 ## Staying alive (always on, no command needed)
 - **Orders while it is busy staying alive** (running from monsters, fighting, getting out of water):
