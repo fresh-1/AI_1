@@ -1839,6 +1839,41 @@ function findSurfaceStone (maxDist = 48) {
   return ok
 }
 const badStone = new Map() // stone it couldn't mine, skipped for 5 minutes
+// blocks it put down to climb, pillar or bridge (see the placeBlock wrapper); taken back when left standing free
+const SCAFFOLD = /^(dirt|coarse_dirt|cobblestone|cobbled_deepslate|netherrack|[a-z_]+_planks)$/
+const scaffolds = []
+// left standing free: 2 or more sides open (air or water) - a pillar or a bridge, not a hole it filled
+function standsFree (p) {
+  let open = 0
+  for (const [dx, dz] of SIDES) { const n = bot.blockAt(p.offset(dx, 0, dz)); if (n && (n.boundingBox === 'empty' || isWater(n))) open++ }
+  return open >= 2
+}
+async function takeBackScaffolds (j, maxMs = 60000) {
+  const started = Date.now()
+  let n = 0
+  const me = () => bot.entity.position
+  const left = scaffolds.filter((s) => s.p.distanceTo(me()) < 32)
+  left.sort((a, b) => b.p.y - a.p.y) // top first (a pillar from the top down)
+  for (const s of left) {
+    if (j.cancelled || Date.now() - started > maxMs) break
+    const b = bot.blockAt(s.p)
+    const i = scaffolds.indexOf(s)
+    if (!b || b.name !== s.name || !standsFree(s.p)) { if (i >= 0) scaffolds.splice(i, 1); continue }
+    const feet = feetPos()
+    if (s.p.equals(feet.offset(0, -1, 0))) continue // (standing on it)
+    if (me().distanceTo(s.p.offset(0.5, 0.5, 0.5)) > 4.2) {
+      bot.pathfinder.setMovements(calmMoves())
+      try { await walk(new goals.GoalNear(s.p.x, s.p.y, s.p.z, 3), 15000) } catch (e) {}
+      bot.pathfinder.setMovements(moves)
+    }
+    if (me().distanceTo(s.p.offset(0.5, 0.5, 0.5)) <= 4.5 && !s.p.equals(feetPos().offset(0, -1, 0))) {
+      try { await bot.dig(bot.blockAt(s.p), true); n++ } catch (e) { log(`Taking back a ${s.name}: ${e.message}`) }
+    }
+    if (i >= 0 && scaffolds.indexOf(s) >= 0) scaffolds.splice(scaffolds.indexOf(s), 1)
+  }
+  if (n) log(`Took back ${n} block(s) I had put down to climb or bridge`)
+  return n
+}
 // a block of its house (walls, roof, windows, door, bed, chest, table, floor, and the ground under it)
 function houseBlock (p) {
   return !!(house && house.built && p && p.x >= house.x0 && p.x <= house.x0 + 4 && p.z >= house.z0 && p.z <= house.z0 + 4 && p.y >= house.y - 12 && p.y <= house.y + 4)
@@ -4389,6 +4424,15 @@ const commands = {
     if (!j.cancelled && house && house.built && (countItem('torch') >= 7 || countItem(/^(coal|charcoal)$/) >= 2)) await lightHouse(j).catch((e) => log(`Lighting the house: ${e.message}`))
     if (job === j) job = null
   },
+  // test: build a pillar of n blocks under itself (then 'tidy' takes it back)
+  _pillar: async (who, args) => { const j = newJob('pillar'); const y = feetPos().y; await climbUp(j, Number(args[0]) || 4, y + (Number(args[0]) || 4)).catch((e) => log(`Pillar: ${e.message}`)); if (job === j) job = null; bot.chat(`Pillar done: I'm ${feetPos().y - y} up.`) },
+  tidy: async (who) => {
+    const j = newJob('tidy')
+    j.who = who
+    const n = await takeBackScaffolds(j).catch((e) => { log(`Tidying: ${e.message}`); return 0 })
+    if (who !== 'live' || n) bot.chat(n ? `Done! I took back ${n} block(s) I had put down.` : 'Nothing of mine to take back here.')
+    if (job === j) job = null
+  },
   repair: async (who) => {
     if (!house || !house.built) return bot.chat("I don't have a house yet.")
     const j = newJob('repair')
@@ -4511,7 +4555,8 @@ function liveWants (key) {
 }
 function nextLiveJob () {
   const pickIf = (key, ok, cmd) => { if (ok && liveWants(key)) { liveTries.get(key).push(Date.now()); return cmd } return null }
-  return pickIf('house', !house || !house.built, ['build', ['house']]) || pickIf('repair', houseMissing().length > 0, ['repair', []]) || pickIf('bed', house && house.built && !houseBed(), ['bed', []]) || nextLiveJob2()
+  return pickIf('tidy', scaffolds.some((s) => s.p.distanceTo(bot.entity.position) < 32 && standsFree(s.p) && (bot.blockAt(s.p) || {}).name === s.name), ['tidy', []]) ||
+    pickIf('house', !house || !house.built, ['build', ['house']]) || pickIf('repair', houseMissing().length > 0, ['repair', []]) || pickIf('bed', house && house.built && !houseBed(), ['bed', []]) || nextLiveJob2()
 }
 function nextLiveJob2 () {
   const armour = [5, 6, 7, 8].filter((k) => bot.inventory.slots[k]).length
@@ -4627,6 +4672,20 @@ bot.once('spawn', () => {
   // Digging: (1) never a block of its house (walls, roof, door, bed, chest, table, the floor and the
   // ground under it), except while building/repairing it; (2) only a block it can see: a block in the
   // way of the line from its eyes is dug first (unless that is a house block: then it doesn't dig).
+  // Every dirt/cobblestone/planks block it puts down (climbing, pillars, bridges) is written down, so
+  // it can take the ones left standing free back afterwards (Faze: it cleans up its mess).
+  for (const name of ['placeBlock', '_placeBlockWithOptions']) {
+    const orig = bot[name].bind(bot)
+    bot[name] = async (ref, face, ...rest) => {
+      const item = bot.heldItem && bot.heldItem.name
+      const r = await orig(ref, face, ...rest)
+      if (item && SCAFFOLD.test(item) && !(job && (job.name === 'house' || job.name === 'repair')) && ref && face) {
+        const p = ref.position.plus(face)
+        if (!houseBlock(p)) { scaffolds.push({ p, name: item, t: Date.now() }); if (scaffolds.length > 200) scaffolds.shift() }
+      }
+      return r
+    }
+  }
   const dig0 = bot.dig.bind(bot)
   bot.dig = async (block, ...rest) => {
     const mayTouchHouse = job && (job.name === 'house' || job.name === 'repair')
