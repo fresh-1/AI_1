@@ -121,7 +121,7 @@ Good to know:
   shield, armour, food, saplings, its crafting table, torches, and up to 8 logs, 16 planks, 8 sticks and
   32 cobblestone/dirt (for building on the way). Everything else (stone and dirt over 32, ores, string,
   spare doors...) goes in.
-- `plant trees` (or `farm`) - plants saplings on its tree farm near its house: 6 to 20 blocks from it,
+- `plant trees` (or `trees`) - plants saplings on its tree farm near its house: 6 to 20 blocks from it,
   3 apart, never on or next to the house, in front of its door or in water (up to 10 trees). It also
   plants the saplings it picks up by itself after building the house and after `get wood` near home.
   When it needs wood near home it cuts grown farm trees first, and plants a new sapling in each place.
