@@ -1217,6 +1217,7 @@ async function getUnstuck (j) {
     bot.pathfinder.setGoal(null)
     bot.clearControlStates()
     if (inWater() || inLava()) { await getOutOfLiquid(j); return }
+    if (inHouse()) { log('Stuck in my house: going out the door'); await leaveHouse(j); return } // (it once climbed out through the roof)
     const me = feetPos()
     // Something in its head or feet (fallen sand/gravel): dig it out.
     for (const b of [at(me), at(me, 0, 1, 0)]) {
@@ -1645,7 +1646,8 @@ async function plantFarm (j, max = FARM_MAX) {
 function farmTree () {
   if (!house || !farmSpots().length) return null
   const me = bot.entity.position
-  return farmSpots().map((f) => new Vec3(f.x, f.y, f.z)).filter((p) => isLog(bot.blockAt(p)) && p.distanceTo(me) < 96 && isTree(p))
+  const given = (p) => { const bt = badTrees.get(`${p.x},${p.y},${p.z}`); return bt && Date.now() - bt.t < 300000 } // (couldn't get to it lately)
+  return farmSpots().map((f) => new Vec3(f.x, f.y, f.z)).filter((p) => isLog(bot.blockAt(p)) && p.distanceTo(me) < 96 && isTree(p) && !given(p))
     .sort((a, b) => a.distanceTo(me) - b.distanceTo(me))[0] || null
 }
 // After cutting a farm tree: a new sapling in its place.
@@ -1811,8 +1813,13 @@ async function placeTable () {
 }
 // Break the crafting table again and take it along.
 async function takeTable (table, j) {
-  await holdBestToolFor(table)
-  await bot.dig(table, true).catch(() => {})
+  for (let k = 0; k < 3; k++) {
+    const t = bot.blockAt(table.position)
+    if (!t || t.name !== 'crafting_table') break
+    if (k > 0 || !inReach(t) || inTheWay(t)) { bot.pathfinder.setMovements(calmMoves()); try { await walk(new goals.GoalNear(t.position.x, t.position.y, t.position.z, 1), 8000) } catch (e) {} bot.pathfinder.setMovements(moves) }
+    await holdBestToolFor(t)
+    await bot.dig(t, true).catch((e) => log(`Taking my crafting table: ${e.message}`))
+  }
   await pickUpItems(table.position.offset(0.5, 0, 0.5), j, 4)
   if (!hasItem('crafting_table')) log('I lost the crafting table')
 }
@@ -1848,7 +1855,15 @@ function standsFree (p) {
   for (const [dx, dz] of SIDES) { const n = bot.blockAt(p.offset(dx, 0, dz)); if (n && (n.boundingBox === 'empty' || isWater(n))) open++ }
   return open >= 2
 }
-async function takeBackScaffolds (j, maxMs = 60000) {
+// Only from where it stands (no walking back to them, no going down to tidy): blocks in reach at or above its
+// feet, never the one it stands on. Pillars it climbed stay on the list until it passes by them on the ground.
+const tidyable = (s) => {
+  const f = feetPos()
+  if (s.p.y < f.y || (s.p.x === f.x && s.p.z === f.z)) return false
+  const eye = bot.entity.position.offset(0, 1.62, 0)
+  return s.p.offset(0.5, 0.5, 0.5).distanceTo(eye) <= 4.4 && standsFree(s.p) && (bot.blockAt(s.p) || {}).name === s.name
+}
+async function takeBackScaffolds (j, maxMs = 60000, walkTo = true) {
   const started = Date.now()
   let n = 0
   const me = () => bot.entity.position
@@ -1861,7 +1876,8 @@ async function takeBackScaffolds (j, maxMs = 60000) {
     if (!b || b.name !== s.name || !standsFree(s.p)) { if (i >= 0) scaffolds.splice(i, 1); continue }
     const feet = feetPos()
     if (s.p.equals(feet.offset(0, -1, 0))) continue // (standing on it)
-    if (me().distanceTo(s.p.offset(0.5, 0.5, 0.5)) > 4.2) {
+    if (!walkTo && !tidyable(s)) continue
+    if (walkTo && me().distanceTo(s.p.offset(0.5, 0.5, 0.5)) > 4.2) {
       bot.pathfinder.setMovements(calmMoves())
       try { await walk(new goals.GoalNear(s.p.x, s.p.y, s.p.z, 3), 15000) } catch (e) {}
       bot.pathfinder.setMovements(moves)
@@ -1874,6 +1890,8 @@ async function takeBackScaffolds (j, maxMs = 60000) {
   if (n) log(`Took back ${n} block(s) I had put down to climb or bridge`)
   return n
 }
+const digStats = { n: 0, took: 0, expect: 0 }
+let digTimeSwapped = false
 // a block of its house (walls, roof, windows, door, bed, chest, table, floor, and the ground under it)
 function houseBlock (p) {
   return !!(house && house.built && p && p.x >= house.x0 && p.x <= house.x0 + 4 && p.z >= house.z0 && p.z <= house.z0 + 4 && p.y >= house.y - 12 && p.y <= house.y + 4)
@@ -1888,6 +1906,19 @@ function inTheWay (block) {
     return bot.blockAt(hit.position)
   } catch (e) { return null }
 }
+// Can it really see this block (no x-ray): a face open to air or water, and nothing solid between its eyes and it.
+// Every search for ores goes through this; ore hidden in rock is not known about until it is uncovered.
+function canSee (p) {
+  const b = bot.blockAt(p); if (!b) return false
+  const open = [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]].some(([dx, dy, dz]) => { const n = bot.blockAt(p.offset(dx, dy, dz)); return n && (n.boundingBox === 'empty' || isWater(n)) })
+  if (!open) return false
+  try {
+    const eye = bot.entity.position.offset(0, bot.entity.eyeHeight || 1.62, 0)
+    const mid = p.offset(0.5, 0.5, 0.5)
+    const hit = bot.world.raycast(eye, mid.minus(eye).normalize(), eye.distanceTo(mid) + 0.5, (x) => x.boundingBox === 'block' || x.position.equals(p))
+    return !!hit && hit.position.equals(p)
+  } catch (e) { return false }
+}
 // house blocks missing from its plan (walls, roof; holes in the floor inside)
 function houseMissing () {
   if (!house || !house.built) return []
@@ -1896,13 +1927,47 @@ function houseMissing () {
   for (const p of [...plan.walls, ...plan.roof]) { const b = bot.blockAt(p); if (b && b.boundingBox === 'empty') miss.push({ p, item: `${house.type}_planks` }) }
   for (let x = house.x0 + 1; x <= house.x0 + 3; x++) for (let z = house.z0 + 1; z <= house.z0 + 3; z++) {
     const p = new Vec3(x, house.y, z); const b = bot.blockAt(p)
-    if (b && b.boundingBox === 'empty') miss.push({ p, item: 'dirt' })
+    if (b && b.boundingBox === 'empty') miss.push({ p, item: `${house.type}_planks` })
   }
   return miss
 }
+// Inside the room: what belongs there is one bed, one chest, one furnace, one crafting table and torches.
+const ROOM_OK = /_bed$|^chest$|^furnace$|^crafting_table$|torch$|_door$|^air$|^cave_air$|^light$/
+function roomCells () {
+  const out = []
+  if (!house || !house.built) return out
+  for (let x = house.x0 + 1; x <= house.x0 + 3; x++) for (let z = house.z0 + 1; z <= house.z0 + 3; z++) for (const dy of [1, 2]) out.push(new Vec3(x, house.y + dy, z))
+  return out
+}
+// blocks in the room that don't belong (stone it stood on, a second table or furnace)
+function roomClutter () {
+  const seen = {}
+  const out = []
+  for (const p of roomCells()) {
+    const b = bot.blockAt(p); if (!b) continue
+    if (!ROOM_OK.test(b.name)) { out.push(b); continue }
+    if (/^(furnace|crafting_table|chest)$/.test(b.name)) { if (seen[b.name]) out.push(b); else seen[b.name] = true }
+  }
+  return out
+}
+function inRoom (p) { return roomCells().some((c) => c.equals(p)) }
 async function repairHouse (j) {
   const miss = houseMissing()
-  if (!miss.length) return 0
+  // clear what doesn't belong in the room first (takes it back into its pack)
+  let cleared = 0
+  for (let pass = 0; pass < 3 && roomClutter().length && !j.cancelled; pass++) {
+    await enterHouse(j).catch(() => {})
+    for (const b of roomClutter()) {
+      if (j.cancelled) break
+      if (!inReach(b) || inTheWay(b)) { bot.pathfinder.setMovements(calmMoves()); try { await walk(new goals.GoalNear(b.position.x, b.position.y, b.position.z, 1), 5000) } catch (e) {} bot.pathfinder.setMovements(moves) }
+      if (inTheWay(b) && pass < 2) continue // (next pass, once what is in front of it is gone)
+      log(`Clearing a ${b.name} out of my house at ${fmt(b.position)}`)
+      await holdBestToolFor(b).catch(() => {})
+      try { await bot.dig(b, true); cleared++ } catch (e) { log(`Clearing: ${e.message}`) }
+    }
+    await pickUpItems(housePlan(house).center, j, 4)
+  }
+  if (!miss.length) return cleared
   const planks = miss.filter((m) => /_planks$/.test(m.item)).length
   if (countItem(`${house.type}_planks`) < planks) {
     if (countItem(/_log$/) * 4 < planks) await getWood(Math.ceil(planks / 4) + 1, j)
@@ -1921,29 +1986,49 @@ async function repairHouse (j) {
   return fixed
 }
 // near its house (the house and 6 blocks around it): never dig there (Faze: it dug a shaft through its floor)
+const MINE_AWAY = 15 // a mine or any digging down starts at least this far from the house walls
+// the way pointing away from the house (radians), for steps down
+function awayAngle (p) { if (!house) return Math.random() * Math.PI * 2; const c = housePlan(house).center; return Math.atan2(p.z - c.z, p.x - c.x) + (Math.random() - 0.5) * 0.8 }
 function nearHouse (p, r = 6) {
   return !!(house && house.built && p.x >= house.x0 - r && p.x <= house.x0 + 4 + r && p.z >= house.z0 - r && p.z <= house.z0 + 4 + r && p.y >= house.y - 20 && p.y <= house.y + 8)
 }
 // walk out of the house and off to a spot 14+ blocks from it, on natural dry ground
 async function awayFromHouse (j) {
-  if (!house || !house.built || !nearHouse(feetPos(), 8)) return
+  const wet = () => bot.findBlocks({ matching: bot.registry.blocksByName.water.id, maxDistance: 6, count: 1 }).length > 0
+  if (!house || !house.built || (!nearHouse(feetPos(), MINE_AWAY) && !wet())) return
   if (inHouse()) await leaveHouse(j)
   const c = housePlan(house).center
-  for (let k = 0; k < 8 && nearHouse(feetPos(), 8) && !j.cancelled; k++) {
+  for (let k = 0; k < 8 && (nearHouse(feetPos(), MINE_AWAY) || wet()) && !j.cancelled; k++) {
     const a = Math.random() * Math.PI * 2
-    await goTo({ x: Math.round(c.x + Math.cos(a) * 16), y: null, z: Math.round(c.z + Math.sin(a) * 16) }, j, 3, 2).catch(() => {})
+    await goTo({ x: Math.round(c.x + Math.cos(a) * 22), y: null, z: Math.round(c.z + Math.sin(a) * 22) }, j, 3, 2).catch(() => {})
   }
 }
 // Stone with no bare stone in sight: steps dug down at a slant (not a shaft), away from the house, until it
 // has the stone; then back up the steps and the steps closed again (like going for iron).
 async function mineStairs (want, j) {
-  await awayFromHouse(j)
+  walkedTrail = []
+  const old = await goToMine(j)
+  if (old && feetPos().y < old.y - 3) {
+    // in its mine: stone all around down there
+    const before = countItem('cobblestone')
+    const ids = ['stone'].map((n) => bot.registry.blocksByName[n].id)
+    for (let k = 0; k < 30 && countItem('cobblestone') < want + 2 && !j.cancelled; k++) {
+      const b = bot.findBlock({ matching: ids, maxDistance: 4.5, useExtraInfo: (x) => inReach(x) && !inTheWay(x) && !houseBlock(x.position) })
+      if (!b) break
+      await holdBestToolFor(b); await bot.dig(b, true).catch(() => {})
+      await pickUpItems(b.position.offset(0.5, 0, 0.5), j, 3)
+    }
+    await climbBackTo(old, j)
+    log(`Back up from my mine with ${countItem('cobblestone')} cobblestone`)
+    if (countItem('cobblestone') > before && countItem('cobblestone') >= want) return true
+  }
+  if (!old) await awayFromHouse(j)
   if (j.cancelled) return false
   const start = feetPos()
-  if (nearHouse(start) || !NATURAL.test((at(start, 0, -1, 0) || {}).name || '')) return false
+  if (nearHouse(start, MINE_AWAY - 1) || !NATURAL.test((at(start, 0, -1, 0) || {}).name || '')) return false
   snapGround(start)
   log('No stone on the surface: digging steps down to the stone')
-  const a = Math.random() * Math.PI * 2
+  const a = awayAngle(start)
   const target = start.offset(Math.round(Math.cos(a) * 14), -14, Math.round(Math.sin(a) * 14))
   const enough = () => countItem('cobblestone') >= want + 2 || feetPos().y <= start.y - 14 || nearHouse(feetPos())
   await stairDigTo(target, j, enough).catch((e) => log(`Steps down: ${e.message}`))
@@ -2556,8 +2641,8 @@ function findOre (re, max = 32) {
   const ids = bot.registry.blocksArray.filter((b) => re.test(b.name)).map((b) => b.id)
   const me = bot.entity.position
   const cost = (p) => p.distanceTo(me) + Math.max(0, me.y - p.y) * 0.5 // going deep costs a bit more
-  return bot.findBlocks({ matching: ids, maxDistance: max, count: 80 })
-    .filter((p) => !wetNear(p) && !(Date.now() - (badOre.get(p.toString()) || 0) < 600000) && !underPlayer(p))
+  return bot.findBlocks({ matching: ids, maxDistance: max, count: 300 })
+    .filter((p) => canSee(p) && !wetNear(p) && !(Date.now() - (badOre.get(p.toString()) || 0) < 600000) && !underPlayer(p))
     .sort((a, b) => cost(a) - cost(b))
 }
 // Dig a 1-wide staircase (2 high, one step down at a time) towards p until canMine(p). Before each
@@ -2566,6 +2651,30 @@ function findOre (re, max = 32) {
 const FALLING = /sand|gravel|powder|anvil|concrete_powder/
 // Blocks it dug out for its steps down (so it can close the way in again when it is back up).
 let stairTrail = []
+// Where its feet went on the way down (steps and tunnel), to walk back out the same way (no new exit).
+let walkedTrail = []
+async function retrace (start, j) {
+  const trail = walkedTrail.filter((w) => Date.now() - w.t < 1800000 && w.p.distanceTo(start) < 60)
+  if (!trail.length) return false
+  // from the trail point nearest to it, back to the first one, one block at a time
+  const me = feetPos()
+  let i = trail.reduce((bi, w, k) => (w.p.distanceTo(me) < trail[bi].p.distanceTo(me) ? k : bi), 0)
+  if (trail[i].p.distanceTo(me) > 3) return false
+  log('Walking back up my own steps')
+  bot.pathfinder.setMovements(calmMoves())
+  try {
+    for (; i >= 0 && !j.cancelled; i--) {
+      const q = trail[i].p
+      if (i < trail.length - 1 && trail[i + 1].p.distanceTo(q) > 2.5) break // (a gap: an older trip's steps)
+      if (feetPos().equals(q)) continue
+      try { await walk(new goals.GoalBlock(q.x, q.y, q.z), 6000) } catch (e) {}
+      if (feetPos().distanceTo(q) > 1.5) { log(`Lost my steps at ${fmt(q)}`); return false }
+    }
+    try { await walk(new goals.GoalBlock(start.x, start.y, start.z), 8000) } catch (e) {}
+  } finally { bot.pathfinder.setMovements(moves) }
+  walkedTrail = walkedTrail.filter((w) => !trail.includes(w))
+  return feetPos().distanceTo(start) < 3
+}
 // The ground around where it started digging down (solid cells 1-4 below the surface, 6 blocks each way):
 // anything open there when it is back up (its steps, or what the path-finder dug) gets filled again.
 let groundSnap = null
@@ -2619,6 +2728,7 @@ async function stairDigTo (p, j, canMine) {
       const there = await waitFor(() => { const q = feetPos(); return q.x === dest.x && q.z === dest.z && q.y === dest.y }, 3000)
       bot.setControlState('forward', false)
       if (!there) continue
+      walkedTrail.push({ p: dest.clone(), t: Date.now() }); if (walkedTrail.length > 300) walkedTrail.shift()
       await centerOnBlock(dest, 800)
       // a torch on the step behind it, every 6 steps down (light for the way back, no monsters spawning)
       if (down && steps % 6 === 5 && countItem('torch') && covered(f)) { if (await placeTorch(f)) log(`Torch on my steps at ${fmt(f)}`) }
@@ -2687,9 +2797,173 @@ async function ensurePickaxe (j) {
   } catch (e) { log(`Couldn't make a pickaxe: ${e.message}`) }
   return canMineIron()
 }
+// One mine per house (Faze: not a new cave each trip): the top of its steps is remembered (house.mine),
+// closed with a few blocks when it leaves (house.mineSeal), opened again next time; it walks down the
+// same steps to the bottom (house.mineBottom) and works from there. A new mine only when the old one
+// gave nothing twice or can't be reached.
+async function goToMine (j) {
+  if (!house || !house.built || !house.mine) return null
+  const m = new Vec3(house.mine.x, house.mine.y, house.mine.z)
+  if (nearHouse(m, MINE_AWAY - 1)) { log('My old mine is too near my house: forgetting it'); delete house.mine; delete house.mineSeal; delete house.mineBottom; saveHouse(); return null }
+  if (m.distanceTo(bot.entity.position) > 200) return null
+  bot.chat('Going to my mine.')
+  if (inHouse()) await leaveHouse(j)
+  await goTo({ x: m.x, y: m.y, z: m.z }, j, 1, 2).catch(() => {})
+  if (feetPos().distanceTo(m) > 3) { log("Couldn't get to my mine"); return null }
+  log(`At my mine ${fmt(m)}: opening it`)
+  // open it again (the blocks it closed it with)
+  // top first; a step down after each block so the next one is in sight
+  const seal = (house.mineSeal || []).map((c) => new Vec3(c.x, c.y, c.z)).sort((a, b) => b.y - a.y)
+  for (const c of seal) {
+    if (j.cancelled) break
+    const b = bot.blockAt(c)
+    if (b && /^(cobblestone|cobbled_deepslate|dirt|stone|andesite|diorite|granite|tuff|deepslate)$/.test(b.name)) {
+      if (!inReach(b) || inTheWay(b)) { bot.pathfinder.setMovements(calmMoves()); try { await walk(new goals.GoalNear(c.x, c.y + 1, c.z, 1), 6000) } catch (e) {} bot.pathfinder.setMovements(moves) }
+      await holdBestToolFor(b).catch(() => {})
+      await bot.dig(b, true).catch((e) => log(`Opening my mine: ${e.message}`))
+    }
+    stairTrail.push({ p: c, t: Date.now() })
+  }
+  // down the old steps (walking only: no new holes)
+  if (house.mineBottom) {
+    const bt = house.mineBottom
+    bot.pathfinder.setMovements(calmMoves())
+    walkedTrail = [{ p: feetPos(), t: Date.now() }]
+    const rec = setInterval(() => { const f = feetPos(); const last = walkedTrail[walkedTrail.length - 1]; if (bot.entity.onGround && !last.p.equals(f)) walkedTrail.push({ p: f, t: Date.now() }) }, 150)
+    try { await walk(new goals.GoalNear(bt.x, bt.y, bt.z, 1), 40000) } catch (e) { log(`Down my mine: ${e.message}`) } finally { clearInterval(rec) }
+    log(`Down my mine: at ${fmt(feetPos())} (bottom ${bt.x} ${bt.y} ${bt.z})`)
+    bot.pathfinder.setMovements(moves)
+  }
+  return m
+}
+function mineTripDone (got) {
+  if (!house || !house.built || !house.mine) return
+  house.mineEmpty = got ? 0 : (house.mineEmpty || 0) + 1
+  if (house.mineEmpty >= 2) { log('My mine gave nothing twice: next time a new one'); delete house.mine; delete house.mineSeal; delete house.mineBottom; house.mineEmpty = 0 }
+  saveHouse()
+}
+// Ore it can see in a cave or ravine wall (open to the air), or remembers seeing: walk there (no digging,
+// no building), torches on the way in the dark, mine it, then walk back out the same way. It leaves when
+// hurt, hungry or near dusk. (Faze: the fast way to iron is a cave.)
+async function caveOre (re, itemRe, want, j, what) {
+  const kind = /iron/.test(what) ? 'iron' : /coal/.test(what) ? 'coal' : what.replace(/^raw /, '')
+  const ids = bot.registry.blocksArray.filter((b) => re.test(b.name)).map((b) => b.id)
+  const open = (p) => SIDES.some(([dx, dz]) => { const n = bot.blockAt(p.offset(dx, 0, dz)); return n && n.boundingBox === 'empty' && !isWater(n) && !isLava(n) }) ||
+    [1, -1].some((dy) => { const n = bot.blockAt(p.offset(0, dy, 0)); return n && n.boundingBox === 'empty' && !isWater(n) && !isLava(n) })
+  const out = feetPos()
+  const before = countItem(itemRe)
+  let said = false; let lastTorch = null
+  for (let k = 0; k < 12 && countItem(itemRe) < want && !j.cancelled; k++) {
+    if (bot.health < 10 || bot.food < 8 || evening()) { log(`Leaving the cave (${bot.health < 10 ? 'hurt' : bot.food < 8 ? 'hungry' : 'evening'})`); break }
+    const me = bot.entity.position
+    const seen = bot.findBlocks({ matching: ids, maxDistance: 48, count: 300 })
+      .filter((p) => open(p) && canSee(p) && !wetNear(p) && !nearLava(p) && !houseBlock(p) && !(Date.now() - (badOre.get(p.toString()) || 0) < 600000))
+      .sort((a, b) => a.distanceTo(me) - b.distanceTo(me))
+    const mem = memory.oreNear(kind, 96)
+    const p = seen[0] || (mem && !(Date.now() - (badOre.get(new Vec3(mem.x, mem.y, mem.z).toString()) || 0) < 600000) ? new Vec3(mem.x, mem.y, mem.z) : null)
+    if (!p) break
+    if (!said) { bot.chat(`Going to ${kind} ore I can see in a cave at ${p.x} ${p.y} ${p.z}.`); said = true }
+    bot.pathfinder.setMovements(calmMoves()) // walk only: no new holes, no blocks put down
+    try { await walk(new goals.GoalNear(p.x, p.y, p.z, 2), 60000) } catch (e) {}
+    bot.pathfinder.setMovements(moves)
+    // a torch where it is dark (under rock), every 8 blocks or so
+    if (countItem('torch') && covered(feetPos()) && (!lastTorch || lastTorch.distanceTo(feetPos()) > 8)) { if (await placeTorch(feetPos()).catch(() => false)) lastTorch = feetPos() }
+    const b = bot.blockAt(p)
+    if (!b || !re.test(b.name)) { memory.oreDone(p); continue }
+    if (!inReach(b) || inTheWay(b)) { badOre.set(p.toString(), Date.now()); continue }
+    await holdBestToolFor(b)
+    try { await bot.dig(b, true) } catch (e) { badOre.set(p.toString(), Date.now()); continue }
+    memory.oreDone(p)
+    await pickUpItems(p.offset(0.5, 0, 0.5), j, 4)
+  }
+  // back out the way it came (walking)
+  if (feetPos().distanceTo(out) > 4 && !j.cancelled) {
+    bot.pathfinder.setMovements(calmMoves())
+    try { await walk(new goals.GoalNear(out.x, out.y, out.z, 2), 90000) } catch (e) { log(`Out of the cave: ${e.message}`) }
+    bot.pathfinder.setMovements(moves)
+  }
+  const got = countItem(itemRe) - before
+  if (said) log(`Cave trip: ${got} ${what}`)
+  return got
+}
 async function mineOre (re, itemRe, want, j, what, maxMs = 360000) {
-  await awayFromHouse(j) // (never digs down by its house)
-  const start = bot.entity.position.floored()
+  const before0 = countItem(itemRe)
+  walkedTrail = [] // (this trip's steps only)
+  // 1. a cave: ore it can see (or saw), walking only
+  await caveOre(re, itemRe, want, j, what).catch((e) => log(`Cave: ${e.message}`))
+  if (countItem(itemRe) >= want || j.cancelled) return countItem(itemRe) >= want
+  if (!(await ensurePickaxe(j))) { log('No pickaxe to mine with'); return false }
+  // 2. its one mine: down the same steps, then a tunnel along the bottom (ore shows up in the walls)
+  let start = await goToMine(j)
+  if (!start || feetPos().y > start.y - 4) {
+    if (start) { log("Couldn't get down my old mine: starting a new one"); delete house.mine; delete house.mineSeal; delete house.mineBottom; saveHouse() }
+    await awayFromHouse(j)
+    if (j.cancelled) return false
+    start = feetPos()
+    // dry ground: no water within 6 blocks (steps down by the sea or a lake just hit water)
+    const wetBy = bot.findBlocks({ matching: bot.registry.blocksByName.water.id, maxDistance: 6, count: 1 }).length > 0
+    if (nearHouse(start, MINE_AWAY - 1) || wetBy || !NATURAL.test((at(start, 0, -1, 0) || {}).name || '')) { log(`Can't start a mine here (${wetBy ? 'water near' : 'too near my house or not natural ground'})`); return false }
+    snapGround(start)
+    bot.chat('Digging steps down for my mine (I will use it every time).')
+    const a = awayAngle(start)
+    const target = start.offset(Math.round(Math.cos(a) * 14), -14, Math.round(Math.sin(a) * 14))
+    await stairDigTo(target, j, () => feetPos().y <= start.y - 14 || nearHouse(feetPos())).catch((e) => log(`Steps down: ${e.message}`))
+  }
+  try {
+    if (feetPos().y <= start.y - 4) await branchMine(re, itemRe, want, j, maxMs).catch((e) => log(`Tunnel: ${e.message}`))
+  } finally {
+    await climbBackTo(start, j) // (the same steps up; closes the top)
+    mineTripDone(countItem(itemRe) > before0)
+  }
+  return countItem(itemRe) >= want
+}
+// A 2-high tunnel along the bottom of the mine. Before each step: no lava or water beside it, no sand or
+// gravel over it. Ore it can see from the tunnel (open to the tunnel or a cave it breaks into) is mined.
+// It turns back when hurt, hungry or in the evening. Each trip goes a new way from the bottom.
+async function branchMine (re, itemRe, want, j, maxMs) {
+  const started = Date.now()
+  const ids = bot.registry.blocksArray.filter((b) => re.test(b.name)).map((b) => b.id)
+  const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]]
+  let di = (house && house.mineDir) || 0
+  let lastTorch = null; let turns = 0
+  const mineSeen = async () => {
+    for (let k = 0; k < 10 && !j.cancelled && countItem(itemRe) < want; k++) {
+      const p = bot.findBlocks({ matching: ids, maxDistance: 6, count: 30 }).find((q) => canSee(q) && !houseBlock(q) && inReach(bot.blockAt(q)) && !nearLava(q))
+      if (!p) return
+      await holdBestToolFor(bot.blockAt(p))
+      try { await bot.dig(bot.blockAt(p), true); log(`Got ore from my tunnel: I have ${countItem(itemRe)}`) } catch (e) { return }
+      memory.oreDone(p)
+      await pickUpItems(p.offset(0.5, 0, 0.5), j, 3)
+    }
+  }
+  const unsafe = (q) => { const b = bot.blockAt(q); if (!b || isLava(b) || isWater(b)) return true; return [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]].some(([dx, dy, dz]) => { const n = bot.blockAt(q.offset(dx, dy, dz)); return !n || isLava(n) || isWater(n) }) }
+  bot.chat('Tunnelling along the bottom of my mine for ore.'); log('Tunnelling along the bottom of my mine')
+  for (let step = 0; step < 32 && countItem(itemRe) < want && Date.now() - started < maxMs && !j.cancelled; step++) {
+    if (bot.health < 10 || bot.food < 6 || evening()) { log(`Leaving my mine (${bot.health < 10 ? 'hurt' : bot.food < 6 ? 'hungry' : 'evening'})`); break }
+    await mineSeen()
+    if (countItem(itemRe) >= want) break
+    const f = feetPos(); const d = dirs[di % 4]
+    const a = f.offset(d[0], 0, d[1]); const a2 = a.offset(0, 1, 0)
+    const top = bot.blockAt(a2.offset(0, 1, 0))
+    if (unsafe(a) || unsafe(a2) || (top && FALLING.test(top.name)) || houseBlock(a)) {
+      di++; if (++turns > 4) { log('Water, lava or gravel every way: leaving my mine'); break }
+      continue
+    }
+    for (const q of [a2, a]) { const b = bot.blockAt(q); if (b && b.boundingBox === 'block') { await holdBestToolFor(b); await bot.dig(b, true).catch(() => {}) } }
+    const floor = bot.blockAt(a.offset(0, -1, 0))
+    if (floor && floor.boundingBox !== 'block') { const it = bot.inventory.items().find((i) => /^(cobblestone|cobbled_deepslate|dirt)$/.test(i.name)); if (!it || !(await placeAt(a.offset(0, -1, 0), it.name))) { di++; continue } }
+    bot.pathfinder.setMovements(calmMoves())
+    try { await walk(new goals.GoalBlock(a.x, a.y, a.z), 8000) } catch (e) {}
+    bot.pathfinder.setMovements(moves)
+    if (!feetPos().equals(a)) { di++; if (++turns > 4) break; continue }
+    walkedTrail.push({ p: a.clone(), t: Date.now() }); if (walkedTrail.length > 300) walkedTrail.shift()
+    if (countItem('torch') && (!lastTorch || lastTorch.distanceTo(a) > 8)) { if (await placeTorch(a).catch(() => false)) lastTorch = a }
+  }
+  await pickUpItems(feetPos().offset(0.5, 0, 0.5), j, 4)
+  log(`Tunnel done at ${fmt(feetPos())}: ${countItem(itemRe)} ${String(itemRe.source || itemRe).replace(/[^a-z_ ]/g, '')}`)
+  if (house) { house.mineDir = di + 1; saveHouse() }
+}
+async function mineOreFrom (re, itemRe, want, j, what, maxMs, start) {
   if (!groundSnap || groundSnap.start.distanceTo(start) > 8 || Date.now() - groundSnap.t > 1800000) snapGround(start)
   const started = Date.now()
   let fails = 0
@@ -2732,6 +3006,9 @@ async function mineOre (re, itemRe, want, j, what, maxMs = 360000) {
 // back up to where it started (up the steps it dug)
 async function climbBackTo (start, j) {
   const up = () => feetPos().y >= start.y - 1 && bot.entity.position.distanceTo(start) < 4
+  // the bottom of its mine (to walk down to next time)
+  if (house && house.built && feetPos().y <= start.y - 4 && feetPos().distanceTo(start) < 40) { const f = feetPos(); house.mineBottom = { x: f.x, y: f.y, z: f.z } }
+  if (!up() && !j.cancelled) await retrace(start, j).catch((e) => log(`Back up my steps: ${e.message}`))
   if (!up() && !j.cancelled) {
     log('Going back up')
     bot.pathfinder.setMovements(digMoves || moves)
@@ -2774,6 +3051,7 @@ async function closeStairs (start, j) {
   // stand where it started, out of the way of the steps
   if (!feetPos().equals(start)) { await goTo({ x: start.x, y: start.y, z: start.z }, j, 0, 2).catch(() => {}); await centerOnBlock(start, 1500) }
   let filled = 0
+  const sealed = []
   // only what it can reach from there (the top of the way down, which is what matters): quick
   const eye = bot.entity.position.offset(0, 1.6, 0)
   const near = (p) => { const q = new Vec3(Math.max(p.x, Math.min(eye.x, p.x + 1)), Math.max(p.y, Math.min(eye.y, p.y + 1)), Math.max(p.z, Math.min(eye.z, p.z + 1))); return q.distanceTo(eye) } // to the nearest corner
@@ -2783,10 +3061,16 @@ async function closeStairs (start, j) {
     if (!b || b.boundingBox !== 'empty' || isWater(b) || isLava(b)) continue
     const f = feetPos(); if ((c.p.x === f.x && c.p.z === f.z && (c.p.y === f.y || c.p.y === f.y + 1))) continue
     const it = filler(); if (!it) break
-    if (await placeAt(c.p, it.name)) filled++; else log(`Couldn't close ${fmt(c.p)}`)
+    if (await placeAt(c.p, it.name)) { filled++; sealed.push({ x: c.p.x, y: c.p.y, z: c.p.z }) } else log(`Couldn't close ${fmt(c.p)}`)
   }
   stairTrail = stairTrail.filter((c) => !cells.includes(c))
   log(`Closed my steps down (${filled} block${filled === 1 ? '' : 's'})`)
+  // (the house's one mine: where it is and what closes it)
+  if (house && house.built && filled && start.distanceTo(new Vec3(house.x0 + 2, house.y, house.z0 + 2)) < 200) {
+    house.mine = { x: start.x, y: start.y, z: start.z }
+    house.mineSeal = sealed
+    saveHouse()
+  }
 }
 // put a block of this item down beside it (like the crafting table)
 async function placeNearMe (name) {
@@ -4426,10 +4710,13 @@ const commands = {
   },
   // test: build a pillar of n blocks under itself (then 'tidy' takes it back)
   _pillar: async (who, args) => { const j = newJob('pillar'); const y = feetPos().y; await climbUp(j, Number(args[0]) || 4, y + (Number(args[0]) || 4)).catch((e) => log(`Pillar: ${e.message}`)); if (job === j) job = null; bot.chat(`Pillar done: I'm ${feetPos().y - y} up.`) },
-  tidy: async (who) => {
+  _og: async () => { const r = []; for (let k = 0; k < 20; k++) { r.push(bot.entity.onGround ? 1 : 0); await sleep(100) } bot.chat(`onGround ${r.join('')} y ${bot.entity.position.y.toFixed(3)} vy ${bot.entity.velocity.y.toFixed(4)} phys ${bot.physicsEnabled}`) },
+  _digtest: async () => { const f = feetPos(); const b = bot.blockAt(f.offset(1, -1, 0)); const og = []; for (let k = 0; k < 5; k++) { og.push(bot.entity.onGround ? 1 : 0); await sleep(50) } await holdBestToolFor(b); og.push(bot.entity.onGround ? 1 : 0); await bot.dig(b, true).catch((e) => bot.chat(e.message)); bot.chat(`dig test ${b.name}: onGround before ${og.join('')}`) },
+  _stairs: async () => { if (!process.env.BOT_DEBUG && !require('fs').existsSync(require('path').join(__dirname, '..', 'debug.flag'))) return; const j = newJob('stairs'); const st = feetPos(); await stairDigTo(st.offset(10, -10, 0), j, () => feetPos().y <= st.y - 3).catch((e) => log(e.message)); if (job === j) job = null; bot.chat('stairs test done') },
+  tidy: async (who, args) => {
     const j = newJob('tidy')
     j.who = who
-    const n = await takeBackScaffolds(j).catch((e) => { log(`Tidying: ${e.message}`); return 0 })
+    const n = await takeBackScaffolds(j, 60000, !(who === 'live' || (args && args[0] === 'here'))).catch((e) => { log(`Tidying: ${e.message}`); return 0 })
     if (who !== 'live' || n) bot.chat(n ? `Done! I took back ${n} block(s) I had put down.` : 'Nothing of mine to take back here.')
     if (job === j) job = null
   },
@@ -4437,12 +4724,12 @@ const commands = {
     if (!house || !house.built) return bot.chat("I don't have a house yet.")
     const j = newJob('repair')
     j.who = who
-    const n = houseMissing().length
-    if (!n) { bot.chat('My house has no holes.'); if (job === j) job = null; return }
-    bot.chat(`Repairing my house (${n} blocks missing).`)
+    const n = houseMissing().length; const c = roomClutter().length
+    if (!n && !c) { bot.chat('My house has no holes and nothing out of place.'); if (job === j) job = null; return }
+    bot.chat(`Repairing my house (${n} blocks missing${c ? `, ${c} things that don't belong inside` : ''}).`)
     let fixed = 0
     try { fixed = await repairHouse(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't finish: ${e.message}.`) }
-    if (!j.cancelled) bot.chat(houseMissing().length ? `I repaired ${fixed}; ${houseMissing().length} still missing.` : `Done! My house is whole again (${fixed} blocks).`)
+    if (!j.cancelled) bot.chat(houseMissing().length ? `I repaired ${fixed}; ${houseMissing().length} still missing.` : `Done! My house is whole and tidy again (${fixed} fixed).`)
     if (job === j) job = null
   },
   bed: async (who) => {
@@ -4555,8 +4842,8 @@ function liveWants (key) {
 }
 function nextLiveJob () {
   const pickIf = (key, ok, cmd) => { if (ok && liveWants(key)) { liveTries.get(key).push(Date.now()); return cmd } return null }
-  return pickIf('tidy', scaffolds.some((s) => s.p.distanceTo(bot.entity.position) < 32 && standsFree(s.p) && (bot.blockAt(s.p) || {}).name === s.name), ['tidy', []]) ||
-    pickIf('house', !house || !house.built, ['build', ['house']]) || pickIf('repair', houseMissing().length > 0, ['repair', []]) || pickIf('bed', house && house.built && !houseBed(), ['bed', []]) || nextLiveJob2()
+  return pickIf('tidy', scaffolds.some(tidyable), ['tidy', ['here']]) ||
+    pickIf('house', !house || !house.built, ['build', ['house']]) || pickIf('repair', houseMissing().length > 0 || roomClutter().length > 0, ['repair', []]) || pickIf('bed', house && house.built && !houseBed(), ['bed', []]) || nextLiveJob2()
 }
 function nextLiveJob2 () {
   const armour = [5, 6, 7, 8].filter((k) => bot.inventory.slots[k]).length
@@ -4678,6 +4965,14 @@ bot.once('spawn', () => {
     const orig = bot[name].bind(bot)
     bot[name] = async (ref, face, ...rest) => {
       const item = bot.heldItem && bot.heldItem.name
+      if (item && ref && face && house && house.built && !(job && job.name === 'house')) {
+        const p = ref.position.plus(face)
+        if (inRoom(p)) {
+          const kinds = roomCells().map((c) => (bot.blockAt(c) || {}).name)
+          const ok = /torch$/.test(item) || (/_bed$|^chest$|^furnace$|^crafting_table$/.test(item) && !kinds.some((k) => k === item || (/_bed$/.test(item) && /_bed$/.test(k || ''))))
+          if (!ok) throw new Error(`not putting ${item} inside my house`)
+        }
+      }
       const r = await orig(ref, face, ...rest)
       if (item && SCAFFOLD.test(item) && !(job && (job.name === 'house' || job.name === 'repair')) && ref && face) {
         const p = ref.position.plus(face)
@@ -4686,6 +4981,22 @@ bot.once('spawn', () => {
       return r
     }
   }
+  // Dig time: mineflayer reads bot.entity.onGround at the moment it starts, and that is sometimes false
+  // while it stands still on solid ground (seen on every step of its stairs and tunnels), so it waited 5x
+  // as long per block (the in-the-air penalty). Standing = onGround, or feet resting on a solid block.
+  const standing = () => {
+    if (bot.entity.onGround) return true
+    const p = bot.entity.position; const v = bot.entity.velocity
+    if (v.y > 0.01 || v.y < -0.1 || Math.abs(p.y - Math.round(p.y)) > 0.01) return false
+    const w = 0.3
+    for (const [dx, dz] of [[-w, -w], [-w, w], [w, -w], [w, w], [0, 0]]) { const b = bot.blockAt(p.offset(dx, -0.05, dz)); if (b && b.boundingBox === 'block') return true }
+    return false
+  }
+  const myDigTime = (block) => {
+    const held = bot.heldItem
+    const headIn = isWater(bot.blockAt(bot.entity.position.offset(0, bot.entity.eyeHeight || 1.62, 0)))
+    return block.digTime(held ? held.type : null, bot.game.gameMode === 'creative', headIn, !standing(), (held && held.enchants) || [], bot.entity.effects)
+  }
   const dig0 = bot.dig.bind(bot)
   bot.dig = async (block, ...rest) => {
     const mayTouchHouse = job && (job.name === 'house' || job.name === 'repair')
@@ -4693,18 +5004,24 @@ bot.once('spawn', () => {
       log(`Not breaking my house at ${fmt(block.position)} (from: ${(new Error().stack.split('\n')[2] || '').trim().slice(0, 80)})`)
       throw new Error('that block is part of my house')
     }
-    let dugBlocker = false
-    for (let k = 0; block && k < 3; k++) {
-      const blocker = inTheWay(block)
-      if (!blocker) break
-      dugBlocker = true
-      if ((houseBlock(blocker.position) && !mayTouchHouse) || !blocker.diggable) throw new Error(`I can't see that block (${blocker.name} in the way)`)
-      log(`${blocker.name} in the way of the ${block.name}: digging it first`)
-      await holdBestToolFor(blocker).catch(() => {})
-      await dig0(blocker, ...rest)
+    // a block touching its body (beside, under, over it) is always fine; one further off only when nothing
+    // is in the way of its eyes (no digging through a block to the one behind it, and no extra holes)
+    if (block) {
+      const f = feetPos(); const q = block.position
+      const touching = Math.abs(q.x - f.x) <= 1 && Math.abs(q.z - f.z) <= 1 && q.y >= f.y - 1 && q.y <= f.y + 2
+      const blocker = touching ? null : inTheWay(block)
+      if (blocker) throw new Error(`I can't see that ${block.name} (${blocker.name} in the way)`)
     }
-    if (block && dugBlocker) await holdBestToolFor(block).catch(() => {})
-    return dig0(block, ...rest)
+    // still landing from a step down: wait for its feet to touch (in the air every block takes 5x as long)
+    if (block && !bot.entity.onGround && !bot.entity.isInWater) await waitFor(() => bot.entity.onGround || bot.entity.isInWater, 700).catch(() => {})
+    const t0 = Date.now()
+    const held = bot.heldItem
+    const expect = block ? block.digTime(held ? held.type : null, false, false, false, [], bot.entity.effects) : 0
+    if (bot.digTime !== myDigTime) { if (!digTimeSwapped) log('[dig] using my own dig time (standing check)'); digTimeSwapped = true; bot.digTime = myDigTime }
+    const r = await dig0(block, ...rest)
+    const took = Date.now() - t0
+    if (block) { digStats.n++; digStats.took += took; digStats.expect += expect; if (took > expect + 400) log(`[dig] ${block.name} took ${took} ms (should be ${Math.round(expect)} ms with ${held ? held.name : 'hand'})`) }
+    return r
   }
   // After a freeze (see startFreezeGuard): carry on with the command it was doing.
   try {

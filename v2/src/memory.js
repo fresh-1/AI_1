@@ -125,9 +125,18 @@ function createMemory (bot, log = () => {}) {
   function seen (b) {
     for (const [dx, dy, dz] of [[0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
       const n = bot.blockAt(b.position.offset(dx, dy, dz))
-      if (n && (n.boundingBox === 'empty' || /water/.test(n.name))) return true
+      if (n && (n.boundingBox === 'empty' || /water/.test(n.name))) return lineOfSight(b)
     }
     return false
+  }
+  // and nothing solid between its eyes and the ore (no seeing through rock)
+  function lineOfSight (b) {
+    try {
+      const eye = bot.entity.position.offset(0, bot.entity.eyeHeight || 1.62, 0)
+      const mid = b.position.offset(0.5, 0.5, 0.5)
+      const hit = bot.world.raycast(eye, mid.minus(eye).normalize(), eye.distanceTo(mid) + 0.5, (x) => x.boundingBox === 'block' || x.position.equals(b.position))
+      return !!hit && hit.position.equals(b.position)
+    } catch (e) { return false }
   }
   const idCache = new Map()
   function ids (re) { // block ids by name (much faster for findBlocks than a test on each block)
