@@ -2267,6 +2267,13 @@ async function leaveHouse (j) {
 }
 async function getWool (j) {
   await leaveHouse(j)
+  // string makes wool (4 string = 1 white wool), no table needed
+  while (bestWool()[1] < 3 && countItem('string') >= 4 && !j.cancelled) {
+    const before = countItem('white_wool')
+    try { await craftItem('white_wool', 1) } catch (e) { log(`Wool from string: ${e.message}`); break }
+    if (countItem('white_wool') <= before) break
+    log('Made white wool from string')
+  }
   const started = Date.now()
   for (let hop = 0; bestWool()[1] < 3 && Date.now() - started < 300000 && !j.cancelled;) {
     const sheep = mobsNear(48, /^sheep$/).filter((e) => !(Date.now() - (ignoreMob.get(e.id) || 0) < 60000))
@@ -2278,7 +2285,8 @@ async function getWool (j) {
       if (hop === 0) bot.chat('No sheep here: looking further away.')
       hop++
       const a = Math.random() * Math.PI * 2 + hop * 2.1
-      const me = bot.entity.position
+      // (around its house when it has one: it stays near home, not further off with each look)
+      const me = house && house.built ? housePlan(house).center : bot.entity.position
       await goTo({ x: Math.round(me.x + Math.cos(a) * 50), y: null, z: Math.round(me.z + Math.sin(a) * 50) }, j, 6, 3).catch(() => {})
       continue
     }
@@ -2402,7 +2410,7 @@ async function goHomeToSleep () {
 const evening = () => isNight() || (timeOfDay() >= (typeof homeRound !== 'undefined' && homeRound ? homeRound.choice : 11500) && timeOfDay() < 23400)
 const thunderOnlyDay = () => thunder() && timeOfDay() < 11500
 const inHouseAsleep = () => inHouse() && (bot.isSleeping || surviving === 'home')
-const homeNear = () => house && house.built && Date.now() - homeFailAt > 600000 && housePlan(house).center.distanceTo(bot.entity.position) < 64
+const homeNear = () => house && house.built && Date.now() - homeFailAt > 600000 && housePlan(house).center.distanceTo(bot.entity.position) < (living ? 160 : 64)
 const inHouse = () => { if (!house) return false; const f = feetPos(); return f.x > house.x0 && f.x < house.x0 + 4 && f.z > house.z0 && f.z < house.z0 + 4 && Math.abs(f.y - house.y - 1) <= 1 }
 
 // ---------- iron ----------
@@ -4420,9 +4428,20 @@ function nextLiveJob2 () {
   liveStep++
   return liveStep % 3 === 0 ? ['plant', ['trees']] : ['get', ['wood', '16']]
 }
+let lastLiveHome = 0
 function startLiving () {
   setInterval(() => {
+    // late afternoon, away from its house: stop and walk home in time for the night (Faze: home at night)
+    if (living && bot.entity && house && house.built && !surviving && !bot.isSleeping && timeOfDay() >= 9500 && timeOfDay() < 12300 &&
+        housePlan(house).center.distanceTo(bot.entity.position) > 40 && Date.now() - lastLiveHome > 60000 && !(job && job.name === 'home')) {
+      lastLiveHome = Date.now()
+      log('[live] afternoon: heading home for the night')
+      stopAll()
+      runCommand('live', 'home', [])
+      return
+    }
     if (!living || !bot.entity || job || surviving || pausedCmd || evening() || bot.isSleeping) return
+    if (house && house.built && timeOfDay() >= 9500) return // (late afternoon: no new job, it stays near home)
     if (Date.now() - (startLiving.last || 0) < 15000) return
     startLiving.last = Date.now()
     const [word, args] = nextLiveJob()
