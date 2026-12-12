@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIBotV2 progress</title>
+<style>
+  :root { --bg:#14171c; --card:#1d2229; --line:#2c333d; --text:#e8ecf1; --dim:#9aa5b1; --done:#3fb950; --doing:#e3b341; --todo:#5b6572; --bad:#f85149; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 "Segoe UI", "Leelawadee UI", Tahoma, sans-serif; }
+  header { display:flex; align-items:center; gap:16px; padding:16px 24px; border-bottom:1px solid var(--line); }
+  header h1 { margin:0; font-size:22px; }
+  header .th { color:var(--dim); font-size:16px; }
+  header a { margin-left:auto; color:#58a6ff; text-decoration:none; }
+  .dot { width:12px; height:12px; border-radius:50%; background:var(--bad); display:inline-block; }
+  .dot.on { background:var(--done); }
+  main { padding:20px 24px; display:grid; gap:20px; grid-template-columns: 1.2fr 1fr; max-width:1400px; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px 20px; }
+  .card h2 { margin:0 0 4px; font-size:18px; }
+  .card h2 .th, .sub { color:var(--dim); font-weight:normal; font-size:14px; }
+  .now { grid-column: 1 / -1; display:flex; gap:24px; align-items:center; flex-wrap:wrap; }
+  .now .big { font-size:30px; font-weight:600; }
+  .now .why { color:var(--dim); font-size:17px; }
+  .tiles { grid-column: 1 / -1; display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:12px; }
+  .tile { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .tile .k { color:var(--dim); font-size:13px; }
+  .tile .v { font-size:24px; font-weight:600; margin-top:2px; }
+  .bar { height:8px; background:#0d1014; border-radius:4px; overflow:hidden; margin-top:6px; }
+  .bar > i { display:block; height:100%; }
+  ul.steps { list-style:none; margin:12px 0 0; padding:0; }
+  ul.steps li { display:flex; gap:12px; align-items:flex-start; padding:8px 0; border-top:1px solid var(--line); }
+  ul.steps li:first-child { border-top:0; }
+  .badge { flex:0 0 auto; min-width:26px; height:26px; border-radius:50%; display:grid; place-items:center; font-size:14px; font-weight:700; color:#0d1014; }
+  .s-done .badge { background:var(--done); }
+  .s-doing .badge { background:var(--doing); }
+  .s-todo .badge { background:var(--todo); color:var(--text); }
+  .s-todo .txt { color:var(--dim); }
+  .txt .th { display:block; color:var(--dim); font-size:14px; }
+  .tag { font-size:12px; padding:1px 8px; border-radius:10px; margin-left:6px; vertical-align:2px; }
+  .s-done .tag { background:#1f3b26; color:var(--done); }
+  .s-doing .tag { background:#3d3218; color:var(--doing); }
+  .s-todo .tag { background:#262c34; color:var(--dim); }
+  .phase { margin-top:14px; }
+  .phase h3 { margin:0; font-size:16px; display:flex; gap:10px; align-items:center; }
+  .phase h3 .count { margin-left:auto; color:var(--dim); font-weight:normal; font-size:14px; }
+  .track { display:flex; gap:4px; margin:14px 0 4px; }
+  .track span { flex:1; height:14px; border-radius:3px; background:var(--todo); }
+  .track span.done { background:var(--done); }
+  .track span.doing { background:var(--doing); }
+  .legend { color:var(--dim); font-size:13px; display:flex; gap:14px; }
+  .legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; margin-top:8px; }
+  td { padding:4px 6px; border-top:1px solid var(--line); }
+  .err { color:var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="conn"></span>
+  <div><h1 id="title">AIBotV2 progress</h1><div class="th" id="titleTh">ความคืบหน้าของ AIBotV2</div></div>
+  <a href="/">3D view and status → / มุมมอง 3 มิติ</a>
+</header>
+<main>
+  <section class="card now">
+    <div>
+      <div class="sub">Doing now · กำลังทำ</div>
+      <div class="big" id="job">…</div>
+      <div class="why" id="why"></div>
+    </div>
+    <div>
+      <div class="sub">Waiting / next · รอทำต่อ</div>
+      <div style="font-size:20px" id="next">–</div>
+    </div>
+    <div>
+      <div class="sub">Live mode · โหมดใช้ชีวิตเอง</div>
+      <div style="font-size:20px" id="live">–</div>
+    </div>
+  </section>
+
+  <section class="tiles" id="tiles"></section>
+
+  <section class="card">
+    <h2 id="nowTitle">Make the first bot complete <span class="th">ทำบอตตัวแรกให้สมบูรณ์</span></h2>
+    <div class="track" id="nowTrack"></div>
+    <ul class="steps" id="nowSteps"></ul>
+  </section>
+
+  <section class="card">
+    <h2>Full plan: 7 phases, 21 steps <span class="th">แผนทั้งหมด: 7 ช่วง 21 ขั้น</span></h2>
+    <div class="track" id="planTrack"></div>
+    <div class="legend"><span><i style="background:var(--done)"></i>Done · เสร็จแล้ว</span><span><i style="background:var(--doing)"></i>Doing · กำลังทำ</span><span><i style="background:var(--todo)"></i>Not started · ยังไม่เริ่ม</span></div>
+    <div id="phases"></div>
+  </section>
+
+  <section class="card">
+    <h2>Learning <span class="th">การเรียนรู้ (ลองแล้วเทียบ)</span></h2>
+    <table id="tune"></table>
+  </section>
+
+  <section class="card">
+    <h2>Plot parts built <span class="th">ส่วนของที่ดินที่สร้างแล้ว</span></h2>
+    <ul class="steps" id="plot"></ul>
+  </section>
+</main>
+<script>
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+const TAG = { done: ['Done', 'เสร็จแล้ว'], doing: ['Doing', 'กำลังทำ'], todo: ['Not started', 'ยังไม่เริ่ม'] }
+const statusOf = (step, plot) => (step.auto && plot && plot[step.auto]) ? 'done' : (step.status || 'todo')
+function stepLi (step, st, label) {
+  const t = TAG[st] || TAG.todo
+  return `<li class="s-${st}"><span class="badge">${st === 'done' ? '✓' : esc(label)}</span><span class="txt">${esc(step.en)}<span class="tag">${t[0]} · ${t[1]}</span><span class="th">${esc(step.th)}</span></span></li>`
+}
+function tile (k, v, pct, colour) {
+  return `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div>${pct == null ? '' : `<div class="bar"><i style="width:${Math.max(0, Math.min(100, pct))}%;background:${colour}"></i></div>`}</div>`
+}
+async function tick () {
+  let d
+  try { d = await (await fetch('/api/progress', { cache: 'no-store' })).json() } catch (e) { document.getElementById('conn').className = 'dot'; return }
+  const s = d.state || {}; const plan = d.plan || {}
+  document.getElementById('conn').className = 'dot' + (s.connected ? ' on' : '')
+  if (plan.error) { document.getElementById('phases').innerHTML = `<p class="err">${esc(plan.error)}</p>`; return }
+  const plot = s.plot || {}
+  // now card
+  const job = s.job ? (s.job.cmd || s.job.name) : (s.surviving ? s.surviving : (s.bot && s.bot.sleeping ? 'sleeping' : 'resting'))
+  document.getElementById('job').textContent = job
+  const why = s.live && s.live.why
+  document.getElementById('why').innerHTML = s.surviving ? `Staying safe: ${esc(s.surviving)} · เอาตัวรอดก่อน` : (why ? `Why: ${esc(why[0])} · ${esc(why[1])}` : '')
+  document.getElementById('next').textContent = s.paused || '–'
+  document.getElementById('live').innerHTML = s.live && s.live.on ? 'On · เปิด' : 'Off · ปิด'
+  // tiles
+  const tun = (s.tuning && s.tuning.table) || []
+  const rounds = tun.reduce((a, r) => a + r.choices.reduce((b, c) => b + c.tries, 0), 0)
+  const day = s.tod != null ? (s.tod < 12500 ? 'Day · กลางวัน' : 'Night · กลางคืน') : '–'
+  document.getElementById('tiles').innerHTML = [
+    tile('Health · พลังชีวิต', s.health != null ? `${Math.round(s.health)}/20` : '–', (s.health || 0) * 5, (s.health || 0) > 10 ? 'var(--done)' : 'var(--bad)'),
+    tile('Food · อาหาร', s.food != null ? `${Math.round(s.food)}/20` : '–', (s.food || 0) * 5, (s.food || 0) > 10 ? 'var(--doing)' : 'var(--bad)'),
+    tile('Deaths (24 h) · ตาย (24 ชม.)', s.deathsToday != null ? s.deathsToday : '–'),
+    tile('Deaths ever · ตายทั้งหมด', s.memory ? s.memory.deaths : '–'),
+    tile('Learning rounds · รอบที่เรียนรู้', rounds),
+    tile('Game day · วันในเกม', `${s.day || '–'} · ${day}`),
+    tile('Items carried · ของที่พก', s.inventory ? `${s.inventory.length} kinds · ชนิด` : '–'),
+    tile('Where · ตำแหน่ง', s.bot ? `${Math.floor(s.bot.x)} ${Math.floor(s.bot.y)} ${Math.floor(s.bot.z)}` : '–')
+  ].join('')
+  // first-bot track
+  const nt = plan.now_track || { steps: [] }
+  const nst = nt.steps.map((x) => statusOf(x, plot))
+  document.getElementById('nowTrack').innerHTML = nst.map((x) => `<span class="${x}"></span>`).join('')
+  document.getElementById('nowSteps').innerHTML = nt.steps.map((x, i) => stepLi(x, nst[i], i + 1)).join('')
+  // phases
+  const all = []
+  document.getElementById('phases').innerHTML = (plan.phases || []).map((ph) => {
+    const sts = ph.steps.map((x) => statusOf(x, plot)); all.push(...sts)
+    const done = sts.filter((x) => x === 'done').length
+    return `<div class="phase"><h3>Phase ${ph.n}: ${esc(ph.en)} <span class="sub">${esc(ph.th)}</span><span class="count">${done}/${ph.steps.length}</span></h3><ul class="steps">${ph.steps.map((x, i) => stepLi(x, sts[i], x.n)).join('')}</ul></div>`
+  }).join('')
+  document.getElementById('planTrack').innerHTML = all.map((x) => `<span class="${x}"></span>`).join('')
+  // learning
+  document.getElementById('tune').innerHTML = '<tr><td><b>Setting · ค่า</b></td><td><b>Using · ใช้อยู่</b></td><td><b>Tries · ลองแล้ว</b></td><td><b>Best · ดีที่สุด</b></td></tr>' +
+    tun.map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.now)}</td><td>${r.choices.map((c) => `${esc(c.value)}: ${c.tries}× (${c.score})`).join(', ')}</td><td>${esc(r.best)}</td></tr>`).join('')
+  // plot parts
+  const parts = [['house', 'House', 'บ้าน'], ['chests', 'Storage chests (4)', 'หีบเก็บของ (4)'], ['mine', 'Mine with stairs', 'เหมืองมีบันได'], ['farm', 'Wheat farm', 'ฟาร์มข้าวสาลี'], ['pen', 'Animal pen', 'คอกสัตว์'], ['paths', 'Torch-lit paths', 'ทางเดินมีคบเพลิง'], ['lit', 'Torches around the plot', 'คบเพลิงรอบที่ดิน'], ['inventoryRule', 'Carries only what it needs', 'พกเฉพาะของที่ต้องใช้']]
+  document.getElementById('plot').innerHTML = parts.map(([k, en, th]) => stepLi({ en, th }, plot[k] ? 'done' : 'todo', '·')).join('')
+}
+tick(); setInterval(tick, 2000)
+</script>
+</body>
+</html>

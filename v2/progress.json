@@ -1,0 +1,50 @@
+{
+  "title": { "en": "AIBotV2 progress", "th": "ความคืบหน้าของ AIBotV2" },
+  "note": "Edit this file to tick steps. status: done / doing / todo. An 'auto' key is ticked from the bot's own state (live).",
+  "now_track": {
+    "title": { "en": "Make the first bot complete", "th": "ทำบอตตัวแรกให้สมบูรณ์" },
+    "steps": [
+      { "en": "Fixes from Faze's screenshots (x-ray, mine, delay, house, drowning)", "th": "แก้บั๊กจากภาพของ Faze (x-ray, เหมือง, ดีเลย์, บ้าน, จมน้ำ)", "status": "done" },
+      { "en": "Climb hills and cliffs, take blocks back", "th": "ปีนเขาและหน้าผา แล้วเก็บบล็อกคืน", "status": "done" },
+      { "en": "Progress dashboard (this page)", "th": "แดชบอร์ดความคืบหน้า (หน้านี้)", "status": "done" },
+      { "en": "Storage chests: wood / stone / ores / food", "th": "หีบเก็บของ: ไม้ / หิน / แร่ / อาหาร", "auto": "chests", "status": "todo" },
+      { "en": "Carry only what the job needs, the rest in chests", "th": "พกเฉพาะของที่ใช้ ที่เหลือเก็บในหีบ", "auto": "inventoryRule", "status": "todo" },
+      { "en": "One mine with stairs, 15+ blocks from the house", "th": "เหมืองเดียวมีบันได ห่างบ้าน 15+ บล็อก", "auto": "mine", "status": "doing" },
+      { "en": "Small fenced wheat farm by water", "th": "ฟาร์มข้าวสาลีเล็กๆ มีรั้ว ติดน้ำ", "auto": "farm", "status": "todo" },
+      { "en": "Animal pen", "th": "คอกสัตว์", "auto": "pen", "status": "todo" },
+      { "en": "Torch-lit paths between the parts", "th": "ทางเดินมีคบเพลิง เชื่อมแต่ละส่วน", "auto": "paths", "status": "todo" },
+      { "en": "Torches around the plot (no creepers by the house)", "th": "คบเพลิงรอบที่ดิน (ไม่ให้ครีปเปอร์เกิดใกล้บ้าน)", "auto": "lit", "status": "todo" },
+      { "en": "Full test pass", "th": "ทดสอบทั้งหมดอีกรอบ", "status": "todo" }
+    ]
+  },
+  "phases": [
+    { "n": 1, "en": "Stronger survival", "th": "เอาตัวรอดเก่งขึ้น", "steps": [
+      { "n": 1, "en": "Cook food in a furnace", "th": "ทำอาหารในเตาเผา", "status": "done" },
+      { "n": 2, "en": "Torches in the house and mines", "th": "คบเพลิงในบ้านและเหมือง", "status": "done" },
+      { "n": 3, "en": "Bow and arrows", "th": "ธนูและลูกธนู", "status": "done" },
+      { "n": 4, "en": "Water bucket", "th": "ถังน้ำ", "status": "done" },
+      { "n": 5, "en": "Spare gear in the chest, get things back after death", "th": "ของสำรองในหีบ เก็บของคืนหลังตาย", "status": "done" } ] },
+    { "n": 2, "en": "Learning by itself", "th": "เรียนรู้ด้วยตัวเอง", "steps": [
+      { "n": 6, "en": "Memory: deaths, danger spots, trees, ores", "th": "ความจำ: การตาย จุดอันตราย ต้นไม้ แร่", "status": "done" },
+      { "n": 7, "en": "Try and compare: tunes its own settings", "th": "ลองแล้วเทียบ: ปรับค่าตัวเอง", "status": "done" } ] },
+    { "n": 3, "en": "Better gear", "th": "อุปกรณ์ดีขึ้น", "steps": [
+      { "n": 8, "en": "Branch mining (diamonds: Faze to confirm)", "th": "ขุดเหมืองแบบกิ่ง (เพชร: รอ Faze ยืนยัน)", "status": "todo" },
+      { "n": 9, "en": "Diamond tools and armour", "th": "เครื่องมือและชุดเกราะเพชร", "status": "todo" },
+      { "n": 10, "en": "Enchanting table and anvil", "th": "โต๊ะร่ายมนตร์และทั่ง", "status": "todo" } ] },
+    { "n": 4, "en": "Village life", "th": "ชีวิตในหมู่บ้าน", "steps": [
+      { "n": 11, "en": "Find a village, home there", "th": "หาหมู่บ้าน สร้างบ้านที่นั่น", "status": "todo" },
+      { "n": 12, "en": "Protect villagers, repair damage", "th": "ปกป้องชาวบ้าน ซ่อมความเสียหาย", "status": "todo" },
+      { "n": 13, "en": "Farms: wheat, carrots, animal pens", "th": "ฟาร์ม: ข้าวสาลี แครอท คอกสัตว์", "status": "todo" },
+      { "n": 14, "en": "Trading for emeralds and books", "th": "แลกเปลี่ยนมรกตและหนังสือ", "status": "todo" } ] },
+    { "n": 5, "en": "Claude brain", "th": "สมอง Claude", "steps": [
+      { "n": 15, "en": "Reflection after failures", "th": "ทบทวนหลังทำพลาด", "status": "todo" },
+      { "n": 16, "en": "Planning and normal chat", "th": "วางแผนและคุยแชทปกติ", "status": "todo" } ] },
+    { "n": 6, "en": "Civilization", "th": "อารยธรรม", "steps": [
+      { "n": 17, "en": "Several bots with jobs", "th": "บอตหลายตัว มีอาชีพ", "status": "todo" },
+      { "n": 18, "en": "Bots talk, share chests, grow a town", "th": "บอตคุยกัน แบ่งหีบ สร้างเมือง", "status": "todo" } ] },
+    { "n": 7, "en": "Endgame", "th": "ช่วงท้ายเกม", "steps": [
+      { "n": 19, "en": "Potions", "th": "ยา", "status": "todo" },
+      { "n": 20, "en": "The Nether", "th": "เนเธอร์", "status": "todo" },
+      { "n": 21, "en": "Stronghold and the Ender Dragon", "th": "ป้อมปราการและมังกรเอนเดอร์", "status": "todo" } ] }
+  ]
+}

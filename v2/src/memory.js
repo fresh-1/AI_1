@@ -192,7 +192,8 @@ function createMemory (bot, log = () => {}) {
   // (for the dashboard: the spots themselves)
   const spots = () => ({ danger: m.danger.slice(-60), woods: m.woods.filter((w) => !w.gone).slice(-60), ores: m.ores.filter((o) => !o.done).slice(-80), deaths: m.deaths.slice(-20) })
 
-  return { start, scan, noteDeath, noteFall, addDanger, dangerAt, deathsBy, woodNear, woodGone, oreNear, oreDone, stepCost, summary, sayLine, forget, spots, get data () { return m } }
+  const deathsSince = (t) => m.deaths.filter((d) => (d.t || 0) >= t).length
+  return { deathsSince, start, scan, noteDeath, noteFall, addDanger, dangerAt, deathsBy, woodNear, woodGone, oreNear, oreDone, stepCost, summary, sayLine, forget, spots, get data () { return m } }
 }
 
 module.exports = { createMemory }

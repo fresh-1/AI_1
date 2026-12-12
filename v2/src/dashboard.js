@@ -247,6 +247,20 @@ function attachDashboard (bot, info, { port = 3000 } = {}) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(data)
       })
     }
+    // the progress page (plan from progress.json, ticked live from the bot's state)
+    if (url === '/progress' || url === '/progress.html') {
+      return fs.readFile(path.join(__dirname, 'progress.html'), (err, data) => {
+        if (err) { res.writeHead(500); return res.end('progress.html is missing') }
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(data)
+      })
+    }
+    if (url === '/api/progress') {
+      let plan = null
+      try { plan = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'progress.json'), 'utf8')) } catch (e) { plan = { error: 'progress.json: ' + e.message } }
+      let st = null
+      try { st = state() } catch (e) { st = { connected: false } }
+      return json({ plan, state: st })
+    }
     if (url === '/api/state') { lastAsked = Date.now(); try { return json(state()) } catch (e) { return json({ connected: false, error: e.message }) } }
     if (url === '/api/world') {
       lastAsked = Date.now()

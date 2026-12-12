@@ -19,6 +19,12 @@ it, and a panel with its health, food, air, what it is doing, its items, what is
 3. Click the address bar at the top, type `localhost:3000` and press Enter.
 4. The page opens. Left: the 3D view. Right: the status panel.
 
+**Progress page** (Thai + English, updates every 2 seconds): type `localhost:3000/progress` instead.
+It shows what the bot is doing now and why, health, food, deaths, learning rounds, the "first bot
+complete" steps, the full plan (7 phases, 21 steps) and which parts of its plot are built. The plan
+list is in `progress.json` (open it in Notepad to tick a step: `"status": "done"`, `"doing"` or
+`"todo"`); plot parts tick themselves when the bot builds them.
+
 In the 3D view:
 - **Drag** with the left mouse button to turn around the bot. **Right-drag** to move sideways. **Mouse wheel** to zoom.
 - **Follow** (on): the camera stays with the bot. Turn it off to look around freely.

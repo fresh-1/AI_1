@@ -4859,9 +4859,25 @@ function liveWants (key) {
   return t.length < 3 || Date.now() - t[t.length - 1] > 20 * 60000
 }
 function nextLiveJob () {
-  const pickIf = (key, ok, cmd) => { if (ok && liveWants(key)) { liveTries.get(key).push(Date.now()); return cmd } return null }
+  const pickIf = (key, ok, cmd) => { if (ok && liveWants(key)) { liveTries.get(key).push(Date.now()); lastLivePick = { key, t: Date.now() }; return cmd } return null }
   return pickIf('tidy', scaffolds.some(tidyable), ['tidy', ['here']]) ||
     pickIf('house', !house || !house.built, ['build', ['house']]) || pickIf('repair', houseMissing().length > 0 || roomClutter().length > 0, ['repair', []]) || pickIf('bed', house && house.built && !houseBed(), ['bed', []]) || nextLiveJob2()
+}
+// why it picked a job (for the dashboard), English / Thai
+let lastLivePick = null
+const LIVE_WHY = {
+  tidy: ['Taking back blocks it put down', 'เก็บบล็อกที่วางไว้คืน'],
+  house: ['It has no house yet', 'ยังไม่มีบ้าน'],
+  repair: ['Its house has a hole or something out of place', 'บ้านมีรูหรือของวางผิดที่'],
+  bed: ['No bed in the house', 'ไม่มีเตียงในบ้าน'],
+  food: ['Low on food', 'อาหารเหลือน้อย'],
+  cook: ['Has raw food to cook', 'มีของดิบต้องปรุง'],
+  tools: ['Needs a pickaxe or a weapon', 'ต้องการพลั่วหรืออาวุธ'],
+  wood: ['Fewer than 8 logs', 'ไม้เหลือไม่ถึง 8 ท่อน'],
+  iron: ['No iron pickaxe yet', 'ยังไม่มีพลั่วเหล็ก'],
+  armour: ['Not wearing full armour', 'ยังใส่เกราะไม่ครบ'],
+  store: ['Pack is full: storing in the chest', 'ของเต็มตัว: เก็บเข้าหีบ'],
+  plant: ['Planting trees for later', 'ปลูกต้นไม้ไว้ใช้ทีหลัง']
 }
 function nextLiveJob2 () {
   const armour = [5, 6, 7, 8].filter((k) => bot.inventory.slots[k]).length
@@ -4869,7 +4885,7 @@ function nextLiveJob2 () {
   const food = goodFood().reduce((a, i) => a + i.count, 0)
   const canCook = houseFurnaceNear() || hasItem('furnace') || countItem('cobblestone') >= 8
   // (every job goes through pickIf: one that it picked 3 times in 15 min waits 20 min)
-  const pickIf = (key, ok, cmd) => { if (ok && liveWants(key)) { liveTries.get(key).push(Date.now()); return cmd } return null }
+  const pickIf = (key, ok, cmd) => { if (ok && liveWants(key)) { liveTries.get(key).push(Date.now()); lastLivePick = { key, t: Date.now() }; return cmd } return null }
   const next = pickIf('food', food < 6, ['get', ['food']]) ||
     pickIf('cook', rawFoodCount() >= 3 && canCook && cookedCount() < 8, ['cook', []]) ||
     pickIf('tools', !pick || !weapon(), ['make', ['tools']]) ||
@@ -4947,6 +4963,9 @@ bot.once('spawn', () => {
         goal: g && Number.isFinite(g.x) && Number.isFinite(g.z) ? { x: g.x, y: Number.isFinite(g.y) ? g.y : undefined, z: g.z } : null,
         events,
         memory: memory.summary(),
+        live: { on: living, pick: lastLivePick, why: lastLivePick ? (LIVE_WHY[lastLivePick.key] || [lastLivePick.key, lastLivePick.key]) : null },
+        plot: { house: !!(house && house.built), chests: !!(house && house.chests && house.chests.length >= 4), inventoryRule: !!(house && house.inventoryRule), mine: !!(house && house.mine), farm: !!(house && house.farmPlot), pen: !!(house && house.pen), paths: !!(house && house.paths), lit: !!(house && house.lit) },
+        deathsToday: memory.deathsSince(Date.now() - 24 * 3600 * 1000),
         tuning: { table: tuner.table(), recent: tuner.recent(10) }
       }
     }, { port: config.dashPort || 3000 })
