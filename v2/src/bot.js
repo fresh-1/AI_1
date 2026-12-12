@@ -1830,7 +1830,7 @@ function findSurfaceStone (maxDist = 48) {
     return [[0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]].some(([dx, dy, dz]) => {
       const n = p.offset(dx, dy, dz)
       const b = bot.blockAt(n)
-      return b && b.boundingBox === 'empty' && !isWater(b) && !isLava(b) && openSky(n.offset(0, -2, 0))
+      return b && b.boundingBox === 'empty' && !isWater(b) && !isLava(b) && (openSky(n) || openSky(n.offset(0, -2, 0))) // (a cliff face or ravine wall too: not in a cave)
     })
   }
   // (checked while searching: the nearest stone is mostly underground, so a plain "nearest 400" misses it)
@@ -1839,19 +1839,110 @@ function findSurfaceStone (maxDist = 48) {
   return ok
 }
 const badStone = new Map() // stone it couldn't mine, skipped for 5 minutes
+// a block of its house (walls, roof, windows, door, bed, chest, table, floor, and the ground under it)
+function houseBlock (p) {
+  return !!(house && house.built && p && p.x >= house.x0 && p.x <= house.x0 + 4 && p.z >= house.z0 && p.z <= house.z0 + 4 && p.y >= house.y - 12 && p.y <= house.y + 4)
+}
+// the first solid block on the line from its eyes to the middle of this one, when that isn't the block itself
+function inTheWay (block) {
+  try {
+    const eye = bot.entity.position.offset(0, bot.entity.eyeHeight || 1.62, 0)
+    const mid = block.position.offset(0.5, 0.5, 0.5)
+    const hit = bot.world.raycast(eye, mid.minus(eye).normalize(), eye.distanceTo(mid) + 0.5, (b) => b.boundingBox === 'block' && !/leaves/.test(b.name) ? true : b.position.equals(block.position))
+    if (!hit || hit.position.equals(block.position)) return null
+    return bot.blockAt(hit.position)
+  } catch (e) { return null }
+}
+// house blocks missing from its plan (walls, roof; holes in the floor inside)
+function houseMissing () {
+  if (!house || !house.built) return []
+  const plan = housePlan(house)
+  const miss = []
+  for (const p of [...plan.walls, ...plan.roof]) { const b = bot.blockAt(p); if (b && b.boundingBox === 'empty') miss.push({ p, item: `${house.type}_planks` }) }
+  for (let x = house.x0 + 1; x <= house.x0 + 3; x++) for (let z = house.z0 + 1; z <= house.z0 + 3; z++) {
+    const p = new Vec3(x, house.y, z); const b = bot.blockAt(p)
+    if (b && b.boundingBox === 'empty') miss.push({ p, item: 'dirt' })
+  }
+  return miss
+}
+async function repairHouse (j) {
+  const miss = houseMissing()
+  if (!miss.length) return 0
+  const planks = miss.filter((m) => /_planks$/.test(m.item)).length
+  if (countItem(`${house.type}_planks`) < planks) {
+    if (countItem(/_log$/) * 4 < planks) await getWood(Math.ceil(planks / 4) + 1, j)
+    await makePlanks(planks).catch(() => {})
+  }
+  let fixed = 0
+  await enterHouse(j).catch(() => {})
+  for (const m of miss) {
+    if (j.cancelled) break
+    const item = m.item === 'dirt' && !hasItem('dirt') ? `${house.type}_planks` : m.item
+    if (!hasItem(item)) continue
+    if (bot.entity.position.distanceTo(m.p) > 4) await goTo({ x: m.p.x, y: null, z: m.p.z }, j, 3, 2).catch(() => {})
+    if (await placeAt(m.p, item).catch(() => false)) fixed++
+  }
+  log(`Repaired my house: ${fixed} of ${miss.length} blocks`)
+  return fixed
+}
+// near its house (the house and 6 blocks around it): never dig there (Faze: it dug a shaft through its floor)
+function nearHouse (p, r = 6) {
+  return !!(house && house.built && p.x >= house.x0 - r && p.x <= house.x0 + 4 + r && p.z >= house.z0 - r && p.z <= house.z0 + 4 + r && p.y >= house.y - 20 && p.y <= house.y + 8)
+}
+// walk out of the house and off to a spot 14+ blocks from it, on natural dry ground
+async function awayFromHouse (j) {
+  if (!house || !house.built || !nearHouse(feetPos(), 8)) return
+  if (inHouse()) await leaveHouse(j)
+  const c = housePlan(house).center
+  for (let k = 0; k < 8 && nearHouse(feetPos(), 8) && !j.cancelled; k++) {
+    const a = Math.random() * Math.PI * 2
+    await goTo({ x: Math.round(c.x + Math.cos(a) * 16), y: null, z: Math.round(c.z + Math.sin(a) * 16) }, j, 3, 2).catch(() => {})
+  }
+}
+// Stone with no bare stone in sight: steps dug down at a slant (not a shaft), away from the house, until it
+// has the stone; then back up the steps and the steps closed again (like going for iron).
+async function mineStairs (want, j) {
+  await awayFromHouse(j)
+  if (j.cancelled) return false
+  const start = feetPos()
+  if (nearHouse(start) || !NATURAL.test((at(start, 0, -1, 0) || {}).name || '')) return false
+  snapGround(start)
+  log('No stone on the surface: digging steps down to the stone')
+  const a = Math.random() * Math.PI * 2
+  const target = start.offset(Math.round(Math.cos(a) * 14), -14, Math.round(Math.sin(a) * 14))
+  const enough = () => countItem('cobblestone') >= want + 2 || feetPos().y <= start.y - 14 || nearHouse(feetPos())
+  await stairDigTo(target, j, enough).catch((e) => log(`Steps down: ${e.message}`))
+  // stone beside it at the bottom (only where nothing open or liquid is behind it)
+  const feet = feetPos()
+  for (const dy of [0, 1]) for (const [dx, dz] of SIDES) {
+    if (j.cancelled || countItem('cobblestone') >= want + 2) break
+    const b = at(feet, dx, dy, dz)
+    if (!b || b.name !== 'stone') continue // (andesite, diorite, granite drop themselves, not cobblestone)
+    const beyond = [at(b.position, dx, 0, dz), at(b.position, 0, 1, 0), at(b.position, 0, -1, 0)]
+    if (beyond.some((x) => !x || isWater(x) || isLava(x) || x.boundingBox !== 'block')) continue
+    await holdBestToolFor(b)
+    await bot.dig(b, true).catch(() => {})
+  }
+  await pickUpItems(feet.offset(0.5, 0, 0.5), j, 3)
+  await climbBackTo(start, j) // (closes the steps behind it)
+  log(`Back up with ${countItem('cobblestone')} cobblestone`)
+  return countItem('cobblestone') >= want
+}
 async function mineCobble (want, j) {
+  await awayFromHouse(j)
   const started = Date.now()
   let surfaceFails = 0
   let triedDown = false
   while (!j.cancelled && countItem('cobblestone') < want && Date.now() - started < 180000) {
     await sleep(20)
-    let p = findSurfaceStone().find((q) => !(Date.now() - (badStone.get(`${q.x},${q.y},${q.z}`) || 0) < 300000))
+    let p = findSurfaceStone().find((q) => !nearHouse(q) && !(Date.now() - (badStone.get(`${q.x},${q.y},${q.z}`) || 0) < 300000))
     // surface stone it can't get at (6 tries): dig down for stone instead
-    if (p && surfaceFails >= 6 && !triedDown) { triedDown = true; if (await mineDown(want, j)) continue }
+    if (p && surfaceFails >= 6 && !triedDown) { triedDown = true; if (await mineStairs(want, j)) continue }
     if (!p) {
-      // no bare stone near: dig straight down to the stone under the ground, then come back up
-      if (await mineDown(want, j)) continue
-      throw new Error("I can't find stone I can reach without going into a cave")
+      // no bare stone near: steps down to the stone under the ground (2 places), then back up
+      if (await mineStairs(want, j)) continue
+      if (!j.cancelled && await mineStairs(want, j)) continue
+      throw new Error("I couldn't dig down to stone here (water, sand or a cave in the way)")
     }
     const key = `${p.x},${p.y},${p.z}`
     const before = countItem('cobblestone')
@@ -1934,7 +2025,7 @@ async function mineDownOnce (want, j, tried) {
   for (const dy of [0, 1]) for (const [dx, dz] of SIDES) {
     if (j.cancelled || countItem('cobblestone') >= want + (startY - feet.y)) break
     const b = at(feet, dx, dy, dz)
-    if (!b || !STONEISH.test(b.name)) continue
+    if (!b || b.name !== 'stone') continue // (andesite, diorite, granite drop themselves, not cobblestone)
     const beyond = [at(b.position, dx, 0, dz), at(b.position, 0, 1, 0), at(b.position, 0, -1, 0)]
     if (beyond.some((x) => !x || isWater(x) || isLava(x) || x.boundingBox !== 'block')) continue
     await holdBestToolFor(b)
@@ -2452,7 +2543,7 @@ function snapGround (start) {
   groundSnap = { start: start.clone(), cells: solidCells, t: Date.now() }
 }
 async function stairDigTo (p, j, canMine) {
-  const bad = (q) => { const b = bot.blockAt(q); return !b || isWater(b) || isLava(b) || /bedrock|chest|spawner|_door$|_bed$/.test(b.name) || BUILT.test(b.name) }
+  const bad = (q) => { const b = bot.blockAt(q); return !b || isWater(b) || isLava(b) || /bedrock|chest|spawner|_door$|_bed$/.test(b.name) || BUILT.test(b.name) || nearHouse(q, 2) }
   let lastDir = null
   for (let steps = 0; steps < 80 && !j.cancelled; steps++) {
     if (canMine(p)) return true
@@ -2562,6 +2653,7 @@ async function ensurePickaxe (j) {
   return canMineIron()
 }
 async function mineOre (re, itemRe, want, j, what, maxMs = 360000) {
+  await awayFromHouse(j) // (never digs down by its house)
   const start = bot.entity.position.floored()
   if (!groundSnap || groundSnap.start.distanceTo(start) > 8 || Date.now() - groundSnap.t > 1800000) snapGround(start)
   const started = Date.now()
@@ -4136,7 +4228,7 @@ async function surviveTick () {
 }
 
 const commands = {
-  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, cook, torches, bow, bucket, spare, memory, tuning, live, make tools, iron, armour, build house, bed, home, plant trees, store'),
+  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, cook, torches, bow, bucket, spare, memory, tuning, live, repair, make tools, iron, armour, build house, bed, home, plant trees, store'),
   make: async (who, args) => {
     if (/^iron$/i.test(args[0] || '') && /^armou?r$/i.test(args[1] || '')) return commands.armour(who)
     if (/^armou?r$/i.test(args[0] || '')) return commands.armour(who)
@@ -4297,6 +4389,18 @@ const commands = {
     if (!j.cancelled && house && house.built && (countItem('torch') >= 7 || countItem(/^(coal|charcoal)$/) >= 2)) await lightHouse(j).catch((e) => log(`Lighting the house: ${e.message}`))
     if (job === j) job = null
   },
+  repair: async (who) => {
+    if (!house || !house.built) return bot.chat("I don't have a house yet.")
+    const j = newJob('repair')
+    j.who = who
+    const n = houseMissing().length
+    if (!n) { bot.chat('My house has no holes.'); if (job === j) job = null; return }
+    bot.chat(`Repairing my house (${n} blocks missing).`)
+    let fixed = 0
+    try { fixed = await repairHouse(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't finish: ${e.message}.`) }
+    if (!j.cancelled) bot.chat(houseMissing().length ? `I repaired ${fixed}; ${houseMissing().length} still missing.` : `Done! My house is whole again (${fixed} blocks).`)
+    if (job === j) job = null
+  },
   bed: async (who) => {
     const j = newJob('bed')
     j.who = who
@@ -4407,7 +4511,7 @@ function liveWants (key) {
 }
 function nextLiveJob () {
   const pickIf = (key, ok, cmd) => { if (ok && liveWants(key)) { liveTries.get(key).push(Date.now()); return cmd } return null }
-  return pickIf('house', !house || !house.built, ['build', ['house']]) || pickIf('bed', house && house.built && !houseBed(), ['bed', []]) || nextLiveJob2()
+  return pickIf('house', !house || !house.built, ['build', ['house']]) || pickIf('repair', houseMissing().length > 0, ['repair', []]) || pickIf('bed', house && house.built && !houseBed(), ['bed', []]) || nextLiveJob2()
 }
 function nextLiveJob2 () {
   const armour = [5, 6, 7, 8].filter((k) => bot.inventory.slots[k]).length
@@ -4420,8 +4524,8 @@ function nextLiveJob2 () {
     pickIf('cook', rawFoodCount() >= 3 && canCook && cookedCount() < 8, ['cook', []]) ||
     pickIf('tools', !pick || !weapon(), ['make', ['tools']]) ||
     pickIf('wood', countItem(/_log$/) < 8, ['get', ['wood', '16']]) ||
-    pickIf('iron', !hasItem('iron_pickaxe'), ['iron', []]) ||
-    pickIf('armour', armour < 4, ['armour', []]) ||
+    pickIf('iron', pick && !hasItem('iron_pickaxe'), ['iron', []]) ||
+    pickIf('armour', hasItem('iron_pickaxe') && armour < 4, ['armour', []]) ||
     pickIf('store', bot.inventory.emptySlotCount() < 8, ['store', []])
   if (next) return next
   // nothing it needs (or all waiting): wood for later, or trees planted (taking turns)
@@ -4520,6 +4624,29 @@ bot.once('spawn', () => {
   // sticks arrived late or never). A short pause around each click fixed it every time in tests.
   const click = bot.clickWindow.bind(bot)
   bot.clickWindow = async (...a) => { await sleep(250); const r = await click(...a); await sleep(250); return r }
+  // Digging: (1) never a block of its house (walls, roof, door, bed, chest, table, the floor and the
+  // ground under it), except while building/repairing it; (2) only a block it can see: a block in the
+  // way of the line from its eyes is dug first (unless that is a house block: then it doesn't dig).
+  const dig0 = bot.dig.bind(bot)
+  bot.dig = async (block, ...rest) => {
+    const mayTouchHouse = job && (job.name === 'house' || job.name === 'repair')
+    if (block && houseBlock(block.position) && !mayTouchHouse) {
+      log(`Not breaking my house at ${fmt(block.position)} (from: ${(new Error().stack.split('\n')[2] || '').trim().slice(0, 80)})`)
+      throw new Error('that block is part of my house')
+    }
+    let dugBlocker = false
+    for (let k = 0; block && k < 3; k++) {
+      const blocker = inTheWay(block)
+      if (!blocker) break
+      dugBlocker = true
+      if ((houseBlock(blocker.position) && !mayTouchHouse) || !blocker.diggable) throw new Error(`I can't see that block (${blocker.name} in the way)`)
+      log(`${blocker.name} in the way of the ${block.name}: digging it first`)
+      await holdBestToolFor(blocker).catch(() => {})
+      await dig0(blocker, ...rest)
+    }
+    if (block && dugBlocker) await holdBestToolFor(block).catch(() => {})
+    return dig0(block, ...rest)
+  }
   // After a freeze (see startFreezeGuard): carry on with the command it was doing.
   try {
     const fz = RESUME_FILE + '.frozen'
