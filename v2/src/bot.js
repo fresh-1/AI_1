@@ -1220,6 +1220,8 @@ async function climbUpInner (j, maxLevels, untilY) {
     const startY = bot.entity.position.y
     const ground = at(feet, 0, -1, 0)
     if (!solid(ground)) return false
+    // a thin cover where it stands (leaf litter, petals, snow layer: a block can't go there): off first
+    { const cover = at(feet); if (cover && cover.name !== 'air' && cover.name !== 'cave_air' && cover.boundingBox === 'empty' && !isWater(cover) && !/torch|_door|ladder|vine/.test(cover.name)) await bot.dig(cover, true).catch(() => {}) }
     bot.setControlState('jump', true)
     const until = Date.now() + 1500
     while (bot.entity.position.y < startY + 1.05 && Date.now() < until) await sleep(20)
@@ -6298,12 +6300,14 @@ function startLiving () {
     }
     if (!living || !bot.entity || job || surviving || pausedCmd || evening() || bot.isSleeping) return
     if (house && house.built && timeOfDay() >= 9500) return // (late afternoon: no new job, it stays near home)
-    if (Date.now() - (startLiving.last || 0) < 15000) return
+    // (Faze: it paused between jobs: it waited 15 s and checked every 5 s; now the next job starts within
+    // about 3 s, the failing-job limit in liveTries still stops a job that fails over and over)
+    if (Date.now() - (startLiving.last || 0) < 3000) return
     startLiving.last = Date.now()
     const [word, args] = nextLiveJob()
     log(`[live] next: ${word} ${args.join(' ')}`)
     runCommand('live', word, args)
-  }, 5000)
+  }, 1000)
 }
 
 // ---------- memory and tuning (Phase 2) ----------
