@@ -695,8 +695,13 @@ async function swimAcross (target, j) {
 
 // Go to x y z (y may be null): long walks in legs of LEG blocks; when a leg fails, get unstuck and try another way.
 // target may be a function (for "come": where the player is now).
-async function goTo (where, j, range = 2, maxFails = 6) {
+async function goTo (where, j, range = 2, maxFails = 6, noDoors = false) {
   let fails = 0
+  if (!noDoors && house && house.shed && where && where.x !== undefined) {
+    const b = shedBox(); const target = where.x > b.x1 && where.x < b.x2 && where.z > b.z1 && where.z < b.z2
+    if (inShed() && !target) await shedDoor(j, false)
+    else if (!inShed() && target) { await shedDoor(j, true); if (feetPos().distanceTo(new Vec3(where.x, where.y == null ? feetPos().y : where.y, where.z)) <= range + 0.5) return }
+  }
   // inside its house and going somewhere outside: out through the door first (the path-finder doesn't
   // open doors, and it must never dig or build its way out of its own house)
   if (house && house.built && inHouse() && where && where.x !== undefined && !(where.x > house.x0 && where.x < house.x0 + 4 && where.z > house.z0 && where.z < house.z0 + 4)) await leaveHouse(j).catch(() => {})
@@ -1908,7 +1913,103 @@ const digStats = { n: 0, took: 0, expect: 0 }
 let digTimeSwapped = false
 // a block of its house (walls, roof, windows, door, bed, chest, table, floor, and the ground under it)
 function houseBlock (p) {
-  return !!(house && house.built && p && p.x >= house.x0 && p.x <= house.x0 + 4 && p.z >= house.z0 && p.z <= house.z0 + 4 && p.y >= house.y - 12 && p.y <= house.y + 4)
+  if (!(house && house.built && p)) return false
+  if (p.x >= house.x0 && p.x <= house.x0 + 4 && p.z >= house.z0 && p.z <= house.z0 + 4 && p.y >= house.y - 12 && p.y <= house.y + 4) return true
+  // the storage shed (walls, roof, door, chests, signs and the ground under it) once it is built
+  const b = house.shed && shedBox()
+  return !!(b && p.x >= b.x1 && p.x <= b.x2 && p.z >= b.z1 && p.z <= b.z2 && p.y >= house.y - 3 && p.y <= house.y + 3)
+}
+// The storage shed around the 4 chests: walls x0+5..x0+13, z0-4..z0-1, 2 high, a flat roof, a door in
+// the front (north) wall; inside, the chests along the back with their signs facing the aisle.
+// (small, joined to the house's east wall: inside 2 x 4, walls 2 high, roof lower than the house's)
+function shedBox () { return house ? { x1: house.x0 + 4, x2: house.x0 + 7, z1: house.z0, z2: house.z0 + 5 } : null }
+function shedPlan () {
+  const b = shedBox(); const y = house.y
+  const door = new Vec3(house.x0 + 5, y + 1, b.z1)
+  const walls = []; const roof = []
+  for (const dy of [1, 2]) for (let x = b.x1; x <= b.x2; x++) for (let z = b.z1; z <= b.z2; z++) {
+    if (x !== b.x1 && x !== b.x2 && z !== b.z1 && z !== b.z2) continue
+    if (x === door.x && z === door.z) continue
+    if (x === b.x1 && z <= house.z0 + 4) continue // (the house's own east wall)
+    walls.push(new Vec3(x, y + dy, z))
+  }
+  for (let x = b.x1; x <= b.x2; x++) for (let z = b.z1; z <= b.z2; z++) roof.push(new Vec3(x, y + 3, z))
+  const inside = []
+  for (let x = b.x1 + 1; x < b.x2; x++) for (let z = b.z1 + 1; z < b.z2; z++) inside.push(new Vec3(x, y + 1, z))
+  return { walls, roof, door, inside, torch: new Vec3(b.x1 + 1, y + 2, b.z2 - 1) }
+}
+const shedMissing = () => { if (!house || !house.shed) return []; const pl = shedPlan(); return [...pl.walls, ...pl.roof].filter((p) => { const b = bot.blockAt(p); return b && b.boundingBox === 'empty' }) }
+// Before any building: clear the footprint and a 1-block margin (trees, leaves, bushes, grass, flowers,
+// bumps of earth) up to 5 above the floor, and level it: holes in the floor filled with dirt, so every
+// wall starts on the same flat floor (Faze: clear the area before building).
+async function prepareSite (box, y, j, keep = /chest|_sign$|_door$|torch|_bed$|furnace|crafting_table/) {
+  const plankName = house ? `${house.type}_planks` : null
+  bot.chat('Clearing the area.')
+  const cells = []
+  for (let x = box.x1 - 1; x <= box.x2 + 1; x++) for (let z = box.z1 - 1; z <= box.z2 + 1; z++) for (let dy = 6; dy >= 1; dy--) cells.push(new Vec3(x, y + dy, z))
+  let dug = 0
+  for (const p of cells) {
+    if (j.cancelled) return
+    const b = bot.blockAt(p)
+    if (!b || b.name === 'air' || b.name === 'cave_air' || keep.test(b.name) || (plankName && b.name === plankName) || isWater(b) || isLava(b) || !b.diggable) continue
+    if (house && p.x >= house.x0 && p.x <= house.x0 + 4 && p.z >= house.z0 && p.z <= house.z0 + 4) continue // (never the house itself)
+    if (bot.entity.position.distanceTo(p.offset(0.5, 0.5, 0.5)) > 4) await goTo({ x: p.x, y: y + 1, z: p.z }, j, 3, 2).catch(() => {})
+    await holdBestToolFor(b).catch(() => {})
+    try { await bot.dig(b, true); dug++ } catch (e) {}
+  }
+  await pickUpItems(new Vec3((box.x1 + box.x2) / 2, y + 1, (box.z1 + box.z2) / 2), j, 8)
+  bot.chat('Levelling the ground.')
+  let filled = 0
+  for (let x = box.x1 - 1; x <= box.x2 + 1; x++) for (let z = box.z1 - 1; z <= box.z2 + 1; z++) for (const dy of [-1, 0]) {
+    if (j.cancelled) return
+    const p = new Vec3(x, y + dy, z); const b = bot.blockAt(p)
+    if (!b || b.boundingBox === 'block') continue
+    if (!hasItem('dirt')) await takeFromStorage('dirt', 16, j).catch(() => {})
+    const fill = hasItem('dirt') ? 'dirt' : (hasItem('cobblestone') ? 'cobblestone' : null)
+    if (!fill) break
+    if (bot.entity.position.distanceTo(p.offset(0.5, 0.5, 0.5)) > 4) await goTo({ x: p.x, y: y + 1, z: p.z }, j, 3, 2).catch(() => {})
+    if (await placeAt(p, fill).catch(() => false)) filled++
+  }
+  log(`Site ready: cleared ${dug} blocks, filled ${filled}`)
+}
+async function buildShed (j) {
+  if (!storageBuilt()) throw new Error('my storage chests come first')
+  const pl = shedPlan()
+  const plankName = `${house.type}_planks`
+  const todo = () => [...pl.walls, ...pl.roof].filter((p) => (bot.blockAt(p) || {}).name !== plankName)
+  const need = todo().length + 6 + 2 // (+ a door)
+  if (countItem(plankName) < need) {
+    const logName = `${house.type}_log`
+    await takeFromStorage(logName, Math.ceil((need - countItem(plankName)) / 4) + 1, j).catch(() => {})
+    if (countItem(logName) * 4 + countItem(plankName) < need) await getWood(Math.ceil((need - countItem(plankName)) / 4) + 2, j)
+    await makePlanksOf(house.type, need).catch((e) => log(`Planks: ${e.message}`))
+  }
+  if (j.cancelled) return 0
+  if (!bot.inventory.items().some((i) => /_door$/.test(i.name))) await withTable(j, async (t) => { await craftItem(`${house.type}_door`, 1, t).catch(() => {}) })
+  bot.chat('Building a storage shed around my chests (oak walls, a roof and a door).')
+  await leaveHouse(j)
+  await prepareSite(shedBox(), house.y, j)
+  let n = 0
+  // from inside: walls (bottom row first), then the roof, then the door
+  const aisle = pl.inside.filter((q) => (bot.blockAt(q) || {}).name !== 'chest') // (it can't stand on a chest's cell)
+  const insideSpot = (q) => (aisle.length ? aisle : pl.inside).slice().sort((a, b) => a.distanceTo(q) - b.distanceTo(q))[0]
+  const order = [...pl.walls.filter((q) => q.y === house.y + 1), ...pl.walls.filter((q) => q.y === house.y + 2)]
+  for (let pass = 0; pass < 4; pass++) order.push(...pl.roof) // (roof: rows that touch a wall first, then the next, several passes)
+  for (const p of order) {
+    if (j.cancelled) break
+    if ((bot.blockAt(p) || {}).name === plankName) continue
+    const touching = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]].some(([dx, dy, dz]) => solid(bot.blockAt(p.offset(dx, dy, dz))))
+    if (!touching) continue
+    if (bot.entity.position.distanceTo(p.offset(0.5, 0.5, 0.5)) > 4) { const st = insideSpot(p); await goTo({ x: st.x, y: st.y, z: st.z }, j, 0, 2).catch(() => {}) }
+    if (await placeAt(p, plankName).catch(() => false)) n++
+  }
+  const door = bot.inventory.items().find((i) => /_door$/.test(i.name))
+  if (door && !/_door$/.test((bot.blockAt(pl.door) || {}).name || '')) { const st = insideSpot(pl.door); await goTo({ x: st.x, y: st.y, z: st.z }, j, 0, 2).catch(() => {}); await placeAt(pl.door, door.name).catch(() => {}) }
+  if (countItem('torch')) await placeTorch(pl.torch).catch(() => {})
+  house.shed = { built: true, t: Date.now() }; saveHouse()
+  const left = todo().length
+  bot.chat(left ? `My storage shed is up, but ${left} blocks are still missing.` : 'Storage shed done: my chests are inside, out of the rain, behind a door.')
+  return n
 }
 // the first solid block on the line from its eyes to the middle of this one, when that isn't the block itself
 function inTheWay (block) {
@@ -1943,6 +2044,7 @@ function houseMissing () {
     const p = new Vec3(x, house.y, z); const b = bot.blockAt(p)
     if (b && b.boundingBox === 'empty') miss.push({ p, item: `${house.type}_planks` })
   }
+  for (const p of shedMissing()) miss.push({ p, item: `${house.type}_planks` })
   return miss
 }
 // Inside the room: what belongs there is one bed, one chest, one furnace, one crafting table and torches.
@@ -2476,6 +2578,25 @@ async function enterHouse (j) {
   return true
 }
 // Out through the door (opens it, steps out, shuts it). Nothing happens when it isn't inside.
+// the storage shed has a door too (the path-finder won't use it): through it by hand, like the house
+const inShed = () => { if (!house || !house.shed) return false; const b = shedBox(); const f = feetPos(); return f.x > b.x1 && f.x < b.x2 && f.z > b.z1 && f.z < b.z2 && Math.abs(f.y - house.y - 1) <= 1 }
+async function shedDoor (j, goingIn) {
+  const door = shedPlan().door
+  const outside = door.offset(0, 0, -1); const inside = door.offset(0, 0, 1)
+  for (let k = 0; k < 3 && inShed() !== goingIn && !j.cancelled; k++) {
+    const from = goingIn ? outside : inside; const to = goingIn ? inside : outside
+    await goTo({ x: from.x, y: from.y, z: from.z }, j, 0, 2, true).catch(() => {})
+    const d = bot.blockAt(door)
+    if (d && /_door$/.test(d.name) && String(d.getProperties().open) !== 'true') { await bot.activateBlock(d).catch(() => {}); await sleep(300) }
+    await bot.lookAt(to.offset(0.5, 1.6, 0.5), true)
+    bot.setControlState('forward', true)
+    await waitFor(() => goingIn ? bot.entity.position.z > door.z + 1.1 : bot.entity.position.z < door.z - 0.2, 2500)
+    bot.setControlState('forward', false)
+  }
+  const d = bot.blockAt(door)
+  if (d && /_door$/.test(d.name) && String(d.getProperties().open) === 'true') await bot.activateBlock(d).catch(() => {}) // (shut behind it)
+  return inShed() === goingIn
+}
 async function leaveHouse (j) {
   if (!inHouse()) return true
   const plan = housePlan(house)
@@ -3394,15 +3515,15 @@ const STORE_KINDS = [
 const kindOf = (name) => { const k = STORE_KINDS.find((x) => x.re.test(name) || (x.food && bot.registry.foodsByName[name])); return k ? k.kind : null }
 function storageSpots () {
   if (!house) return []
-  // east of the house, 2 blocks out, one gap between chests: x0+6, +8, +10, +12 at z0-2
-  return STORE_KINDS.map((k, i) => ({ kind: k.kind, label: k.label, p: new Vec3(house.x0 + 6 + i * 2, house.y + 1, house.z0 - 2) }))
+  // in the storage room on the east side of the house: a row of 4 along its back wall, signs facing the aisle
+  return STORE_KINDS.map((k, i) => ({ kind: k.kind, label: k.label, p: new Vec3(house.x0 + 6, house.y + 1, house.z0 + 1 + i), face: new Vec3(-1, 0, 0) }))
 }
 const storageBuilt = () => !!(house && house.chests && house.chests.length >= 4 && house.chests.every((c) => (bot.blockAt(new Vec3(c.x, c.y, c.z)) || { name: 'chest' }).name === 'chest'))
 async function buildStorage (j) {
   if (!house || !house.built) throw new Error('I have no house yet')
   const spots = storageSpots()
   const need = spots.filter((s) => (bot.blockAt(s.p) || {}).name !== 'chest').length
-  const signsNeed = spots.filter((s) => !/_sign$/.test((bot.blockAt(s.p.offset(0, 0, -1)) || {}).name || '')).length
+  const signsNeed = spots.filter((s) => !/_sign$/.test((bot.blockAt(s.p.plus(s.face)) || {}).name || '')).length
   // 8 planks a chest; signs: 6 planks + 1 stick make 3
   const planks = need * 8 + 12
   if (countItem(/_planks$/) < planks) {
@@ -3423,22 +3544,28 @@ async function buildStorage (j) {
   const chests = []
   for (const s of spots) {
     if (j.cancelled) break
-    // stand north of it (the chest then faces north, its sign on the north side)
-    await goTo({ x: s.p.x, y: s.p.y, z: s.p.z - 2 }, j, 0, 2).catch(() => {})
+    // stand in the aisle beside it (the chest then faces the aisle, its sign on that side)
+    const stand = s.p.plus(s.face).offset(0, 0, s.p.z > house.z0 + 2 ? -1 : 1)
+    await goTo({ x: stand.x, y: stand.y, z: stand.z }, j, 0, 2).catch(() => {})
     const ground = bot.blockAt(s.p.offset(0, -1, 0))
     if (ground && ground.boundingBox !== 'block' && hasItem('dirt')) await placeAt(s.p.offset(0, -1, 0), 'dirt')
     const cell = bot.blockAt(s.p)
     if (cell && cell.boundingBox === 'block' && cell.name !== 'chest') await bot.dig(cell, true).catch(() => {})
-    if ((bot.blockAt(s.p) || {}).name !== 'chest' && !(await placeAt(s.p, 'chest'))) { log(`Couldn't put a chest at ${fmt(s.p)}`); continue }
+    if ((bot.blockAt(s.p) || {}).name !== 'chest') {
+      bot.setControlState('sneak', true) // (sneaking: it stays a single chest, not joined to the one beside it)
+      let ok = false
+      try { ok = await placeAt(s.p, 'chest') } finally { bot.setControlState('sneak', false) }
+      if (!ok) { log(`Couldn't put a chest at ${fmt(s.p)}`); continue }
+    }
     chests.push({ kind: s.kind, x: s.p.x, y: s.p.y, z: s.p.z })
-    await labelChest(s.p, s.label).catch((e) => log(`Sign for the ${s.kind} chest: ${e.message}`))
+    await labelChest(s.p, s.label, s.face).catch((e) => log(`Sign for the ${s.kind} chest: ${e.message}`))
   }
   if (chests.length) { house.chests = chests; saveHouse() }
   bot.chat(chests.length >= 4 ? 'Storage done: chests for wood, stone, ores and food, east of my house.' : `I put down ${chests.length} of my 4 chests.`)
   return chests.length
 }
-async function labelChest (p, label) {
-  const front = p.offset(0, 0, -1)
+async function labelChest (p, label, face = new Vec3(0, 0, -1)) {
+  const front = p.plus(face)
   if (/_sign$/.test((bot.blockAt(front) || {}).name || '')) return
   const sign = bot.inventory.items().find((i) => /_sign$/.test(i.name) && !/hanging/.test(i.name))
   if (!sign) throw new Error('no sign')
@@ -3449,8 +3576,8 @@ async function labelChest (p, label) {
     bot.setControlState('sneak', true) // (else the click opens the chest)
     try {
       await sleep(400)
-      await bot.lookAt(p.offset(0.5, 0.5, 0), true)
-      await bot.placeBlock(bot.blockAt(p), new Vec3(0, 0, -1)).catch(() => {})
+      await bot.lookAt(p.offset(0.5 + face.x * 0.5, 0.5, 0.5 + face.z * 0.5), true)
+      await bot.placeBlock(bot.blockAt(p), face).catch(() => {})
     } finally { bot.setControlState('sneak', false) }
     sb = await waitFor(() => /_sign$/.test((bot.blockAt(front) || {}).name || ''), 1500) ? bot.blockAt(front) : null
   }
@@ -3466,7 +3593,7 @@ function storageChest (kind) {
 }
 async function openStorage (kind, j) {
   const b = storageChest(kind); if (!b) return null
-  if (bot.entity.position.distanceTo(b.position.offset(0.5, 0.5, 0.5)) > 4) { await leaveHouse(j); await goTo({ x: b.position.x, y: b.position.y, z: b.position.z - 1 }, j, 1, 2).catch(() => {}) }
+  if (bot.entity.position.distanceTo(b.position.offset(0.5, 0.5, 0.5)) > 4) { await leaveHouse(j); await goTo({ x: b.position.x - 1, y: b.position.y, z: b.position.z }, j, 1, 2).catch(() => {}) }
   if (j.cancelled) return null
   return await bot.openContainer(storageChest(kind))
 }
@@ -4830,7 +4957,7 @@ const commands = {
   light: (who) => commands.torches(who),
   storage: async (who) => {
     const j = newJob('storage'); j.who = who
-    try { await buildStorage(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't build my storage: ${e.message}.`) }
+    try { if (!storageBuilt()) await buildStorage(j); if (!j.cancelled && storageBuilt() && !(house.shed && !shedMissing().length)) await buildShed(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't build my storage: ${e.message}.`) }
     if (job === j) job = null
   },
   store: async (who) => {
@@ -5051,7 +5178,7 @@ function nextLiveJob2 () {
     pickIf('wood', countItem(/_log$/) < 8, ['get', ['wood', '16']]) ||
     pickIf('iron', pick && bot.health >= 12 && !bot.entity.isInWater && !hasItem('iron_pickaxe'), ['iron', []]) ||
     pickIf('armour', hasItem('iron_pickaxe') && bot.health >= 12 && !bot.entity.isInWater && armour < 4, ['armour', []]) ||
-    pickIf('storage', house && house.built && !storageBuilt() && !!weapon(), ['storage', []]) ||
+    pickIf('storage', house && house.built && (!storageBuilt() || !house.shed) && !!weapon(), ['storage', []]) ||
     pickIf('store', bot.inventory.emptySlotCount() < 8 || (storageBuilt() && storableCount() >= 12), ['store', []])
   if (next) return next
   // nothing it needs (or all waiting): wood for later, or trees planted (taking turns)
