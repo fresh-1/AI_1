@@ -34,6 +34,20 @@ const bot = mineflayer.createBot({
   auth: 'offline' // the server has online-mode=false
 })
 bot.loadPlugin(pathfinder)
+bot.once('login', () => {
+  const chat0 = bot.chat.bind(bot)
+  // the same line again within 15 s is dropped; the rest go out at most one a second (queued)
+  const lastSaid = new Map(); const queue = []; let timer = null
+  const pump = () => { timer = null; const m = queue.shift(); if (m === undefined) return; try { chat0(m) } catch (e) {} if (queue.length) timer = setTimeout(pump, 1000) }
+  bot.chat = (msg) => {
+    const now = Date.now()
+    if (now - (lastSaid.get(msg) || 0) < 15000) return
+    lastSaid.set(msg, now); if (lastSaid.size > 200) lastSaid.clear()
+    if (queue.length > 8) return
+    queue.push(msg)
+    if (!timer) timer = setTimeout(pump, 0)
+  }
+})
 
 // ---------- small helpers ----------
 const solid = (b) => !!b && b.boundingBox === 'block'
@@ -3570,12 +3584,16 @@ function giveBack () {
   if (moves) bot.pathfinder.setMovements(moves)
   if (job && job.name === 'follow' && !job.cancelled) { bot.pathfinder.setGoal(job.goal, true); return }
   if (pausedCmd && !job) {
+    // not straight back into the job while still in the water, short of air or badly hurt (it drowned
+    // like that: the job pulled it under again every time it swam up, ~20 times a second)
+    if (bot.entity.isInWater || air < 280 || bot.health < 8) { if (!resumeTimer) resumeTimer = setTimeout(() => { resumeTimer = null; if (!surviving) giveBack() }, 2000); return }
     const c = pausedCmd
     pausedCmd = null
     log(`Going back to: ${c.word} ${c.args.join(' ')}`)
     runCommand(c.who, c.word, c.args)
   }
 }
+let resumeTimer = null
 function calmMoves () { // walk only: no digging, no building (for fights and hunting)
   if (!pickMoves) { pickMoves = makeMovements(); pickMoves.canDig = false; pickMoves.allow1by1towers = false; pickMoves.scafoldingBlocks = [] }
   return pickMoves
@@ -4856,8 +4874,8 @@ function nextLiveJob2 () {
     pickIf('cook', rawFoodCount() >= 3 && canCook && cookedCount() < 8, ['cook', []]) ||
     pickIf('tools', !pick || !weapon(), ['make', ['tools']]) ||
     pickIf('wood', countItem(/_log$/) < 8, ['get', ['wood', '16']]) ||
-    pickIf('iron', pick && !hasItem('iron_pickaxe'), ['iron', []]) ||
-    pickIf('armour', hasItem('iron_pickaxe') && armour < 4, ['armour', []]) ||
+    pickIf('iron', pick && bot.health >= 12 && !bot.entity.isInWater && !hasItem('iron_pickaxe'), ['iron', []]) ||
+    pickIf('armour', hasItem('iron_pickaxe') && bot.health >= 12 && !bot.entity.isInWater && armour < 4, ['armour', []]) ||
     pickIf('store', bot.inventory.emptySlotCount() < 8, ['store', []])
   if (next) return next
   // nothing it needs (or all waiting): wood for later, or trees planted (taking turns)
