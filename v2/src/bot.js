@@ -1984,6 +1984,7 @@ async function repairHouse (j) {
   if (!miss.length) return cleared
   const planks = miss.filter((m) => /_planks$/.test(m.item)).length
   if (countItem(`${house.type}_planks`) < planks) {
+    if (countItem(/_log$/) * 4 < planks) await takeFromStorage(/_log$/, Math.ceil(planks / 4) + 1, j).catch(() => {})
     if (countItem(/_log$/) * 4 < planks) await getWood(Math.ceil(planks / 4) + 1, j)
     await makePlanks(planks).catch(() => {})
   }
@@ -2063,6 +2064,8 @@ async function mineStairs (want, j) {
   return countItem('cobblestone') >= want
 }
 async function mineCobble (want, j) {
+  if (countItem('cobblestone') < want) await takeFromStorage('cobblestone', want - countItem('cobblestone') + 2, j).catch(() => {})
+  if (countItem('cobblestone') >= want) return true
   await awayFromHouse(j)
   const started = Date.now()
   let surfaceFails = 0
@@ -3338,8 +3341,22 @@ const KEEP = [
   [/_(pickaxe|axe|sword|shovel|hoe)$|^shield$|^bow$|^water_bucket$|_(helmet|chestplate|leggings|boots)$|^crafting_table$|^shears$|^flint_and_steel$|^bucket$|_bed$/, Infinity],
   [/_sapling$/, Infinity], [/^(coal|charcoal)$/, 16], [/^(arrow|spectral_arrow)$/, Infinity], [/^(string|feather|flint)$/, 16], [/_log$/, 8], [/_planks$/, 16], [/^stick$/, 8], [/^(cobblestone|cobbled_deepslate|dirt)$/, 32], [/^torch$/, Infinity]
 ]
+// how many things it carries that it would put away
+function storableCount () {
+  const have = {}
+  for (const i of bot.inventory.items()) have[i.name] = (have[i.name] || 0) + i.count
+  return Object.entries(have).reduce((a, [name, n]) => a + Math.max(0, n - keepCount(name)), 0)
+}
 function keepCount (name) {
-  if (bot.registry.foodsByName[name]) return Infinity
+  if (bot.registry.foodsByName[name]) {
+    if (Object.keys(RAW_FOOD).includes(name)) return Infinity // (raw: kept to cook)
+    if (!storageBuilt()) return Infinity
+    // cooked food: 10 on it, more goes into the food chest
+    const cookedTotal = bot.inventory.items().filter((i) => bot.registry.foodsByName[i.name] && !Object.keys(RAW_FOOD).includes(i.name)).reduce((a, i) => a + i.count, 0)
+    const mine = countItem(name)
+    return cookedTotal <= 10 ? mine : Math.floor(mine * 10 / cookedTotal) // (10 in all, shared over the kinds)
+  }
+  if (storageBuilt()) { const tight = { log: 4, planks: 8, stick: 4, coal: 8, block: 16 }; if (/_log$/.test(name)) return tight.log; if (/_planks$/.test(name)) return tight.planks; if (name === 'stick') return tight.stick; if (/^(coal|charcoal)$/.test(name)) return tight.coal }
   const k = KEEP.find(([re]) => re.test(name))
   return k ? k[1] : 0
 }
@@ -3363,6 +3380,142 @@ async function storeInChest (j) {
     }
   } finally { chest.close() }
   return moved
+}
+// ---------- storage: labelled chests beside the house ----------
+// Four chests in a row east of the house (a gap between them, so they stay single chests), each with a
+// sign on its front: Wood, Stone, Ores, Food. At the end of a trip it puts what it doesn't need into
+// them by kind (anything else into the chest in the house); before a job it takes what the job needs.
+const STORE_KINDS = [
+  { kind: 'wood', label: ['Wood', 'ไม้'], re: /_log$|_wood$|_planks$|^stick$|_sapling$/ },
+  { kind: 'stone', label: ['Stone', 'หิน'], re: /^(cobblestone|cobbled_deepslate|stone|andesite|diorite|granite|tuff|deepslate|dirt|coarse_dirt|gravel|sand|red_sand|sandstone|flint|calcite|clay_ball)$/ },
+  { kind: 'ores', label: ['Ores', 'แร่'], re: /^raw_|_ingot$|_nugget$|^(coal|charcoal|diamond|emerald|lapis_lazuli|redstone|quartz|amethyst_shard)$/ },
+  { kind: 'food', label: ['Food', 'อาหาร'], re: /^(wheat|wheat_seeds|egg|sugar|sugar_cane|beetroot_seeds|pumpkin_seeds|melon_seeds|cocoa_beans)$/, food: true }
+]
+const kindOf = (name) => { const k = STORE_KINDS.find((x) => x.re.test(name) || (x.food && bot.registry.foodsByName[name])); return k ? k.kind : null }
+function storageSpots () {
+  if (!house) return []
+  // east of the house, 2 blocks out, one gap between chests: x0+6, +8, +10, +12 at z0-2
+  return STORE_KINDS.map((k, i) => ({ kind: k.kind, label: k.label, p: new Vec3(house.x0 + 6 + i * 2, house.y + 1, house.z0 - 2) }))
+}
+const storageBuilt = () => !!(house && house.chests && house.chests.length >= 4 && house.chests.every((c) => (bot.blockAt(new Vec3(c.x, c.y, c.z)) || { name: 'chest' }).name === 'chest'))
+async function buildStorage (j) {
+  if (!house || !house.built) throw new Error('I have no house yet')
+  const spots = storageSpots()
+  const need = spots.filter((s) => (bot.blockAt(s.p) || {}).name !== 'chest').length
+  const signsNeed = spots.filter((s) => !/_sign$/.test((bot.blockAt(s.p.offset(0, 0, -1)) || {}).name || '')).length
+  // 8 planks a chest; signs: 6 planks + 1 stick make 3
+  const planks = need * 8 + 12
+  if (countItem(/_planks$/) < planks) {
+    await takeFromStorage(/_log$/, Math.ceil(planks / 4), j).catch(() => {})
+    const logsNeed = Math.ceil((planks - countItem(/_planks$/)) / 4)
+    if (countItem(/_log$/) < logsNeed) await getWood(logsNeed + 1, j)
+    await makePlanks(planks).catch((e) => log(`Planks: ${e.message}`))
+  }
+  if (j.cancelled) return 0
+  if (countItem('stick') < 2) await makeSticks(2).catch(() => {})
+  bot.chat('Building my storage: 4 labelled chests beside my house (wood, stone, ores, food).')
+  await withTable(j, async (t) => {
+    while (countItem('chest') < need) { const b = countItem('chest'); await craftItem('chest', 1, t); if (countItem('chest') <= b) break }
+    const sign = bot.inventory.items().find((i) => /_planks$/.test(i.name)).name.replace(/_planks$/, '_sign')
+    while (countItem(/_sign$/) < signsNeed && bot.registry.itemsByName[sign]) { const b = countItem(/_sign$/); await craftItem(sign, 1, t).catch(() => {}); if (countItem(/_sign$/) <= b) break }
+  })
+  await leaveHouse(j)
+  const chests = []
+  for (const s of spots) {
+    if (j.cancelled) break
+    // stand north of it (the chest then faces north, its sign on the north side)
+    await goTo({ x: s.p.x, y: s.p.y, z: s.p.z - 2 }, j, 0, 2).catch(() => {})
+    const ground = bot.blockAt(s.p.offset(0, -1, 0))
+    if (ground && ground.boundingBox !== 'block' && hasItem('dirt')) await placeAt(s.p.offset(0, -1, 0), 'dirt')
+    const cell = bot.blockAt(s.p)
+    if (cell && cell.boundingBox === 'block' && cell.name !== 'chest') await bot.dig(cell, true).catch(() => {})
+    if ((bot.blockAt(s.p) || {}).name !== 'chest' && !(await placeAt(s.p, 'chest'))) { log(`Couldn't put a chest at ${fmt(s.p)}`); continue }
+    chests.push({ kind: s.kind, x: s.p.x, y: s.p.y, z: s.p.z })
+    await labelChest(s.p, s.label).catch((e) => log(`Sign for the ${s.kind} chest: ${e.message}`))
+  }
+  if (chests.length) { house.chests = chests; saveHouse() }
+  bot.chat(chests.length >= 4 ? 'Storage done: chests for wood, stone, ores and food, east of my house.' : `I put down ${chests.length} of my 4 chests.`)
+  return chests.length
+}
+async function labelChest (p, label) {
+  const front = p.offset(0, 0, -1)
+  if (/_sign$/.test((bot.blockAt(front) || {}).name || '')) return
+  const sign = bot.inventory.items().find((i) => /_sign$/.test(i.name) && !/hanging/.test(i.name))
+  if (!sign) throw new Error('no sign')
+  let sb = null
+  for (let k = 0; k < 3 && !sb; k++) {
+    const it = bot.inventory.items().find((i) => /_sign$/.test(i.name) && !/hanging/.test(i.name)); if (!it) break
+    await bot.equip(it, 'hand')
+    bot.setControlState('sneak', true) // (else the click opens the chest)
+    try {
+      await sleep(400)
+      await bot.lookAt(p.offset(0.5, 0.5, 0), true)
+      await bot.placeBlock(bot.blockAt(p), new Vec3(0, 0, -1)).catch(() => {})
+    } finally { bot.setControlState('sneak', false) }
+    sb = await waitFor(() => /_sign$/.test((bot.blockAt(front) || {}).name || ''), 1500) ? bot.blockAt(front) : null
+  }
+  if (!sb) throw new Error('the sign did not stay')
+  await sleep(300)
+  try { bot.updateSign(sb, `${label[0]}\n${label[1]}`) } catch (e) { log(`Writing the sign: ${e.message}`) }
+}
+function storageChest (kind) {
+  const c = house && house.chests && house.chests.find((x) => x.kind === kind)
+  if (!c) return null
+  const b = bot.blockAt(new Vec3(c.x, c.y, c.z))
+  return b && b.name === 'chest' ? b : null
+}
+async function openStorage (kind, j) {
+  const b = storageChest(kind); if (!b) return null
+  if (bot.entity.position.distanceTo(b.position.offset(0.5, 0.5, 0.5)) > 4) { await leaveHouse(j); await goTo({ x: b.position.x, y: b.position.y, z: b.position.z - 1 }, j, 1, 2).catch(() => {}) }
+  if (j.cancelled) return null
+  return await bot.openContainer(storageChest(kind))
+}
+// put what it doesn't need into the chests by kind; the rest (string, wool, spare gear) into the house chest
+async function storeSorted (j) {
+  let moved = 0
+  if (storageBuilt()) {
+    for (const k of STORE_KINDS) {
+      if (j.cancelled) break
+      const have = {}
+      for (const i of bot.inventory.items()) if (kindOf(i.name) === k.kind) have[i.name] = (have[i.name] || 0) + i.count
+      const extra = Object.entries(have).map(([name, n]) => [name, n - keepCount(name)]).filter(([, e]) => e > 0)
+      if (!extra.length) continue
+      const chest = await openStorage(k.kind, j).catch((e) => { log(`Opening the ${k.kind} chest: ${e.message}`); return null })
+      if (!chest) continue
+      try {
+        for (const [name, e] of extra) { try { await chest.deposit(bot.registry.itemsByName[name].id, null, e); moved += e } catch (err) { log(`Couldn't put ${name} in the ${k.kind} chest: ${err.message}`) } }
+        house.chestKnown = house.chestKnown || {}
+        house.chestKnown[k.kind] = chest.containerItems().reduce((a, i) => { a[i.name] = (a[i.name] || 0) + i.count; return a }, {})
+      } finally { chest.close() }
+    }
+    saveHouse()
+  }
+  const rest = await storeInChest(j).catch((e) => { log(`House chest: ${e.message}`); return 0 })
+  return moved + Math.max(0, rest)
+}
+// take up to n of an item (name or /re/) from the storage chests (it goes there only when near home)
+async function takeFromStorage (what, n, j) {
+  if (!storageBuilt() || !house || bot.entity.position.distanceTo(housePlan(house).center) > 64) return 0
+  const re = what instanceof RegExp ? what : new RegExp(`^${what}$`)
+  const probe = what instanceof RegExp ? (bot.registry.itemsArray.find((i) => re.test(i.name)) || {}).name : what
+  const kind = probe ? kindOf(probe) : null
+  if (!kind) return 0
+  const known = house.chestKnown && house.chestKnown[kind]
+  if (known && !Object.keys(known).some((k) => re.test(k))) return 0
+  const chest = await openStorage(kind, j); if (!chest) return 0
+  let got = 0
+  try {
+    for (const it of chest.containerItems().filter((i) => re.test(i.name))) {
+      if (got >= n) break
+      const c = Math.min(n - got, it.count)
+      try { await chest.withdraw(it.type, null, c); got += c } catch (e) { log(`Taking ${it.name}: ${e.message}`) }
+    }
+    house.chestKnown = house.chestKnown || {}
+    house.chestKnown[kind] = chest.containerItems().reduce((a, i) => { a[i.name] = (a[i.name] || 0) + i.count; return a }, {})
+    saveHouse()
+  } finally { chest.close() }
+  if (got) log(`Took ${got} ${String(probe).replace(/_/g, ' ')} from my ${kind} chest`)
+  return got
 }
 // ---------- spare gear in the chest ----------
 // 'spare' puts a spare kit in the house chest: a stone pickaxe and a stone axe (made from 6 cobblestone),
@@ -4675,12 +4828,17 @@ const commands = {
     if (job === j) job = null
   },
   light: (who) => commands.torches(who),
+  storage: async (who) => {
+    const j = newJob('storage'); j.who = who
+    try { await buildStorage(j) } catch (e) { if (!j.cancelled) bot.chat(`I couldn't build my storage: ${e.message}.`) }
+    if (job === j) job = null
+  },
   store: async (who) => {
     const j = newJob('store')
     j.who = who
     bot.chat('Putting my things in my chest.')
     try {
-      const n = await storeInChest(j)
+      const n = await storeSorted(j)
       if (!j.cancelled) bot.chat(n > 0 ? `Done! I put ${n} things in my chest.` : 'Done! I had nothing to put away.')
     } catch (e) { if (!j.cancelled) bot.chat(`I couldn't put things away: ${e.message}.`) }
     if (job === j) job = null
@@ -4876,7 +5034,8 @@ const LIVE_WHY = {
   wood: ['Fewer than 8 logs', 'ไม้เหลือไม่ถึง 8 ท่อน'],
   iron: ['No iron pickaxe yet', 'ยังไม่มีพลั่วเหล็ก'],
   armour: ['Not wearing full armour', 'ยังใส่เกราะไม่ครบ'],
-  store: ['Pack is full: storing in the chest', 'ของเต็มตัว: เก็บเข้าหีบ'],
+  store: ['Putting away what it does not need right now', 'เก็บของที่ยังไม่ใช้เข้าหีบ'],
+  storage: ['No storage chests yet: building them', 'ยังไม่มีหีบเก็บของ: กำลังสร้าง'],
   plant: ['Planting trees for later', 'ปลูกต้นไม้ไว้ใช้ทีหลัง']
 }
 function nextLiveJob2 () {
@@ -4892,7 +5051,8 @@ function nextLiveJob2 () {
     pickIf('wood', countItem(/_log$/) < 8, ['get', ['wood', '16']]) ||
     pickIf('iron', pick && bot.health >= 12 && !bot.entity.isInWater && !hasItem('iron_pickaxe'), ['iron', []]) ||
     pickIf('armour', hasItem('iron_pickaxe') && bot.health >= 12 && !bot.entity.isInWater && armour < 4, ['armour', []]) ||
-    pickIf('store', bot.inventory.emptySlotCount() < 8, ['store', []])
+    pickIf('storage', house && house.built && !storageBuilt() && !!weapon(), ['storage', []]) ||
+    pickIf('store', bot.inventory.emptySlotCount() < 8 || (storageBuilt() && storableCount() >= 12), ['store', []])
   if (next) return next
   // nothing it needs (or all waiting): wood for later, or trees planted (taking turns)
   liveStep++
@@ -4964,7 +5124,7 @@ bot.once('spawn', () => {
         events,
         memory: memory.summary(),
         live: { on: living, pick: lastLivePick, why: lastLivePick ? (LIVE_WHY[lastLivePick.key] || [lastLivePick.key, lastLivePick.key]) : null },
-        plot: { house: !!(house && house.built), chests: !!(house && house.chests && house.chests.length >= 4), inventoryRule: !!(house && house.inventoryRule), mine: !!(house && house.mine), farm: !!(house && house.farmPlot), pen: !!(house && house.pen), paths: !!(house && house.paths), lit: !!(house && house.lit) },
+        plot: { house: !!(house && house.built), chests: storageBuilt(), chestKnown: (house && house.chestKnown) || null, inventoryRule: storageBuilt(), mine: !!(house && house.mine), farm: !!(house && house.farmPlot), pen: !!(house && house.pen), paths: !!(house && house.paths), lit: !!(house && house.lit) },
         deathsToday: memory.deathsSince(Date.now() - 24 * 3600 * 1000),
         tuning: { table: tuner.table(), recent: tuner.recent(10) }
       }
