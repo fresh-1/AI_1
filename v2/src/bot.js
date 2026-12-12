@@ -4391,11 +4391,19 @@ function setLiving (on) {
   living = on
   try { if (on) require('fs').writeFileSync(LIVE_FILE, String(Date.now())); else require('fs').unlinkSync(LIVE_FILE) } catch (e) {}
 }
+const liveTries = new Map() // job -> times picked lately (a job that keeps failing waits 20 min)
+function liveWants (key) {
+  const t = (liveTries.get(key) || []).filter((x) => Date.now() - x < 15 * 60000)
+  liveTries.set(key, t)
+  return t.length < 3 || Date.now() - t[t.length - 1] > 20 * 60000
+}
 function nextLiveJob () {
+  const pickIf = (key, ok, cmd) => { if (ok && liveWants(key)) { liveTries.get(key).push(Date.now()); return cmd } return null }
+  return pickIf('house', !house || !house.built, ['build', ['house']]) || pickIf('bed', house && house.built && !houseBed(), ['bed', []]) || nextLiveJob2()
+}
+function nextLiveJob2 () {
   const armour = [5, 6, 7, 8].filter((k) => bot.inventory.slots[k]).length
   const pick = countItem(/^(stone|iron|diamond)_pickaxe$/)
-  if (!house || !house.built) return ['build', ['house']]
-  if (!houseBed()) return ['bed', []]
   if (cookedCount() + countItem(/^(bread|baked_potato|golden_carrot)$/) < 6) return ['get', ['food']]
   if (!pick || !weapon()) return ['make', ['tools']]
   if (countItem(/_log$/) < 8) return ['get', ['wood', '16']]
