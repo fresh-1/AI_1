@@ -4404,13 +4404,19 @@ function nextLiveJob () {
 function nextLiveJob2 () {
   const armour = [5, 6, 7, 8].filter((k) => bot.inventory.slots[k]).length
   const pick = countItem(/^(stone|iron|diamond)_pickaxe$/)
-  if (cookedCount() + countItem(/^(bread|baked_potato|golden_carrot)$/) < 6) return ['get', ['food']]
-  if (!pick || !weapon()) return ['make', ['tools']]
-  if (countItem(/_log$/) < 8) return ['get', ['wood', '16']]
-  if (!hasItem('iron_pickaxe')) return ['iron', []]
-  if (armour < 4) return ['armour', []]
-  if (bot.inventory.emptySlotCount() < 8) return ['store', []]
-  // nothing it needs: wood for later, or trees planted (taking turns)
+  const food = goodFood().reduce((a, i) => a + i.count, 0)
+  const canCook = houseFurnaceNear() || hasItem('furnace') || countItem('cobblestone') >= 8
+  // (every job goes through pickIf: one that it picked 3 times in 15 min waits 20 min)
+  const pickIf = (key, ok, cmd) => { if (ok && liveWants(key)) { liveTries.get(key).push(Date.now()); return cmd } return null }
+  const next = pickIf('food', food < 6, ['get', ['food']]) ||
+    pickIf('cook', rawFoodCount() >= 3 && canCook && cookedCount() < 8, ['cook', []]) ||
+    pickIf('tools', !pick || !weapon(), ['make', ['tools']]) ||
+    pickIf('wood', countItem(/_log$/) < 8, ['get', ['wood', '16']]) ||
+    pickIf('iron', !hasItem('iron_pickaxe'), ['iron', []]) ||
+    pickIf('armour', armour < 4, ['armour', []]) ||
+    pickIf('store', bot.inventory.emptySlotCount() < 8, ['store', []])
+  if (next) return next
+  // nothing it needs (or all waiting): wood for later, or trees planted (taking turns)
   liveStep++
   return liveStep % 3 === 0 ? ['plant', ['trees']] : ['get', ['wood', '16']]
 }
