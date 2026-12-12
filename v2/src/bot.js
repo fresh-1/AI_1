@@ -331,6 +331,7 @@ function startSafety () {
 
 // ---------- jobs: one at a time ----------
 let job = null // { name, cancelled }
+let doorWalking = 0 // >0: walking itself through a door or gate (the stuck check leaves it alone)
 let houseDigOK = 0 // >0: its own code is changing a part of its plot (floor, signs)
 function newJob (name) {
   if (survivalJob && (surviving === 'hunt' || surviving === 'items')) survivalJob.cancelled = true
@@ -698,6 +699,11 @@ async function swimAcross (target, j) {
 // target may be a function (for "come": where the player is now).
 async function goTo (where, j, range = 2, maxFails = 6, noDoors = false) {
   let fails = 0
+  if (!noDoors && farmBox() && farmBox().gate && where && where.x !== undefined) {
+    const f = farmBox(); const target = where.x >= f.x1 && where.x <= f.x2 && where.z >= f.z1 && where.z <= f.z2
+    if (farmInside() && !target) await farmGateWalk(j, false)
+    else if (!farmField() && target) await farmGateWalk(j, true)
+  }
   if (!noDoors && house && house.shed && where && where.x !== undefined) {
     const b = shedBox(); const target = where.x > b.x1 && where.x < b.x2 && where.z > b.z1 && where.z < b.z2
     if (inShed() && !target) await shedDoor(j, false)
@@ -1231,7 +1237,7 @@ async function climbUpInner (j, maxLevels, untilY) {
 // Stuck (not moving, no path): try the easy things first, the climb last.
 let unsticking = false
 async function getUnstuck (j) {
-  if (unsticking) return
+  if (unsticking || doorWalking) return
   unsticking = true
   try {
     bot.pathfinder.setGoal(null)
@@ -1239,6 +1245,7 @@ async function getUnstuck (j) {
     if (inWater() || inLava()) { await getOutOfLiquid(j); return }
     if (inHouse()) { log('Stuck in my house: going out the door'); await leaveHouse(j); return } // (it once climbed out through the roof)
     if (inShed()) { log('Stuck in my storage room: going out the door'); await shedDoor(j || { cancelled: false }, false); return }
+    if (farmInside()) { log('Stuck in my farm: going out the gate'); await farmGateWalk(j || { cancelled: false }, false); return }
     const me = feetPos()
     // Something in its head or feet (fallen sand/gravel): dig it out.
     for (const b of [at(me), at(me, 0, 1, 0)]) {
@@ -1921,6 +1928,7 @@ function houseBlock (p) {
   const f = house.farmPlot
   if (f && p.y === f.y + 1 && p.x >= f.x1 - 1 && p.x <= f.x2 + 1 && p.z >= f.z1 - 1 && p.z <= f.z2 + 1 && (p.x < f.x1 || p.x > f.x2 || p.z < f.z1 || p.z > f.z2)) return true
   if (f && f.water && p.x === f.water.x && p.z === f.water.z && p.y === f.y) return true
+  if (f && p.y === f.y && p.x >= f.x1 && p.x <= f.x2 && p.z >= f.z1 && p.z <= f.z2) return true // (the field itself)
   // the storage shed (walls, roof, door, chests, signs and the ground under it) once it is built
   const b = house.shed && shedBox()
   return !!(b && p.x >= b.x1 && p.x <= b.x2 && p.z >= b.z1 && p.z <= b.z2 && p.y >= house.y - 3 && p.y <= house.y + 3)
@@ -2061,13 +2069,67 @@ async function fenceRing (box, y, j) {
   if (hasItem(`${type}_fence_gate`)) { await goTo({ x: mid.x, y: mid.y, z: mid.z }, j, 2, 2).catch(() => {}); await placeAt(mid, `${type}_fence_gate`).catch(() => {}) }
   return { gate: { x: mid.x, y: mid.y, z: mid.z } }
 }
-// ---------- the wheat farm: 5 x 5 by a water block in the middle, fenced ----------
+// ---------- the wheat farm: 9 x 9 round one water block sunk in the middle, fenced ----------
+// Field x1..x1+8, z1..z1+8 at height y (farmland), water at the centre flush with the ground (every
+// tile within 4 blocks of it), a fence round the outside edge with a gate on the side facing the house
+// and torches on the corner posts. It works standing on the field and never jumps on it (jumping
+// tramples farmland back to dirt).
 const farmBox = () => house && house.farmPlot
 function farmCells () {
   const f = farmBox(); if (!f) return []
   const out = []
   for (let x = f.x1; x <= f.x2; x++) for (let z = f.z1; z <= f.z2; z++) if (!(x === f.water.x && z === f.water.z)) out.push(new Vec3(x, f.y, z))
   return out
+}
+function farmRing (f) {
+  const ring = []
+  for (let x = f.x1 - 1; x <= f.x2 + 1; x++) for (let z = f.z1 - 1; z <= f.z2 + 1; z++) if (x < f.x1 || x > f.x2 || z < f.z1 || z > f.z2) ring.push(new Vec3(x, f.y + 1, z))
+  return ring
+}
+function farmGate (f) {
+  const c = housePlan(house).center; const mx = (f.x1 + f.x2) / 2; const mz = (f.z1 + f.z2) / 2
+  const sides = [new Vec3(f.x1 - 1, f.y + 1, mz), new Vec3(f.x2 + 1, f.y + 1, mz), new Vec3(mx, f.y + 1, f.z1 - 1), new Vec3(mx, f.y + 1, f.z2 + 1)]
+  return sides.sort((a, b2) => a.distanceTo(c) - b2.distanceTo(c))[0]
+}
+const farmInside = () => {
+  const f = farmBox(); if (!f) return false
+  const p = feetPos(); const g = farmGate(f)
+  if (p.x === g.x && p.z === g.z) return true // (in the gateway counts as inside: it walks on out)
+  return p.x >= f.x1 && p.x <= f.x2 && p.z >= f.z1 && p.z <= f.z2
+}
+const farmField = () => { const f = farmBox(); if (!f) return false; const p = feetPos(); return p.x >= f.x1 && p.x <= f.x2 && p.z >= f.z1 && p.z <= f.z2 }
+// through the farm's gate by hand (the path-finder won't open it)
+async function farmGateWalk (j, goingIn) {
+  const f = farmBox(); const g = farmGate(f)
+  const outward = new Vec3(g.x < f.x1 ? -1 : g.x > f.x2 ? 1 : 0, 0, g.z < f.z1 ? -1 : g.z > f.z2 ? 1 : 0)
+  const outside = g.plus(outward); const inside = g.minus(outward)
+  doorWalking++
+  try {
+  for (let k = 0; k < 3 && (goingIn ? !farmField() : farmInside()) && !j.cancelled; k++) {
+    const from = goingIn ? outside : inside; const to = goingIn ? inside : outside
+    if (!goingIn) { bot.setControlState('jump', false) }
+    await goTo({ x: from.x, y: from.y, z: from.z }, j, 0, 2, true).catch(() => {})
+    const gb = bot.blockAt(g)
+    if (gb && /_fence_gate$/.test(gb.name) && String(gb.getProperties().open) !== 'true') { await bot.activateBlock(gb).catch(() => {}); await sleep(300) }
+    await bot.lookAt(to.offset(0.5, 1.6, 0.5), true)
+    bot.setControlState('forward', true)
+    await waitFor(() => { const p = feetPos(); return p.x === to.x && p.z === to.z }, 2500)
+    bot.setControlState('forward', false)
+  }
+  } finally { doorWalking-- }
+  const done = goingIn ? farmField() : !farmInside()
+  log(`Farm gate: ${goingIn ? 'in' : 'out'}${done ? '' : ' (failed)'}`)
+  const gb = bot.blockAt(g)
+  if (done && gb && /_fence_gate$/.test(gb.name) && String(gb.getProperties().open) === 'true') await bot.activateBlock(gb).catch(() => {}) // (shut behind it, once through)
+  return done
+}
+// walking on the field: no jumping, no parkour, no digging or placing (the farmland must stay)
+let farmMoves = null
+function onField (yes) {
+  if (yes) {
+    if (!farmMoves) { farmMoves = new Movements(bot); farmMoves.canDig = false; farmMoves.allow1by1towers = false; farmMoves.allowParkour = false; farmMoves.allowSprinting = false; farmMoves.maxDropDown = 0; farmMoves.scafoldingBlocks = [] }
+    bot.pathfinder.setMovements(farmMoves)
+  } else if (moves) bot.pathfinder.setMovements(moves)
 }
 async function getWaterBucket (j) {
   if (hasItem('water_bucket')) return true
@@ -2079,7 +2141,6 @@ async function getWaterBucket (j) {
     if (countItem('iron_ingot') < 3) throw new Error('I need 3 iron for a bucket')
     await withTable(j, async (t) => { await craftItem('bucket', 1, t) })
   }
-  // the nearest still water with air over it that it can stand next to
   const near = bot.findBlocks({ matching: (b) => b && b.name === 'water' && b.metadata === 0, maxDistance: 48, count: 80 })
     .filter((p) => (bot.blockAt(p.offset(0, 1, 0)) || {}).name === 'air').sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position))
   for (const p of near.slice(0, 6)) {
@@ -2095,92 +2156,224 @@ async function getWaterBucket (j) {
   }
   return hasItem('water_bucket')
 }
-async function getSeeds (want, j) {
+async function getSeeds (want, j, maxMs = 180000) {
   if (countItem('wheat_seeds') < want) await takeFromStorage('wheat_seeds', want, j).catch(() => {})
-  const started = Date.now()
-  while (countItem('wheat_seeds') < want && Date.now() - started < 120000 && !j.cancelled) {
-    const g = bot.findBlock({ matching: (b) => b && /^(short_grass|tall_grass|grass)$/.test(b.name), maxDistance: 32 })
+  const started = Date.now(); const tried = new Set()
+  // (only grass within 32 blocks of its farm, or home: it doesn't wander off)
+  const f = farmBox(); const home = f ? new Vec3(f.water.x, f.y, f.water.z) : housePlan(house).center
+  while (countItem('wheat_seeds') < want && Date.now() - started < maxMs && !j.cancelled) {
+    if (bot.entity.position.distanceTo(home) > 52) await goTo({ x: home.x, y: home.y + 1, z: home.z }, j, 6, 2).catch(() => {})
+    const g = bot.findBlock({ matching: (b) => b && /^(short_grass|tall_grass|grass|fern)$/.test(b.name), maxDistance: 48, useExtraInfo: (b) => !tried.has(b.position.toString()) && b.position.distanceTo(home) <= 48 && !(f && b.position.x >= f.x1 - 1 && b.position.x <= f.x2 + 1 && b.position.z >= f.z1 - 1 && b.position.z <= f.z2 + 1 && false) })
     if (!g) break
+    tried.add(g.position.toString())
     if (bot.entity.position.distanceTo(g.position) > 4) await goTo({ x: g.position.x, y: g.position.y, z: g.position.z }, j, 2, 2).catch(() => {})
     await bot.dig(bot.blockAt(g.position), true).catch(() => {})
-    await pickUpItems(g.position, j, 4)
+    if (tried.size % 6 === 0) await pickUpItems(g.position, j, 6)
   }
+  await pickUpItems(bot.entity.position, j, 6)
   return countItem('wheat_seeds')
 }
-// till and sow the farm from outside its fence (it reaches 4 blocks: from each side it does the near half)
+// the water at the centre: a hole one deep, the source poured into it (flush, nothing over it)
+async function sinkWater (f, j) {
+  const w = new Vec3(f.water.x, f.y, f.water.z)
+  if ((bot.blockAt(w) || {}).name === 'water' && (bot.blockAt(w) || {}).metadata === 0) return true
+  await goTo({ x: w.x, y: w.y + 1, z: w.z - 2 }, j, 0, 2).catch(() => {})
+  houseDigOK++
+  try {
+    for (const q of [w.offset(0, 2, 0), w.offset(0, 1, 0), w]) { const b = bot.blockAt(q); if (b && b.name !== 'air' && !isWater(b) && b.diggable) { await holdBestToolFor(b).catch(() => {}); await bot.dig(b, true).catch(() => {}) } }
+  } finally { houseDigOK-- }
+  if (!solid(bot.blockAt(w.offset(0, -1, 0)))) await placeAt(w.offset(0, -1, 0), hasItem('dirt') ? 'dirt' : 'cobblestone').catch(() => {})
+  const wb = bot.inventory.items().find((i) => i.name === 'water_bucket'); if (!wb) { log('No water bucket for the farm'); return false }
+  await bot.equip(wb, 'hand').catch(() => {})
+  await bot.lookAt(w.offset(0.5, 0.05, 0.5), true)
+  await bot.activateBlock(bot.blockAt(w.offset(0, -1, 0)), new Vec3(0, 1, 0)).catch(() => {})
+  if (!(await waitFor(() => (bot.blockAt(w) || {}).name === 'water', 1500))) {
+    // closer, looking straight down into the hole
+    await goTo({ x: w.x, y: w.y + 1, z: w.z - 1 }, j, 0, 2, true).catch(() => {})
+    await bot.lookAt(w.offset(0.5, 0.1, 0.5), true)
+    bot.activateItem(); await sleep(300); bot.deactivateItem()
+    await waitFor(() => (bot.blockAt(w) || {}).name === 'water', 1500)
+  }
+  await sleep(600)
+  // any water that ended up on top: take it back up
+  const up = bot.blockAt(w.offset(0, 1, 0))
+  if (up && up.name === 'water' && hasItem('bucket')) { await bot.equip(bot.inventory.items().find((i) => i.name === 'bucket'), 'hand').catch(() => {}); await bot.lookAt(w.offset(0.5, 1.5, 0.5), true); bot.activateItem(); await sleep(300); bot.deactivateItem() }
+  return (bot.blockAt(w) || {}).name === 'water'
+}
+// what it could do on the field right now (it goes in only if there is something)
+function farmWork (c) {
+  const b = bot.blockAt(c); const up = bot.blockAt(c.offset(0, 1, 0))
+  if (!b || !up) return false
+  if (/grass_block|^dirt$|dirt_path/.test(b.name)) return bot.inventory.items().some((i) => /_hoe$/.test(i.name))
+  if (b.name !== 'farmland') return false
+  if (up.name === 'wheat') return Number(up.getProperties().age) === 7
+  if (up.name === 'air') return hasItem('wheat_seeds')
+  return /short_grass|fern/.test(up.name)
+}
+// walking on the field by hand: straight, slow, never jumping (jumping tramples farmland); round the
+// ring of stands, never across the water in the middle
+async function fieldWalk (to, j) {
+  const target = to.offset(0.5, 0, 0.5)
+  bot.setControlState('jump', false); bot.setControlState('sprint', false)
+  const t0 = Date.now()
+  while (!j.cancelled && Date.now() - t0 < 5000) {
+    const d = Math.hypot(bot.entity.position.x - target.x, bot.entity.position.z - target.z)
+    if (d < 0.35) break
+    await bot.lookAt(new Vec3(target.x, bot.entity.position.y + 1.6, target.z), true)
+    bot.setControlState('forward', true)
+    await sleep(50)
+  }
+  bot.setControlState('forward', false)
+  await sleep(150)
+}
+// till, sow and harvest every tile in one visit: in once, round the 8 stands (each tile within reach
+// of one), out once
 async function tendFarm (j) {
   const f = farmBox(); if (!f) return 0
+  if (!farmCells().some(farmWork)) { log('Nothing to do on my farm right now'); return 0 }
+  if (!farmField()) await farmGateWalk(j, true)
+  if (!farmField()) { log("Couldn't get into my farm"); return 0 }
   let n = 0
-  const sides = [new Vec3(f.x1 - 2, f.y + 1, f.water.z), new Vec3(f.x2 + 2, f.y + 1, f.water.z), new Vec3(f.water.x, f.y + 1, f.z1 - 2), new Vec3(f.water.x, f.y + 1, f.z2 + 2)]
-  for (const st of sides) {
-    if (j.cancelled) break
-    const near = farmCells().filter((c) => c.distanceTo(st) <= 4.3)
-    const work = near.filter((c) => { const b = bot.blockAt(c); const up = bot.blockAt(c.offset(0, 1, 0)); return b && (/grass_block|^dirt$/.test(b.name) || (b.name === 'farmland' && up && (up.name === 'air' || (up.name === 'wheat' && up.getProperties().age === 7)))) })
-    if (!work.length) continue
-    await goTo({ x: st.x, y: st.y, z: st.z }, j, 1, 2).catch(() => {})
-    for (const c of work) {
+  doorWalking++ // (the stuck check leaves it alone while it walks the field by hand)
+  try {
+    const cx = f.water.x; const cz = f.water.z
+    const ring = [[-3, -3], [0, -3], [3, -3], [3, 0], [3, 3], [0, 3], [-3, 3], [-3, 0]].map(([dx, dz]) => new Vec3(cx + dx, f.y + 1, cz + dz))
+    // start at the stand nearest where it came in
+    const me = feetPos(); let k0 = 0
+    ring.forEach((st, k) => { if (st.distanceTo(me) < ring[k0].distanceTo(me)) k0 = k })
+    const order = ring.slice(k0).concat(ring.slice(0, k0))
+    const done = new Set()
+    for (const st of order) {
       if (j.cancelled) break
-      const up = bot.blockAt(c.offset(0, 1, 0))
-      if (up && up.name === 'wheat' && up.getProperties().age === 7) { await bot.dig(up, true).catch(() => {}); await sleep(200) }
-      let b = bot.blockAt(c)
-      if (/grass_block|^dirt$/.test(b.name)) {
-        const hoe = bot.inventory.items().find((i) => /_hoe$/.test(i.name)); if (!hoe) break
-        await bot.equip(hoe, 'hand').catch(() => {}); await bot.lookAt(c.offset(0.5, 1, 0.5), true)
-        await bot.activateBlock(b, new Vec3(0, 1, 0)).catch(() => {})
-        await waitFor(() => (bot.blockAt(c) || {}).name === 'farmland', 1000)
+      const work = farmCells().filter((c) => !done.has(c.toString()) && Math.abs(c.x - st.x) <= 2 && Math.abs(c.z - st.z) <= 2 && farmWork(c))
+      // (walk on to the next stand even with nothing here: it never crosses the middle)
+      await fieldWalk(st, j)
+      for (const c of work) {
+        if (j.cancelled) break
+        done.add(c.toString())
+        let up = bot.blockAt(c.offset(0, 1, 0))
+        if (up && (/short_grass|fern/.test(up.name) || (up.name === 'wheat' && Number(up.getProperties().age) === 7))) { await bot.dig(up, true).catch(() => {}); await sleep(120) }
+        let b = bot.blockAt(c)
+        if (/grass_block|^dirt$|dirt_path/.test(b.name)) {
+          const hoe = bot.inventory.items().find((i) => /_hoe$/.test(i.name))
+          if (hoe) {
+            await bot.equip(hoe, 'hand').catch(() => {}); await bot.lookAt(c.offset(0.5, 1, 0.5), true)
+            await bot.activateBlock(b, new Vec3(0, 1, 0)).catch(() => {})
+            await waitFor(() => (bot.blockAt(c) || {}).name === 'farmland', 1000)
+          }
+        }
+        b = bot.blockAt(c); up = bot.blockAt(c.offset(0, 1, 0))
+        const seeds = bot.inventory.items().find((i) => i.name === 'wheat_seeds')
+        if (b && b.name === 'farmland' && seeds && up && up.name === 'air') {
+          await bot.equip(seeds, 'hand').catch(() => {}); await bot.lookAt(c.offset(0.5, 1, 0.5), true)
+          await bot.activateBlock(b, new Vec3(0, 1, 0)).catch(() => {})
+          if (await waitFor(() => (bot.blockAt(c.offset(0, 1, 0)) || {}).name === 'wheat', 1000)) n++
+        }
       }
-      b = bot.blockAt(c)
-      const seeds = bot.inventory.items().find((i) => i.name === 'wheat_seeds')
-      if (b && b.name === 'farmland' && seeds && (bot.blockAt(c.offset(0, 1, 0)) || {}).name === 'air') {
-        await bot.equip(seeds, 'hand').catch(() => {}); await bot.lookAt(c.offset(0.5, 1, 0.5), true)
-        await bot.activateBlock(b, new Vec3(0, 1, 0)).catch(() => {})
-        if (await waitFor(() => (bot.blockAt(c.offset(0, 1, 0)) || {}).name === 'wheat', 1000)) n++
-      }
+      // pick up what fell here (wheat, seeds) by stepping over the near tiles
+      for (const e of Object.values(bot.entities).filter((e) => e.name === 'item' && e.position.distanceTo(st) < 3)) { if (j.cancelled) break; await fieldWalk(e.position.floored(), j) }
+      if (work.length) await fieldWalk(st, j)
     }
-    await pickUpItems(st, j, 6)
-  }
+    // back to the stand by the gate, then out
+    const g = farmGate(f); const inside = g.minus(new Vec3(g.x < f.x1 ? -1 : g.x > f.x2 ? 1 : 0, 0, g.z < f.z1 ? -1 : g.z > f.z2 ? 1 : 0))
+    let near = ring[0]; for (const st of ring) if (st.distanceTo(inside) < near.distanceTo(inside)) near = st
+    const kNear = ring.indexOf(near); const kNow = ring.findIndex((st) => st.distanceTo(feetPos()) < 1.5)
+    if (kNow >= 0) { let k = kNow; const step = ((kNear - kNow + 8) % 8) <= 4 ? 1 : 7; while (k !== kNear && !j.cancelled) { k = (k + step) % 8; await fieldWalk(ring[k], j) } }
+    await fieldWalk(inside, j)
+  } finally { doorWalking-- }
+  await farmGateWalk(j, false)
   return n
 }
-const ripeWheat = () => farmCells().filter((c) => { const u = bot.blockAt(c.offset(0, 1, 0)); return u && u.name === 'wheat' && u.getProperties().age === 7 }).length
+const ripeWheat = () => farmCells().filter((c) => { const u = bot.blockAt(c.offset(0, 1, 0)); return u && u.name === 'wheat' && Number(u.getProperties().age) === 7 }).length
 const bareFarmland = () => farmCells().filter((c) => { const b = bot.blockAt(c); const u = bot.blockAt(c.offset(0, 1, 0)); return b && b.name === 'farmland' && u && u.name === 'air' }).length
 async function buildFarm (j) {
   if (!house || !house.built) throw new Error('I have no house yet')
   let f = farmBox()
   if (!f) {
-    const site = pickSite(5, 5)
+    const site = pickSite(11, 11) // (the field and its fence)
     if (!site) throw new Error("I couldn't find flat dry ground for a farm near my house")
-    f = { ...site.box, y: site.y, water: { x: site.box.x1 + 2, y: site.y, z: site.box.z1 + 2 } }
+    const x1 = site.box.x1 + 1; const z1 = site.box.z1 + 1
+    f = { x1, x2: x1 + 8, z1, z2: z1 + 8, y: site.y, water: { x: x1 + 4, y: site.y, z: z1 + 4 } }
   }
-  bot.chat(`Making a wheat farm at ${f.x1 + 2} ${f.y} ${f.z1 + 2}.`)
-  // things first: a hoe, seeds, a bucket of water
+  bot.chat(`Making a wheat farm (9 x 9 round a water block) at ${f.water.x} ${f.y} ${f.water.z}.`)
+  const type = house.type
+  // things first: a hoe, seeds, a bucket of water, wood for 40 fences, a gate
   if (!bot.inventory.items().some((i) => /_hoe$/.test(i.name))) {
     if (countItem(/_planks$/) < 2) { await takeFromStorage(/_log$/, 2, j).catch(() => {}); await makePlanks(4).catch(() => {}) }
     await makeSticks(2).catch(() => {})
     const kind = countItem('cobblestone') >= 2 ? 'stone_hoe' : `${(bot.inventory.items().find((i) => /_planks$/.test(i.name)) || { name: 'oak_planks' }).name.replace(/_planks$/, '')}_hoe`
     await withTable(j, async (t) => { await craftItem(kind, 1, t) })
   }
-  await getSeeds(8, j)
+  const wcell = bot.blockAt(new Vec3(f.water.x, f.y, f.water.z))
+  if (!(wcell && wcell.name === 'water') && !(await getWaterBucket(j).catch((e) => { log(`Water: ${e.message}`); return false }))) throw new Error("I couldn't get a bucket of water")
   if (j.cancelled) return false
-  if (!(await getWaterBucket(j).catch((e) => { log(`Water: ${e.message}`); return false }))) throw new Error("I couldn't get a bucket of water")
-  // clear and level a 7 x 7 (the farm and its fence)
-  await prepareSite({ x1: f.x1 - 1, x2: f.x2 + 1, z1: f.z1 - 1, z2: f.z2 + 1 }, f.y, j)
-  if (j.cancelled) return false
-  // water in the middle
-  const w = new Vec3(f.water.x, f.y, f.water.z)
-  if ((bot.blockAt(w) || {}).name !== 'water') {
-    await goTo({ x: w.x, y: w.y + 1, z: w.z - 2 }, j, 1, 2).catch(() => {})
-    const b = bot.blockAt(w); if (b && b.boundingBox === 'block') await bot.dig(b, true).catch(() => {})
-    await bot.equip(bot.inventory.items().find((i) => i.name === 'water_bucket'), 'hand').catch(() => {})
-    await bot.lookAt(w.offset(0.5, 0.1, 0.5), true)
-    await bot.activateBlock(bot.blockAt(w.offset(0, -1, 0)), new Vec3(0, 1, 0)).catch(() => {})
-    if (!(await waitFor(() => (bot.blockAt(w) || {}).name === 'water', 1500))) { bot.activateItem(); await sleep(300); bot.deactivateItem() }
+  const ring = farmRing(f); const gate = farmGate(f)
+  const posts = ring.filter((p) => !p.equals(gate))
+  const fencesNeed = posts.filter((p) => !/_fence$/.test((bot.blockAt(p) || {}).name || '')).length
+  const crafts = Math.ceil(Math.max(0, fencesNeed - countItem(`${type}_fence`)) / 3)
+  const planksNeed = crafts * 4 + 2 + 4 // (+ gate, + spare)
+  const sticksNeed = crafts * 2 + 4 + 2
+  const totalPlanks = planksNeed + Math.ceil(Math.max(0, sticksNeed - countItem('stick')) / 4) * 2
+  if (countItem(`${type}_planks`) < totalPlanks) {
+    await takeFromStorage(`${type}_log`, Math.ceil(totalPlanks / 4) + 1, j).catch(() => {})
+    if (countItem(`${type}_log`) * 4 + countItem(`${type}_planks`) < totalPlanks) await getWood(Math.ceil((totalPlanks - countItem(`${type}_planks`)) / 4) - countItem(`${type}_log`) + 2, j)
+    await makePlanksOf(type, totalPlanks).catch((e) => log(`Planks: ${e.message}`))
   }
+  if (j.cancelled) return false
+  await makeSticks(sticksNeed).catch(() => {})
+  await withTable(j, async (t) => {
+    while (countItem(`${type}_fence`) < fencesNeed) { const b = countItem(`${type}_fence`); await craftItem(`${type}_fence`, 1, t).catch(() => {}); if (countItem(`${type}_fence`) <= b) break }
+    if (!hasItem(`${type}_fence_gate`) && !/_fence_gate$/.test((bot.blockAt(gate) || {}).name || '')) await craftItem(`${type}_fence_gate`, 1, t).catch(() => {})
+  })
+  if (countItem('torch') < 4) await makeTorches(j, 4).catch(() => {})
+  if (!hasItem('wheat_seeds')) await takeFromStorage('wheat_seeds', 64, j).catch(() => {})
+  // clear and level the field, its fence line and one block round it (the first time)
+  if (!house.farmPlot) await prepareSite({ x1: f.x1 - 1, x2: f.x2 + 1, z1: f.z1 - 1, z2: f.z2 + 1 }, f.y, j)
+  if (j.cancelled) return false
   house.farmPlot = f; saveHouse()
-  // fence first (so nothing tramples it), then till and sow from outside
-  const ring = await fenceRing(f, f.y, j)
-  if (ring) { house.farmPlot.gate = ring.gate; saveHouse() }
+  bot.chat('Sinking the water in the middle of my farm.')
+  if (!(await sinkWater(f, j))) log('The farm water did not go in')
+  // the fence, from inside the field (the gate last, then out through it)
+  bot.chat('Fencing my farm.')
+  onField(true)
+  try {
+    for (const p of posts.sort((a, b) => Math.atan2(a.z - f.water.z, a.x - f.water.x) - Math.atan2(b.z - f.water.z, b.x - f.water.x))) {
+      if (j.cancelled) break
+      if (/_fence$/.test((bot.blockAt(p) || {}).name || '')) continue
+      const st = new Vec3(Math.min(Math.max(p.x, f.x1), f.x2), f.y + 1, Math.min(Math.max(p.z, f.z1), f.z2))
+      if (bot.entity.position.distanceTo(p.offset(0.5, 0.5, 0.5)) > 3.5) await goTo({ x: st.x, y: st.y, z: st.z }, j, 1, 2, true).catch(() => {})
+      await placeAt(p, `${type}_fence`).catch(() => {})
+    }
+  } finally { onField(false) }
+  const inside = gate.minus(new Vec3(gate.x < f.x1 ? -1 : gate.x > f.x2 ? 1 : 0, 0, gate.z < f.z1 ? -1 : gate.z > f.z2 ? 1 : 0))
+  // the gate from outside (it can't climb the fence: walk round to it is the path-finder's job, so it
+  // places the gate from inside and walks out through it)
+  if (hasItem(`${type}_fence_gate`)) { await goTo({ x: inside.x, y: inside.y, z: inside.z }, j, 0, 2, true).catch(() => {}); await placeAt(gate, `${type}_fence_gate`).catch(() => {}) }
+  house.farmPlot.gate = { x: gate.x, y: gate.y, z: gate.z }; saveHouse()
+  // torches on the corner posts
+  for (const [x, z] of [[f.x1 - 1, f.z1 - 1], [f.x2 + 1, f.z1 - 1], [f.x1 - 1, f.z2 + 1], [f.x2 + 1, f.z2 + 1]]) {
+    if (j.cancelled || !countItem('torch')) break
+    const t = new Vec3(x, f.y + 2, z)
+    if (TORCH.test((bot.blockAt(t) || {}).name || '')) continue
+    const st = new Vec3(Math.min(Math.max(x, f.x1), f.x2), f.y + 1, Math.min(Math.max(z, f.z1), f.z2))
+    if (!farmField()) await farmGateWalk(j, true)
+    onField(true); try { await goTo({ x: st.x, y: st.y, z: st.z }, j, 0, 2, true).catch(() => {}) } finally { onField(false) }
+    await placeTorch(t).catch(() => {})
+  }
+  // seeds: what it has and what grass round about gives (the rest of the field fills as wheat gives more seeds)
+  if (farmInside()) await farmGateWalk(j, false)
+  const holes = farmCells().filter((c) => { const b = bot.blockAt(c); return b && b.boundingBox === 'empty' && !isWater(b) })
+  if (holes.length) {
+    if (!farmField()) await farmGateWalk(j, true)
+    onField(true)
+    try { for (const c of holes) { if (j.cancelled) break; await goTo({ x: c.x, y: c.y + 1, z: c.z }, j, 2, 2, true).catch(() => {}); await placeAt(c, hasItem('dirt') ? 'dirt' : 'cobblestone').catch(() => {}) } } finally { onField(false) }
+  }
+  if (farmInside()) await farmGateWalk(j, false)
+  bot.chat('Getting wheat seeds from the grass.')
+  await getSeeds(80, j)
   const sown = await tendFarm(j)
-  bot.chat(`Farm done at ${f.x1}..${f.x2} ${f.z1}..${f.z2}: ${sown} wheat planted round a water block, fenced in.`)
+  const tiles = farmCells().filter((c) => (bot.blockAt(c) || {}).name === 'farmland').length
+  bot.chat(`Farm done at ${f.x1} ${f.z1} to ${f.x2} ${f.z2}: ${tiles} farmland round the water, ${sown} planted, fenced with a gate.`)
   return true
 }
 // planks under the room (the aisle and under the chests): each cell from another aisle cell
@@ -2866,6 +3059,8 @@ const inShedRoom = () => { if (!house || !house.shed) return false; const b = sh
 async function shedDoor (j, goingIn) {
   const door = shedPlan().door
   const outside = door.offset(0, 0, -1); const inside = door.offset(0, 0, 1)
+  doorWalking++
+  try {
   for (let k = 0; k < 3 && (goingIn ? !inShedRoom() : inShed()) && !j.cancelled; k++) {
     const from = goingIn ? outside : inside; const to = goingIn ? inside : outside
     await goTo({ x: from.x, y: from.y, z: from.z }, j, 0, 2, true).catch(() => {})
@@ -2876,6 +3071,7 @@ async function shedDoor (j, goingIn) {
     await waitFor(() => goingIn ? bot.entity.position.z > door.z + 1.1 : bot.entity.position.z < door.z - 0.4, 2500)
     bot.setControlState('forward', false)
   }
+  } finally { doorWalking-- }
   const d = bot.blockAt(door)
   const clear = goingIn ? inShedRoom() : !inShed()
   if (clear && d && /_door$/.test(d.name) && String(d.getProperties().open) === 'true') await bot.activateBlock(d).catch(() => {}) // (shut behind it, once through)
@@ -3692,7 +3888,8 @@ async function placeTorch (p) {
   if (cur.boundingBox !== 'empty' || isWater(cur) || isLava(cur)) return false
   for (const [dx, dy, dz] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]) {
     const ref = bot.blockAt(p.offset(dx, dy, dz))
-    if (!solid(ref) || /_door$|chest|crafting_table|_bed$|furnace|_fence|leaves|glass/.test(ref.name)) continue
+    const onPost = dy === -1 && ref && /_fence$|_wall$/.test(ref.name) // (a torch can stand on top of a fence post)
+    if (!onPost && (!solid(ref) || /_door$|chest|crafting_table|_bed$|furnace|_fence|leaves|glass/.test(ref.name))) continue
     const it = bot.inventory.items().find((i) => i.name === 'torch')
     if (!it) return false
     handsBusy++
@@ -3744,7 +3941,7 @@ async function cookJob (j, quiet = false) {
 // blocks and wood it uses all the time. Everything else goes into the chest in its house.
 const KEEP = [
   [/_(pickaxe|axe|sword|shovel|hoe)$|^shield$|^bow$|^water_bucket$|_(helmet|chestplate|leggings|boots)$|^crafting_table$|^shears$|^flint_and_steel$|^bucket$|_bed$/, Infinity],
-  [/_sapling$/, Infinity], [/^(coal|charcoal)$/, 16], [/^(arrow|spectral_arrow)$/, Infinity], [/^(string|feather|flint)$/, 16], [/_log$/, 8], [/_planks$/, 16], [/^stick$/, 8], [/^(cobblestone|cobbled_deepslate|dirt)$/, 32], [/^torch$/, Infinity]
+  [/_sapling$/, Infinity], [/^wheat_seeds$/, Infinity], [/^(coal|charcoal)$/, 16], [/^(arrow|spectral_arrow)$/, Infinity], [/^(string|feather|flint)$/, 16], [/_log$/, 8], [/_planks$/, 16], [/^stick$/, 8], [/^(cobblestone|cobbled_deepslate|dirt)$/, 32], [/^torch$/, Infinity]
 ]
 // how many things it carries that it would put away
 function storableCount () {
@@ -5244,8 +5441,15 @@ const commands = {
   farm: async (who) => {
     const j = newJob('wheat'); j.who = who
     try {
-      if (!house || !house.farmPlot) await buildFarm(j)
-      else { bot.chat('Looking after my farm.'); await getSeeds(Math.min(8, bareFarmland()), j); const n = await tendFarm(j); bot.chat(`Farm: ${n} wheat planted (${ripeWheat()} ripe left).`) }
+      const f = house && house.farmPlot
+      const whole = f && (bot.blockAt(new Vec3(f.water.x, f.y, f.water.z)) || {}).name === 'water' && farmRing(f).every((q) => /_fence/.test((bot.blockAt(q) || {}).name || '')) && farmCells().every((c) => (bot.blockAt(c) || {}).name === 'farmland')
+      if (!whole) await buildFarm(j)
+      else {
+        // seeds first (enough for every bare tile), then one visit
+        if (bareFarmland() > countItem('wheat_seeds')) await getSeeds(bareFarmland(), j, 90000)
+        if (!farmCells().some(farmWork)) bot.chat(bareFarmland() && !hasItem('wheat_seeds') ? "My farm needs seeds and I couldn't find any grass for them." : 'My farm is all planted; nothing is ripe yet.')
+        else { bot.chat('Looking after my farm.'); const r = ripeWheat(); const n = await tendFarm(j); bot.chat(`Farm: harvested ${r}, planted ${n} (${bareFarmland()} bare tiles left).`) }
+      }
       if (countItem('wheat') >= 3 && !j.cancelled) await withTable(j, async (t) => { while (countItem('wheat') >= 3) { const b = countItem('bread'); await craftItem('bread', 1, t).catch(() => {}); if (countItem('bread') <= b) break } })
     } catch (e) { if (!j.cancelled) bot.chat(`I couldn't make my farm: ${e.message}.`) }
     if (job === j) job = null
@@ -5482,7 +5686,7 @@ function nextLiveJob2 () {
     pickIf('armour', hasItem('iron_pickaxe') && bot.health >= 12 && !bot.entity.isInWater && armour < 4, ['armour', []]) ||
     pickIf('storage', house && house.built && (!storageBuilt() || !house.shed || shedNeedsWork()) && !!weapon(), ['storage', []]) ||
     pickIf('farm', house && house.shed && !house.farmPlot && !!weapon(), ['farm', []]) ||
-    pickIf('harvest', house && house.farmPlot && (ripeWheat() >= 6 || (bareFarmland() >= 4 && countItem('wheat_seeds') >= 4)), ['farm', []]) ||
+    pickIf('harvest', house && house.farmPlot && (ripeWheat() >= 6 || (bareFarmland() >= 4 && countItem('wheat_seeds') >= Math.min(4, bareFarmland()))), ['farm', []]) ||
     pickIf('store', bot.inventory.emptySlotCount() < 8 || (storageBuilt() && storableCount() >= 12), ['store', []])
   if (next) return next
   // nothing it needs (or all waiting): wood for later, or trees planted (taking turns)
