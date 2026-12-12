@@ -142,7 +142,7 @@ function makeMovements () {
   m.canDig = true // only when there's no other way: digging costs a lot (digCost)
   m.digCost = 10
   m.allowParkour = false // no running jumps over gaps (a short jump is a fall)
-  m.canOpenDoors = true // its own house has a door
+  m.canOpenDoors = false // (in this path-finder that means fence gates only: it walked into its farm and got stuck; doors and gates are done by hand)
   m.allow1by1towers = false // jump-and-place towers get refused on Paper; climbUp() does this carefully
   m.scafoldingBlocks = [] // no building while walking
   m.maxDropDown = MAX_DROP
@@ -161,6 +161,8 @@ function makeMovements () {
   m.exclusionAreasBreak.push((block) => (block && block.position && underPlayer(block.position)) ? 100 : 0)
   // Never break into something a player built (walls, houses) just to get past or to reach a tree.
   m.exclusionAreasBreak.push((block) => (block && BUILT.test(block.name || '')) ? Infinity : 0)
+  // (its wall, shed and farm: the pathfinder never plans through them: it would be refused and loop)
+  m.exclusionAreasBreak.push((block) => (block && block.position && house && house.wall && block.name !== 'air' && houseBlock(block.position)) ? Infinity : 0)
   // never dig into its own house (bed, chest, table, the floor and the ground under it)
   m.exclusionAreasBreak.push((block) => { const p = block && block.position; return (p && house && p.x >= house.x0 && p.x <= house.x0 + 4 && p.z >= house.z0 && p.z <= house.z0 + 4 && p.y >= house.y - 1 && p.y <= house.y + 4) ? Infinity : 0 })
   // Extra cost for each spot it would stand on.
@@ -331,6 +333,8 @@ function startSafety () {
 
 // ---------- jobs: one at a time ----------
 let job = null // { name, cancelled }
+let tidyWalking = 0 // >0: walks only (no digging or placing on the way)
+let homeFailedAt = 0 // when walking home for the night last failed
 let doorWalking = 0 // >0: walking itself through a door or gate (the stuck check leaves it alone)
 let houseDigOK = 0 // >0: its own code is changing a part of its plot (floor, signs)
 function newJob (name) {
@@ -699,6 +703,10 @@ async function swimAcross (target, j) {
 // target may be a function (for "come": where the player is now).
 async function goTo (where, j, range = 2, maxFails = 6, noDoors = false) {
   let fails = 0
+  if (!noDoors && house && house.wall && house.wall.cells && (!house.wall.building || /_door$/.test((bot.blockAt(new Vec3(house.wall.door.x, house.wall.doorY, house.wall.door.z)) || {}).name || '')) && where && where.x !== undefined) {
+    const tIn = inPlot(new Vec3(where.x, 0, where.z)); const meIn = inPlot(feetPos())
+    if (meIn !== tIn) await walkPlotDoor(j, tIn)
+  }
   if (!noDoors && farmBox() && farmBox().gate && where && where.x !== undefined) {
     const f = farmBox(); const target = where.x >= f.x1 && where.x <= f.x2 && where.z >= f.z1 && where.z <= f.z2
     if (farmInside() && !target) await farmGateWalk(j, false)
@@ -744,6 +752,8 @@ async function goTo (where, j, range = 2, maxFails = 6, noDoors = false) {
       fails = 0
     } catch (err) {
       if (j.cancelled) return false
+      // tidy work (the wall): no digging, no towers, no dirt steps: a spot it can't walk to is skipped
+      if (tidyWalking) return false
       // Target is up high (on a pillar, a ledge, out of a pit): build itself up with blocks
       // (break the block above, place a block below), then step over.
       const up = target.y !== null ? target.y - bot.entity.position.y : 0
@@ -813,6 +823,7 @@ async function digTunnel (me, sx, sz, j) {
       if (solid(b) && (!b.diggable || underPlayer(b.position))) return false
       // only natural rock and earth: never dig through something built (a wall of bricks, planks, a house)
       if (solid(b) && !NATURAL.test(b.name) && !/^(sand|red_sand|gravel|snow_block|netherrack|calcite|mud|packed_mud)$/.test(b.name)) return false
+      if (houseBlock(b.position)) return false // (its own wall, shed or farm)
     }
     if (falls(at(c, 0, 2, 0)) || isWater(at(c, 0, 2, 0)) || isLava(at(c, 0, 2, 0))) return false
     for (const [ax, az] of SIDES) {
@@ -1246,6 +1257,7 @@ async function getUnstuck (j) {
     if (inHouse()) { log('Stuck in my house: going out the door'); await leaveHouse(j); return } // (it once climbed out through the roof)
     if (inShed()) { log('Stuck in my storage room: going out the door'); await shedDoor(j || { cancelled: false }, false); return }
     if (farmInside()) { log('Stuck in my farm: going out the gate'); await farmGateWalk(j || { cancelled: false }, false); return }
+    if (house && house.wall && house.wall.door) { const d = wallDoor(); const me = feetPos(); if (me.x === d.x && me.z === d.z) { log('Stuck in my plot door: stepping through'); await walkPlotDoor(j || { cancelled: false }, true); return } }
     const me = feetPos()
     // Something in its head or feet (fallen sand/gravel): dig it out.
     for (const b of [at(me), at(me, 0, 1, 0)]) {
@@ -1924,6 +1936,8 @@ let digTimeSwapped = false
 function houseBlock (p) {
   if (!(house && house.built && p)) return false
   if (p.x >= house.x0 && p.x <= house.x0 + 4 && p.z >= house.z0 && p.z <= house.z0 + 4 && p.y >= house.y - 12 && p.y <= house.y + 4) return true
+  // the plot wall (and its door)
+  if (house.wall && house.wall.cells && onRing(null, p.x, p.z) && p.y >= house.y - 4 && p.y <= house.y + 10) return true
   // the farm's fence and water
   const f = house.farmPlot
   if (f && p.y === f.y + 1 && p.x >= f.x1 - 1 && p.x <= f.x2 + 1 && p.z >= f.z1 - 1 && p.z <= f.z2 + 1 && (p.x < f.x1 || p.x > f.x2 || p.z < f.z1 || p.z > f.z2)) return true
@@ -2068,6 +2082,505 @@ async function fenceRing (box, y, j) {
   }
   if (hasItem(`${type}_fence_gate`)) { await goTo({ x: mid.x, y: mid.y, z: mid.z }, j, 2, 2).catch(() => {}); await placeAt(mid, `${type}_fence_gate`).catch(() => {}) }
   return { gate: { x: mid.x, y: mid.y, z: mid.z } }
+}
+// ---------- personality and the wall round its plot ----------
+// Each bot has a personality in its base file (home.json: personality). It picks the look of its wall
+// from it: the same code, a different wall per bot.
+const PERSONALITIES = {
+  practical: { th: 'ใช้งานได้จริง', wall: 'cobblestone', post: 'cobblestone', postUp: 1, torchEvery: 6, why: 'plain cobblestone: strong, cheap, easy to mend' },
+  cosy: { th: 'อบอุ่น', wall: 'PLANKS', post: 'LOG', postUp: 1, torchEvery: 5, why: 'warm wood planks with log posts' },
+  proud: { th: 'ภูมิใจในตัวเอง', wall: 'cobblestone', post: 'LOG', postUp: 2, torchEvery: 4, why: 'stone with tall log towers at the corners and lots of light' },
+  tidy: { th: 'เป็นระเบียบ', wall: 'cobblestone', post: 'LOG', postUp: 1, torchEvery: 6, why: 'neat stone with a wooden post every few blocks' }
+}
+function personality () {
+  if (!house) return { name: 'practical', ...PERSONALITIES.practical }
+  if (!house.personality) { house.personality = { name: 'practical', words: ['practical', 'tidy', 'careful'] }; saveHouse() }
+  const name = PERSONALITIES[house.personality.name] ? house.personality.name : 'practical'
+  return { name, ...PERSONALITIES[name] }
+}
+function wallStyle () {
+  const pz = personality(); const t = house.type
+  const fix = (m) => m.replace('PLANKS', `${t}_planks`).replace('LOG', `${t}_log`)
+  return { ...pz, wall: fix(pz.wall), post: fix(pz.post) }
+}
+// ---------- the plot layout (planned first, saved in home.json: layout) ----------
+// A tidy grid round the house: one straight main path east-west in front of the house; the farm and
+// the animal pen in a row on the far side of it; the mine entrance at the foot of the hill (15+ blocks
+// from the house); short straight paths from the main path to each door and gate; the wall's door at
+// the end of the main path.
+function planLayout () {
+  const h = house; const zm = h.z0 - 4 // (main path: 4 north of the house front)
+  const f = h.farmPlot
+  const pen = h.pen || (f ? { x1: f.x2 + 3, x2: f.x2 + 9, z1: f.z1, z2: f.z1 + 6, y: f.y } : null)
+  const c = housePlan(h).center
+  // mine: on the far side of the main path, 15+ from the house, beside the pen
+  const mine = h.layout && h.layout.mine ? h.layout.mine : { x: (pen ? pen.x2 + 4 : h.x0 + 4), z: Math.round(c.z - 16) }
+  const spurs = []
+  const door = housePlan(h).door; spurs.push({ to: 'house', x: door.x, z1: zm, z2: door.z - 1 })
+  if (h.shed) { const d = shedPlan().door; spurs.push({ to: 'storage', x: d.x, z1: zm, z2: d.z - 1 }) }
+  if (f && f.gate) spurs.push({ to: 'farm', x: f.gate.x + 1, z1: f.gate.z, z2: zm })
+  if (pen) spurs.push({ to: 'pen', x: Math.round((pen.x1 + pen.x2) / 2), z1: pen.z2 + 2, z2: zm })
+  spurs.push({ to: 'mine', x: mine.x, z1: mine.z + 2, z2: zm })
+  h.layout = { mainPath: { z: zm, x1: f ? f.x1 - 1 : h.x0 - 10, x2: Math.max(h.x0 + 12, pen ? pen.x2 + 2 : 0) }, pen, mine, spurs, t: Date.now() }
+  saveHouse()
+  return h.layout
+}
+// ---------- the wall: round the land it can use ----------
+// The land inside: from the house, every column whose ground is near the plot's height (not the sea,
+// not the hill, within the planned box). The wall runs round its edge, so it follows the foot of the
+// hill and the top of the shore instead of cutting through them.
+function plotRect () {
+  const bs = plotBoxes().filter((b) => !(house.mine && b.x1 === house.mine.x - 3))
+  if (house.farmPlot) { const f = house.farmPlot; bs.push({ x1: f.x1 - 1, x2: f.x2 + 1, z1: f.z1 - 1, z2: f.z2 + 1 }) }
+  const L = house.layout
+  if (L && L.pen) bs.push({ x1: L.pen.x1 - 1, x2: L.pen.x2 + 1, z1: L.pen.z1 - 1, z2: L.pen.z2 + 1 })
+  if (L && L.mine) bs.push({ x1: L.mine.x - 2, x2: L.mine.x + 2, z1: L.mine.z - 2, z2: L.mine.z + 2 })
+  return { x1: Math.min(...bs.map((b) => b.x1)) - 3, x2: Math.max(...bs.map((b) => b.x2)) + 3, z1: Math.min(...bs.map((b) => b.z1)) - 3, z2: Math.max(...bs.map((b) => b.z2)) + 3 }
+}
+function planWall () {
+  const r = plotRect(); const y0 = house.y
+  const key = (x, z) => x + ',' + z
+  const built = [{ x1: house.x0, x2: house.x0 + 4, z1: house.z0, z2: house.z0 + 4 }]; if (house.shed) built.push(shedBox())
+  const ok = (x, z) => { if (x < r.x1 || x > r.x2 || z < r.z1 || z > r.z2) return false; if (built.some((b) => x >= b.x1 && x <= b.x2 && z >= b.z1 && z <= b.z2)) return true; const g = groundAt(x, z, y0); if (!g || g.y < y0 - 2 || g.y > y0 + 3) return false; return !isWater(bot.blockAt(new Vec3(x, g.y + 1, z))) && !isWater(g.b) }
+  // flood from the house
+  const c = housePlan(house).center; const start = [Math.floor(c.x), Math.floor(c.z)]
+  const land = new Set([key(...start)]); const q = [start]
+  while (q.length) {
+    const [x, z] = q.pop()
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const k = key(x + dx, z + dz); if (!land.has(k) && ok(x + dx, z + dz)) { land.add(k); q.push([x + dx, z + dz]) } }
+  }
+  // holes inside (a pit, the farm water) are inside too
+  const outside = new Set(); const q2 = []
+  for (let x = r.x1 - 1; x <= r.x2 + 1; x++) for (const z of [r.z1 - 1, r.z2 + 1]) { outside.add(key(x, z)); q2.push([x, z]) }
+  for (let z = r.z1; z <= r.z2; z++) for (const x of [r.x1 - 1, r.x2 + 1]) { outside.add(key(x, z)); q2.push([x, z]) }
+  while (q2.length) {
+    const [x, z] = q2.pop()
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const nx = x + dx; const nz = z + dz; const k = key(nx, nz); if (nx < r.x1 - 1 || nx > r.x2 + 1 || nz < r.z1 - 1 || nz > r.z2 + 1 || outside.has(k) || land.has(k)) continue; outside.add(k); q2.push([nx, nz]) }
+  }
+  for (let x = r.x1; x <= r.x2; x++) for (let z = r.z1; z <= r.z2; z++) if (!outside.has(key(x, z))) land.add(key(x, z))
+  // the wall: land cells with a non-land cell all round them (8 ways): a closed ring
+  const wall = []
+  for (const k of land) { const [x, z] = k.split(',').map(Number); let edge = false; for (let dx = -1; dx <= 1 && !edge; dx++) for (let dz = -1; dz <= 1; dz++) if ((dx || dz) && !land.has(key(x + dx, z + dz))) { edge = true; break } if (edge) wall.push([x, z]) }
+  // the door: where the main path meets the wall, at its east end
+  const zm = house.layout ? house.layout.mainPath.z : house.z0 - 4
+  const row = wall.filter(([, z]) => z === zm).sort((a, b) => b[0] - a[0])
+  const door = row.length ? { x: row[0][0], z: zm, out: { x: 1, z: 0 } } : null
+  return { rect: r, cells: wall, door }
+}
+const wallRect = () => house && house.wall && house.wall.rect
+let wallSetCache = null; let wallInsideCache = null
+function wallSets () {
+  const w = house && house.wall
+  if (!w || !w.cells) return null
+  if (wallSetCache && wallSetCache.src === w.cells) return wallSetCache
+  const set = new Set(w.cells.map(([x, z]) => x + ',' + z))
+  // inside: flood from the house up to the wall
+  const c = housePlan(house).center; const start = [Math.floor(c.x), Math.floor(c.z)]; const r = w.rect
+  const inside = new Set([start.join(',')]); const q = [start]
+  while (q.length) { const [x, z] = q.pop(); for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const nx = x + dx; const nz = z + dz; const k = nx + ',' + nz; if (nx < r.x1 || nx > r.x2 || nz < r.z1 || nz > r.z2 || inside.has(k) || set.has(k)) continue; inside.add(k); q.push([nx, nz]) } }
+  wallSetCache = { src: w.cells, set, inside }
+  return wallSetCache
+}
+const onRing = (r, x, z) => { const ws = wallSets(); return !!ws && ws.set.has(x + ',' + z) }
+const inPlot = (p) => { const ws = wallSets(); return !!ws && ws.inside.has(Math.floor(p.x) + ',' + Math.floor(p.z)) }
+function wallDoor () { return house.wall && house.wall.door }
+// the natural ground under a wall column: the top solid block that is not the wall itself (its
+// cobblestone, posts, torches), leaves or a log. (Counting the wall as ground made each run of the job
+// build the wall higher: the jagged top.)
+function wallGround (x, z) {
+  const st = wallStyle(); const y0 = house.y
+  // (below the lowest wall block in the column: a dirt block it left on top of the wall isn't ground)
+  let from = y0 + 9
+  for (let y = y0 - 8; y <= y0 + 9; y++) { const b = bot.blockAt(new Vec3(x, y, z)); if (b && (b.name === st.wall || b.name === st.post)) { from = y - 1; break } }
+  for (let y = from; y >= y0 - 8; y--) {
+    const b = bot.blockAt(new Vec3(x, y, z))
+    if (!b || b.boundingBox !== 'block' || /leaves|_log$/.test(b.name) || b.name === st.wall || b.name === st.post) continue
+    return { y, b }
+  }
+  return null
+}
+// the ring in order, each next column beside the last
+function wallOrder (cols) {
+  const order = []; const left = new Map(cols.map((c) => [c.x + ',' + c.z, c]))
+  let cur = [...cols].sort((a, b) => a.x - b.x || a.z - b.z)[0]
+  while (cur) {
+    order.push(cur); left.delete(cur.x + ',' + cur.z)
+    let next = null
+    for (const [dx, dz] of [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]]) { const n = left.get((cur.x + dx) + ',' + (cur.z + dz)); if (n) { next = n; break } }
+    const last = order[order.length - 1]
+    cur = next || [...left.values()].sort((a, b) => Math.hypot(a.x - last.x, a.z - last.z) - Math.hypot(b.x - last.x, b.z - last.z))[0]
+  }
+  return order
+}
+// each column of the wall: 3 blocks high from the natural ground (Faze)
+// (was: up to 2 above the highest ground within 2 blocks
+// (so nothing jumps over from the slope of the hill), then smoothed round the ring: a low spot between
+// two higher ones is raised, and every flat run of the top is at least 4 long, so the top is a clean
+// line with even steps, no single blocks sticking up or missing.
+function wallColumns () {
+  const ws = wallSets(); if (!ws) return []
+  const y0 = house.y; const raw = []; const d = wallDoor()
+  const isWall = (x, z) => ws.set.has(x + ',' + z)
+  for (const [x, z] of house.wall.cells) {
+    const g = wallGround(x, z)
+    if (!g) continue
+    let top = g.y
+    for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) { if (isWall(x + dx, z + dz)) continue; const n = wallGround(x + dx, z + dz); if (n && n.y <= y0 + 8) top = Math.max(top, n.y) }
+    const nWall = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => isWall(x + dx, z + dz))
+    const corner = nWall.length === 2 && !(nWall[0][0] === -nWall[1][0] && nWall[0][1] === -nWall[1][1])
+    raw.push({ x, z, base: g.y + 1, top: Math.min(top + 2, y0 + 8), corner, door: !!d && d.x === x && d.z === z })
+  }
+  // Faze: 3 blocks high everywhere (the clear strip by it keeps mobs from stepping over)
+  for (const c of raw) c.top = c.base + 2
+  const cols = wallOrder(raw); const n = cols.length
+  if (n < 8) return cols
+  const at = (i) => cols[((i % n) + n) % n]
+  // no single-column dips in the top
+  for (let i = 0; i < n; i++) if (at(i).top < at(i - 1).top && at(i).top < at(i + 1).top) at(i).top = Math.min(at(i - 1).top, at(i + 1).top)
+  for (const c of cols) c.top = Math.max(c.top, c.base + 1)
+  return cols
+}
+// wall blocks above where the top should be (old jagged bits) and torches no longer on top
+function wallExtra () {
+  const st = wallStyle(); const out = []
+  for (const c of wallColumns()) {
+    if (c.door) continue
+    const up = c.corner ? st.postUp : 0
+    for (let y = c.top + 1 + up; y <= c.top + 8; y++) {
+      const b = bot.blockAt(new Vec3(c.x, y, c.z)); if (!b) continue
+      if (b.name === st.wall || b.name === st.post || /^(dirt|cobblestone)$/.test(b.name) || (TORCH.test(b.name) && y !== c.top + 1 + up)) out.push(b.position)
+    }
+  }
+  return out
+}
+// the ground 2 blocks each side of the wall: a lone lump (a block higher than every block round it:
+// its climbing blocks, a dirt pillar) goes, a lone hole (lower than every block round it) is filled.
+// Only single blocks: the slope and the hill stay as they are.
+function wallStripFix () {
+  const ws = wallSets(); if (!ws) return { cut: [], fill: [] }
+  const cut = []; const fill = []; const seen = new Set()
+  const ok = (x, z) => !ws.set.has(x + ',' + z) && !houseBlock(new Vec3(x, house.y, z)) && !(farmBox() && x >= farmBox().x1 - 1 && x <= farmBox().x2 + 1 && z >= farmBox().z1 - 1 && z <= farmBox().z2 + 1)
+  for (const [wx, wz] of house.wall.cells) {
+    for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+      const x = wx + dx; const z = wz + dz; const k = x + ',' + z
+      if (seen.has(k) || !ok(x, z)) continue
+      seen.add(k)
+      const g = wallGround(x, z); if (!g || g.y < house.y - 2 || g.y > house.y + 6 || isWater(bot.blockAt(new Vec3(x, g.y + 1, z)))) continue
+      const nb = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([a, b]) => !ws.set.has((x + a) + ',' + (z + b))).map(([a, b]) => wallGround(x + a, z + b)).filter(Boolean).map((q) => q.y)
+      if (nb.length < 2) continue
+      if (g.y > Math.max(...nb) && /dirt|grass_block|cobblestone|gravel|stone|andesite|diorite|granite|_planks$/.test(g.b.name)) cut.push(g.b.position)
+      else if (g.y < Math.min(...nb)) fill.push(new Vec3(x, g.y + 1, z))
+    }
+  }
+  return { cut, fill }
+}
+// leaves (and the parts of trees) round the wall: within 2 blocks of it and up to 3 above its top
+function wallLeaves () {
+  const out = []; const seen = new Set()
+  for (const c of wallColumns()) {
+    for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) for (let y = c.base; y <= c.top + 3; y++) {
+      const p = new Vec3(c.x + dx, y, c.z + dz); const k = p.toString(); if (seen.has(k)) continue; seen.add(k)
+      const b = bot.blockAt(p); if (b && /leaves$/.test(b.name)) out.push(p)
+    }
+  }
+  return out
+}
+function wallMissing () {
+  if (!house || !house.wall || !house.wall.cells) return []
+  const st = wallStyle(); const out = []
+  for (const c of wallColumns()) {
+    if (c.door) continue
+    // (anything in the wall's place that isn't the wall: air, a torch, leaves, a dirt lump)
+    for (let y = c.base; y <= c.top; y++) { const b = bot.blockAt(new Vec3(c.x, y, c.z)); if (b && b.name !== st.wall && b.name !== st.post) out.push({ p: new Vec3(c.x, y, c.z), item: c.corner ? st.post : st.wall }) }
+  }
+  return out
+}
+// the strip 2 blocks wide each side of the wall: a lone block standing up (one it or someone put there)
+// is a step for a mob: it goes. The land itself is never dug (the wall is made taller by slopes instead).
+function wallStripBumps () {
+  const ws = wallSets(); if (!ws) return []
+  const out = []
+  for (const c of wallColumns()) {
+    if (c.door) continue
+    for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+      const x = c.x + dx; const z = c.z + dz
+      if (ws.set.has(x + ',' + z) || (Math.abs(dx) && Math.abs(dz))) continue
+      if (houseBlock(new Vec3(x, c.base, z))) continue
+      // only blocks something put there (cobblestone, planks, a stray dirt pillar): natural ground,
+      // slopes and hills stay as they are (the wall is made taller beside them instead)
+      for (let y = c.top; y >= c.base; y--) {
+        const b = bot.blockAt(new Vec3(x, y, z))
+        if (!b || b.boundingBox !== 'block') continue
+        const placed = /cobblestone|_planks$|^dirt$|gravel|sand$|andesite|diorite|granite/.test(b.name) && !solid(bot.blockAt(new Vec3(x, y + 1, z))) && !solid(bot.blockAt(new Vec3(x - 1, y, z))) + !solid(bot.blockAt(new Vec3(x + 1, y, z))) + !solid(bot.blockAt(new Vec3(x, y, z - 1))) + !solid(bot.blockAt(new Vec3(x, y, z + 1))) >= 3
+        if (placed) out.push(b.position)
+        break
+      }
+    }
+  }
+  const seen = new Set(); return out.filter((p) => { const k = p.toString(); if (seen.has(k)) return false; seen.add(k); return true })
+}
+async function walkPlotDoor (j, goingIn) {
+  const d = wallDoor(); if (!d) return false
+  const y = house.wall.doorY
+  const door = new Vec3(d.x, y, d.z); const outside = door.offset(d.out.x, 0, d.out.z); const inside = door.offset(-d.out.x, 0, -d.out.z)
+  doorWalking++
+  try {
+    for (let k = 0; k < 3 && inPlot(feetPos()) !== goingIn && !j.cancelled; k++) {
+      const from = goingIn ? outside : inside; const to = goingIn ? inside : outside
+      await goTo({ x: from.x, y: from.y, z: from.z }, j, 0, 2, true).catch(() => {})
+      const b = bot.blockAt(door)
+      if (b && /_door$/.test(b.name) && String(b.getProperties().open) !== 'true') { await bot.activateBlock(b).catch(() => {}); await sleep(300) }
+      await bot.lookAt(to.offset(0.5, 1.6, 0.5), true)
+      bot.setControlState('forward', true)
+      await waitFor(() => { const p = feetPos(); return p.x === to.x && p.z === to.z }, 2500)
+      bot.setControlState('forward', false)
+    }
+  } finally { doorWalking-- }
+  const ok = inPlot(feetPos()) === goingIn
+  const b = bot.blockAt(door)
+  if (ok && b && /_door$/.test(b.name) && String(b.getProperties().open) === 'true') await bot.activateBlock(b).catch(() => {})
+  log(`Plot door: ${goingIn ? 'in' : 'out'}${ok ? '' : ' (failed)'}`)
+  return ok
+}
+// every tree inside the plot (and on the wall line): the whole tree, logs then its leaves, nothing left floating
+async function clearPlotTrees (j) {
+  const ws = wallSets(); if (!ws) return 0
+  const mine = (p) => ws.inside.has(p.x + ',' + p.z) || ws.set.has(p.x + ',' + p.z)
+  let trees = 0; const failed = new Set()
+  bot.chat('Cutting down every tree inside my plot (whole trees, leaves too).')
+  for (let k = 0; k < 60 && !j.cancelled; k++) {
+    const logs = bot.findBlocks({ matching: (b) => b && /_log$/.test(b.name), maxDistance: 48, count: 400 }).filter((p) => mine(p) && !failed.has(p.x + ',' + p.z) && !houseBlock(p))
+    if (!logs.length) break
+    // the bottom log of the nearest trunk
+    logs.sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position))
+    let base = logs[0]; while (/_log$/.test((bot.blockAt(base.offset(0, -1, 0)) || {}).name || '')) base = base.offset(0, -1, 0)
+    if (!bot.inventory.items().some((i) => /_axe$/.test(i.name))) await ensureTools(j)
+    const got = await chopTree(base, j).catch(() => 0)
+    if (got <= 0 && /_log$/.test((bot.blockAt(base) || {}).name || '')) { failed.add(base.x + ',' + base.z); continue }
+    trees++
+    await clearLeavesNear(base, j)
+  }
+  // leaves still hanging in the plot (from trees cut before), within reach as it walks round
+  await clearLeavesNear(null, j)
+  log(`Cleared ${trees} trees from my plot`)
+  house.wall.treesCleared = !bot.findBlocks({ matching: (b) => b && /_log$/.test(b.name), maxDistance: 48, count: 400 }).some((p) => mine(p) && !houseBlock(p)); saveHouse()
+  return trees
+}
+async function clearLeavesNear (base, j) {
+  const ws = wallSets()
+  // (not leaves of a tree outside the plot that hang over the wall: those stay with their tree)
+  const outsideLogs = bot.findBlocks({ matching: (b) => b && /_log$/.test(b.name), maxDistance: 48, count: 800 }).filter((p) => !ws.inside.has(p.x + ',' + p.z) && !ws.set.has(p.x + ',' + p.z))
+  const leaves = bot.findBlocks({ matching: (b) => b && /leaves$/.test(b.name), maxDistance: base ? 8 : 40, count: 600, point: base || undefined })
+    .filter((p) => (ws.inside.has(p.x + ',' + p.z) || ws.set.has(p.x + ',' + p.z)) && !outsideLogs.some((q) => q.distanceTo(p) <= 4))
+  let n = 0; const t0 = Date.now()
+  for (const p of leaves.sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position))) {
+    if (j.cancelled || n > 300 || Date.now() - t0 > 180000) break
+    const b = bot.blockAt(p); if (!b || !/leaves$/.test(b.name)) continue
+    // (from the ground under it: it never climbs up for a leaf; ones out of reach decay by themselves)
+    if (bot.entity.position.distanceTo(p.offset(0.5, 0.5, 0.5)) > 4.5) { const g = groundAt(p.x, p.z, house.y); if (!g || p.y - g.y > 5) continue; await goTo({ x: p.x, y: g.y + 1, z: p.z }, j, 2, 1).catch(() => {}) }
+    if (bot.entity.position.distanceTo(p.offset(0.5, 0.5, 0.5)) > 4.5) continue
+    try { await bot.dig(b, true); n++ } catch (e) {}
+  }
+  if (base) await pickUpItems(base, j, 6)
+  return n
+}
+// (its own wall cells are 'house' to the dig guard: the wall job may dig them, the pathfinder still can't)
+async function buildWall (j) {
+  // walking round the plot it never digs a trench or leaves a dirt step (those were its own path-finder's)
+  const keep = moves; const tidy = makeMovements(); tidy.canDig = false; tidy.allow1by1towers = false; tidy.scafoldingBlocks = []; tidy.allowParkour = false
+  moves = tidy; bot.pathfinder.setMovements(tidy); houseDigOK++; tidyWalking++
+  const t0 = Date.now()
+  try { return await buildWall0(j) } finally { houseDigOK--; tidyWalking--; moves = keep; bot.pathfinder.setMovements(keep); log(`Wall job took ${Math.round((Date.now() - t0) / 1000)} s`) }
+}
+async function buildWall0 (j) {
+  if (!house || !house.built) throw new Error('I have no house yet')
+  const st = wallStyle()
+  if (!house.layout) { planLayout(); bot.chat('Planned my plot: main path, farm, pen and mine in a tidy row.') }
+  if (!house.wall || !house.wall.cells) {
+    const w = planWall()
+    if (!w.door) throw new Error('my main path never meets the wall line')
+    house.wall = { rect: w.rect, cells: w.cells, door: w.door, style: st.name, building: true }
+    const dg = groundAt(w.door.x, w.door.z, house.y); house.wall.doorY = dg ? dg.y + 1 : house.y + 1
+    saveHouse(); wallSetCache = null
+    bot.chat(`I'm ${st.name} (${st.th}), so my wall will be ${st.why}. It goes round the foot of the hill and along the top of the shore: ${w.cells.length} blocks long.`)
+  }
+  house.wall.building = true; saveHouse()
+  // trees inside first (whole trees)
+  if (!house.wall.treesCleared) await clearPlotTrees(j)
+  if (j.cancelled) return false
+  bot.chat('Clearing round the wall line: leaves, lumps and holes.')
+  // where to stand for a block of the wall: a free spot within 3 blocks of it, inside the plot or
+  // on the cleared strip outside (through the plot door), never in the block itself, eyes in reach
+  const tried = new Set()
+  const reach = async (p) => {
+    const eyeD = () => bot.entity.position.offset(0, 1.6, 0).distanceTo(p.offset(0.5, 0.5, 0.5))
+    const inIt = () => { const f = feetPos(); return f.x === p.x && f.z === p.z && (f.y === p.y || f.y + 1 === p.y) }
+    if (eyeD() <= 4.5 && !inIt()) return true
+    const ws = wallSets(); const spots = []
+    for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) {
+      const x = p.x + dx; const z = p.z + dz; const k = x + ',' + z
+      if ((!dx && !dz) || ws.set.has(k) || tried.has(k)) continue
+      const g = wallGround(x, z); if (!g || isWater(bot.blockAt(new Vec3(x, g.y + 1, z))) || houseBlock(new Vec3(x, g.y + 1, z))) continue
+      if (solid(bot.blockAt(new Vec3(x, g.y + 1, z))) || solid(bot.blockAt(new Vec3(x, g.y + 2, z)))) continue
+      const e = new Vec3(x + 0.5, g.y + 2.6, z + 0.5); if (e.distanceTo(p.offset(0.5, 0.5, 0.5)) > 4.3) continue
+      spots.push({ x, z, y: g.y + 1, inside: ws.inside.has(k), d: e.distanceTo(bot.entity.position) })
+    }
+    spots.sort((a, b) => (b.inside - a.inside) || a.d - b.d)
+    for (const s of spots.slice(0, 3)) {
+      await goTo(s, j, 0, 1).catch(() => {})
+      if (eyeD() <= 4.5 && !inIt()) return true
+      tried.add(s.x + ',' + s.z)
+    }
+    log(`Wall: can't get in reach of ${fmt(p)} (${spots.length} spots to stand on, from ${fmt(feetPos())})`)
+    return false
+  }
+  // trees touching the wall (outside ones too: only those within 2 blocks of it), then leaves
+  const nearWall = (p) => [...Array(81).keys()].some((i) => wallSets().set.has((p.x + (i % 9) - 4) + ',' + (p.z + Math.floor(i / 9) - 4)))
+  // (logs of outside trees within 2 of the wall: the parts it can reach from inside)
+  const t0 = Date.now()
+  const lg = bot.findBlocks({ matching: (b) => b && /_log$/.test(b.name), maxDistance: 64, count: 600 }).filter((p) => nearWall(p))
+  for (const p of lg.sort((q, r) => r.y - q.y)) {
+    if (j.cancelled || Date.now() - t0 > 240000) break
+    const b = bot.blockAt(p); if (!b || !/_log$/.test(b.name)) continue
+    if (!(await reach(p))) continue
+    await holdBestToolFor(b).catch(() => {}); await bot.dig(b, true).catch(() => {})
+  }
+  let leaf = 0
+  const nearestOrder = (list) => { const out = []; let at = bot.entity.position; const left = [...list]; while (left.length) { left.sort((q, r) => q.distanceTo(at) - r.distanceTo(at)); const n = left.shift(); out.push(n); at = n } return out }
+  for (const p of nearestOrder(wallLeaves())) {
+    if (j.cancelled) return false
+    if (Date.now() - t0 > 420000) { log('Leaves round the wall: time is up, the rest next round'); break }
+    const b = bot.blockAt(p); if (!b || !/leaves$/.test(b.name)) continue
+    if (!(await reach(p))) continue
+    try { await bot.dig(b, true); leaf++ } catch (e) {}
+  }
+  // old wall blocks above the new even top
+  let extra = 0
+  for (const p of wallExtra().sort((q, r) => r.y - q.y)) {
+    if (j.cancelled) return false
+    const b = bot.blockAt(p); if (!b || b.name === 'air') continue
+    if (!(await reach(p))) continue
+    await holdBestToolFor(b).catch(() => {}); try { await bot.dig(b, true); extra++ } catch (e) {}
+  }
+  // lumps off, holes filled (dirt), along both sides
+  let cut = 0; let filled = 0
+  for (let round = 0; round < 3 && !j.cancelled; round++) {
+  const fx = wallStripFix(); if (!fx.cut.length && !fx.fill.length) break
+  if (fx.fill.length && countItem('dirt') < fx.fill.length) await takeFromHouseChest('dirt', fx.fill.length - countItem('dirt') + 4, j).catch(() => {})
+  for (const p of fx.cut) {
+    if (j.cancelled || cut >= 150) break
+    const b = bot.blockAt(p); if (!b || b.boundingBox !== 'block') continue
+    if (!(await reach(p))) continue
+    await holdBestToolFor(b).catch(() => {}); try { await bot.dig(b, true); cut++ } catch (e) {}
+  }
+  for (const p of fx.fill) {
+    if (j.cancelled || !countItem('dirt')) break
+    if (solid(bot.blockAt(p))) continue
+    if (!(await reach(p))) continue
+    if (await placeAt(p, 'dirt').catch(() => false)) filled++
+  }
+  }
+  // plants and the like on the wall line itself
+  for (const c of wallColumns()) {
+    if (j.cancelled) return false
+    for (let y = c.base; y <= c.top + 1; y++) {
+      const b = bot.blockAt(new Vec3(c.x, y, c.z))
+      if (!b || b.name === 'air' || b.name === st.wall || b.name === st.post || /_door$|torch/.test(b.name) || isWater(b) || b.boundingBox === 'block') continue
+      if (!(await reach(b.position))) continue
+      await bot.dig(b, true).catch(() => {})
+    }
+  }
+  await pickUpItems(bot.entity.position, j, 6).catch(() => {})
+  log(`Wall line cleared: ${leaf} leaves, ${extra} old blocks over the top, ${cut} lumps cut, ${filled} holes filled`)
+  // materials: all of it before the first block goes on (no half wall)
+  const need = {}
+  for (const m of wallMissing()) need[m.item] = (need[m.item] || 0) + 1
+  for (const [item, n] of Object.entries(need)) {
+    if (j.cancelled) return false
+    if (countItem(item) >= n) continue
+    await takeFromStorage(item, n - countItem(item) + 4, j).catch(() => {})
+    if (countItem(item) < n) await takeFromHouseChest(item, n - countItem(item) + 4, j).catch(() => {})
+    if (countItem(item) >= n) continue
+    if (item === 'cobblestone') {
+      bot.chat(`Mining ${n - countItem(item)} cobblestone for my wall.`)
+      for (let t = 0; t < 3 && countItem(item) < n && !j.cancelled; t++) await mineCobble(n, j).catch((e) => log(`Stone for the wall: ${e.message}`))
+    } else if (/_log$/.test(item)) await getWood(n - countItem(item) + 2, j)
+    else if (/_planks$/.test(item)) { await takeFromStorage(`${house.type}_log`, Math.ceil(n / 4) + 1, j).catch(() => {}); if (countItem(`${house.type}_log`) * 4 < n) await getWood(Math.ceil(n / 4) + 2, j); await makePlanksOf(house.type, n).catch(() => {}) }
+    if (countItem(item) < n) { bot.chat(`I need ${n} ${item.replace(/_/g, ' ')} for the whole wall and have ${countItem(item)}: I'll get the rest first, no half wall.`); return false }
+  }
+  const d = wallDoor()
+  if (!bot.inventory.items().some((i) => /_door$/.test(i.name)) && !/_door$/.test((bot.blockAt(new Vec3(d.x, house.wall.doorY, d.z)) || {}).name || '')) {
+    if (countItem(`${house.type}_planks`) < 6) { await takeFromStorage(`${house.type}_log`, 2, j).catch(() => {}); await makePlanksOf(house.type, 6).catch(() => {}) }
+    await withTable(j, async (t) => { await craftItem(`${house.type}_door`, 1, t).catch(() => {}) })
+  }
+  const cols = wallColumns()
+  const torchesNeed = Math.ceil(cols.length / st.torchEvery) + 2
+  if (countItem('torch') < torchesNeed) await makeTorches(j, torchesNeed).catch(() => {})
+  if (j.cancelled) return false
+  bot.chat('Building my wall.')
+  // round the ring in order (each next column is beside the last), standing inside, bottom to top
+  const order = cols
+  const ws = wallSets()
+  const failedSpots = []
+  // one block of the wall: whatever is in its place goes first (a torch, leaves, a dirt lump), then
+  // the block (placeAt tries 3 faces 3 times); a spot that won't take is left for one more go at the end
+  const wallBlock = async (q, item) => {
+    const b = bot.blockAt(q); if (!b) return false
+    if (b.name === item) return true
+    if (!hasItem(item)) { log(`Out of ${item} for the wall`); return false }
+    if (b.name !== 'air' && b.name !== 'cave_air' && !isWater(b)) {
+      houseDigOK++; try { await holdBestToolFor(b).catch(() => {}); await bot.dig(b, true).catch(() => {}) } finally { houseDigOK-- }
+    }
+    return await placeAt(q, item).catch(() => false)
+  }
+  const standIn = (c) => { for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) if (ws.inside.has((c.x + dx) + ',' + (c.z + dz))) return { x: c.x + dx, z: c.z + dz }; return { x: c.x, z: c.z } }
+  let placed = 0
+  for (const c of order) {
+    if (j.cancelled) break
+    if (c.door) continue
+    const item = c.corner ? st.post : st.wall
+    const extra = c.corner ? st.postUp : 0
+    const cells = []; for (let y = c.base; y <= c.top + extra; y++) cells.push(new Vec3(c.x, y, c.z))
+    if (cells.every((q) => (bot.blockAt(q) || {}).name === item)) continue
+    for (const q of cells) {
+      if (j.cancelled) break
+      if ((bot.blockAt(q) || {}).name === item) continue
+      if (!(await reach(q))) { failedSpots.push({ q, item, c }); continue }
+      if (await wallBlock(q, item)) placed++; else failedSpots.push({ q, item, c })
+    }
+  }
+  // the spots that wouldn't take: once more, from the nearest inside spot
+  for (const f of failedSpots) {
+    if (j.cancelled) break
+    tried.clear()
+    if ((await reach(f.q)) && (await wallBlock(f.q, f.item))) placed++; else log(`Wall: couldn't place at ${fmt(f.q)}`)
+  }
+  const doorP = new Vec3(d.x, house.wall.doorY, d.z)
+  const doorItem = bot.inventory.items().find((i) => /_door$/.test(i.name))
+  if (doorItem && !/_door$/.test((bot.blockAt(doorP) || {}).name || '')) {
+    houseDigOK++; try { for (const q of [doorP, doorP.offset(0, 1, 0)]) { const b = bot.blockAt(q); if (b && b.boundingBox === 'block') await bot.dig(b, true).catch(() => {}) } } finally { houseDigOK-- }
+    if (!solid(bot.blockAt(doorP.offset(0, -1, 0)))) await placeAt(doorP.offset(0, -1, 0), st.wall).catch(() => {})
+    await goTo({ x: doorP.x - d.out.x, y: doorP.y, z: doorP.z - d.out.z }, j, 0, 2, true).catch(() => {})
+    await placeAt(doorP, doorItem.name).catch(() => {})
+    await placeAt(doorP.offset(0, 2, 0), st.wall).catch(() => {}) // (a lintel over it)
+  }
+  let lit = 0; let k = 0
+  for (const c of order) {
+    if (j.cancelled || !countItem('torch')) break
+    if (c.door) continue
+    if (k++ % st.torchEvery) continue // (evenly spaced round the ring)
+    const t = new Vec3(c.x, c.top + 1 + (c.corner ? st.postUp : 0), c.z)
+    if (TORCH.test((bot.blockAt(t) || {}).name || '')) continue
+    const si = standIn(c)
+    if (bot.entity.position.distanceTo(t.offset(0.5, 0.5, 0.5)) > 4) await goTo({ x: si.x, y: c.base, z: si.z }, j, 1, 2).catch(() => {})
+    if (await placeTorch(t).catch(() => false)) lit++
+  }
+  house.wall.building = false; house.wall.t = Date.now(); saveHouse()
+  // the check before saying done: every column full to its top, nothing over it, no lumps or holes
+  const miss = wallMissing().length + wallExtra().length
+  const fx2 = wallStripFix(); log(`Wall check: ${wallMissing().length} missing, ${wallExtra().length} over the top, ${fx2.cut.length} lumps, ${fx2.fill.length} holes, ${wallLeaves().length} leaves`)
+  bot.chat(miss ? `My wall is up, but ${miss} blocks are still missing (I'll finish it).` : `Wall done round my plot: ${cols.length} blocks long, a door at ${d.x} ${house.wall.doorY} ${d.z}, ${lit} torches on top.`)
+  return true
 }
 // ---------- the wheat farm: 9 x 9 round one water block sunk in the middle, fenced ----------
 // Field x1..x1+8, z1..z1+8 at height y (farmland), water at the centre flush with the ground (every
@@ -2299,7 +2812,8 @@ async function buildFarm (j) {
   const type = house.type
   // things first: a hoe, seeds, a bucket of water, wood for 40 fences, a gate
   if (!bot.inventory.items().some((i) => /_hoe$/.test(i.name))) {
-    if (countItem(/_planks$/) < 2) { await takeFromStorage(/_log$/, 2, j).catch(() => {}); await makePlanks(4).catch(() => {}) }
+    // (two planks of one kind for the sticks: a birch one and an oak one don't make sticks)
+    if (countItem('stick') < 2 && countItem(`${house.type}_planks`) < 2) { if (!countItem(`${house.type}_log`)) await takeFromStorage(`${house.type}_log`, 2, j).catch(() => {}); await makePlanksOf(house.type, 4).catch(() => {}) }
     await makeSticks(2).catch(() => {})
     const kind = countItem('cobblestone') >= 2 ? 'stone_hoe' : `${(bot.inventory.items().find((i) => /_planks$/.test(i.name)) || { name: 'oak_planks' }).name.replace(/_planks$/, '')}_hoe`
     await withTable(j, async (t) => { await craftItem(kind, 1, t) })
@@ -2747,6 +3261,35 @@ async function mineDownOnce (want, j, tried) {
 }
 
 // wood -> planks -> sticks -> crafting table -> wooden pickaxe -> cobblestone -> stone pickaxe + stone axe
+// before a job that cuts, digs or builds: an axe and a pickaxe on it (they wear out and break). It
+// takes iron ones if it has the iron, else stone ones. (No sword: the axe is its weapon.)
+async function ensureTools (j) {
+  const has = (re) => bot.inventory.items().some((i) => re.test(i.name))
+  if (has(/_axe$/) && has(/_pickaxe$/)) return true
+  bot.chat('My tools wore out: making new ones first.')
+  const ironNeed = (has(/_axe$/) ? 0 : 3) + (has(/_pickaxe$/) ? 0 : 3)
+  if (countItem('iron_ingot') < ironNeed) await takeFromStorage('iron_ingot', ironNeed - countItem('iron_ingot'), j).catch(() => {})
+  if (countItem('iron_ingot') < ironNeed && countItem('iron_ingot') + countItem('raw_iron') < ironNeed) await takeFromStorage('raw_iron', ironNeed - countItem('iron_ingot') - countItem('raw_iron'), j).catch(() => {})
+  if (countItem('iron_ingot') < ironNeed && countItem('raw_iron')) await smeltIron(j, ironNeed - countItem('iron_ingot')).catch(() => {})
+  await makeSticks(6).catch(() => {})
+  const iron = countItem('iron_ingot')
+  if (iron >= 3 && (!has(/_pickaxe$/) || !has(/_axe$/))) {
+    await withTable(j, async (t) => {
+      if (!has(/_pickaxe$/) && countItem('iron_ingot') >= 3) await craftItem('iron_pickaxe', 1, t).catch(() => {})
+      if (!has(/_axe$/) && countItem('iron_ingot') >= 3) await craftItem('iron_axe', 1, t).catch(() => {})
+    })
+  }
+  if (!has(/_pickaxe$/) || !has(/_axe$/)) {
+    if (countItem('cobblestone') < 6) await takeFromStorage('cobblestone', 8, j).catch(() => {})
+    if (countItem('cobblestone') >= 3 && countItem('stick') >= 4) {
+      await withTable(j, async (t) => {
+        if (!has(/_pickaxe$/)) await craftItem('stone_pickaxe', 1, t).catch(() => {})
+        if (!has(/_axe$/) && countItem('cobblestone') >= 3) await craftItem('stone_axe', 1, t).catch(() => {})
+      })
+    } else await makeTools(j)
+  }
+  return has(/_axe$/) && has(/_pickaxe$/)
+}
 async function makeTools (j) {
   const say = (t) => { log(t); bot.chat(t) }
   const needStone = !hasItem('stone_pickaxe') || !hasItem('stone_axe')
@@ -4142,6 +4685,20 @@ async function openHouseChest (j) {
   if (j.cancelled) return null
   return await bot.openContainer(bot.blockAt(plan.chest))
 }
+// take up to n of an item from the chest in the house
+async function takeFromHouseChest (name, n, j) {
+  const chest = await openHouseChest(j); if (!chest) return 0
+  let got = 0
+  try {
+    for (const it of chest.containerItems().filter((i) => i.name === name)) {
+      if (got >= n || j.cancelled) break
+      const c = Math.min(n - got, it.count)
+      try { await chest.withdraw(it.type, null, c); got += c } catch (e) { log(`Taking ${name}: ${e.message}`); break }
+    }
+  } finally { chest.close() }
+  if (got) log(`Took ${got} ${name.replace(/_/g, ' ')} from the chest in my house`)
+  return got
+}
 async function stockSpare (j) {
   // spare stone tools first (cobblestone it has, or mines)
   for (const [, re, make] of GEAR) {
@@ -5255,6 +5812,16 @@ async function surviveTick () {
   // 3. night: get into a shelter (not while following a player: it stays with them and fights)
   if (isNight() && !shelter && !(homeNear() && inHouse()) && !(job && job.name === 'house' && house && housePlan(house).center.distanceTo(bot.entity.position) < 12) && !(job && (job.name === 'follow' || job.upATree)) && Date.now() - lastShelterTry > 15000 && bot.entity.onGround && !inWater()) {
     lastShelterTry = Date.now()
+    // a house within 160 blocks: walk home first; digging in is the last resort
+    if (house && house.built && housePlan(house).center.distanceTo(bot.entity.position) < 160 && Date.now() - homeFailedAt > 120000 && !inWater()) {
+      takeOver('home')
+      log('Night: walking home instead of digging in')
+      await goHomeToSleep().catch((e) => log(`Going home: ${e.message}`))
+      if (inHouse()) { surviving = 'home'; return }
+      homeFailedAt = Date.now()
+      giveBack()
+      return
+    }
     takeOver('shelter')
     if (!(await makeShelter())) giveBack() // no shelter: carry on (it will still fight), try again soon
     return
@@ -5438,9 +6005,30 @@ const commands = {
     if (job === j) job = null
   },
   light: (who) => commands.torches(who),
+  plan: (who) => {
+    const L = planLayout(); const w = planWall()
+    try { require('fs').writeFileSync(require('path').join(__dirname, '..', 'wallplan.json'), JSON.stringify(w)) } catch (e) {}
+    bot.chat(`My plot plan: main path along z ${L.mainPath.z}; animal pen at ${L.pen ? L.pen.x1 + '..' + L.pen.x2 + ' ' + L.pen.z1 + '..' + L.pen.z2 : '-'}; mine entrance at ${L.mine.x} ${L.mine.z}; wall ${w.cells.length} blocks long, door at ${w.door ? w.door.x + ' ' + w.door.z : 'none'}.`)
+  },
+  wall: async (who) => {
+    const j = newJob('wall'); j.who = who
+    try { await ensureTools(j); await buildWall(j) } catch (e) { log(`Wall: ${e.stack}`); if (!j.cancelled) bot.chat(`I couldn't build my wall: ${e.message}.`) }
+    if (job === j) job = null
+  },
+  wallcheck: () => {
+    if (!house || !house.wall) { bot.chat('No wall planned yet.'); return }
+    const cols = wallColumns(); const fx = wallStripFix()
+    require('fs').writeFileSync(require('path').join(__dirname, '..', 'wallcheck.json'), JSON.stringify({ cols: cols.map((c) => [c.x, c.z, c.base, c.top, c.corner ? 1 : 0, c.door ? 1 : 0]), missing: wallMissing().map((m) => [m.p.x, m.p.y, m.p.z]), extra: wallExtra().map((p) => [p.x, p.y, p.z]), cut: fx.cut.map((p) => [p.x, p.y, p.z]), fill: fx.fill.map((p) => [p.x, p.y, p.z]), leaves: wallLeaves().map((p) => [p.x, p.y, p.z]) }))
+    bot.chat(`Wall check: ${cols.length} columns, ${wallMissing().length} blocks missing, ${wallExtra().length} over the top, ${fx.cut.length} lumps, ${fx.fill.length} holes, ${wallLeaves().length} leaves by it.`)
+  },
+  personality: (who, args) => {
+    if (args && args[0] && PERSONALITIES[args[0]]) { house.personality = { name: args[0] }; saveHouse(); bot.chat(`OK, I'm ${args[0]} now.`); return }
+    const p = personality(); bot.chat(`I'm ${p.name} (${p.th}). My wall: ${p.why}. (Choices: ${Object.keys(PERSONALITIES).join(', ')})`)
+  },
   farm: async (who) => {
     const j = newJob('wheat'); j.who = who
     try {
+      await ensureTools(j)
       const f = house && house.farmPlot
       const whole = f && (bot.blockAt(new Vec3(f.water.x, f.y, f.water.z)) || {}).name === 'water' && farmRing(f).every((q) => /_fence/.test((bot.blockAt(q) || {}).name || '')) && farmCells().every((c) => (bot.blockAt(c) || {}).name === 'farmland')
       if (!whole) await buildFarm(j)
@@ -5457,6 +6045,7 @@ const commands = {
   storage: async (who) => {
     const j = newJob('storage'); j.who = who
     try {
+      await ensureTools(j)
       if (!storageBuilt()) await buildStorage(j)
       if (!j.cancelled && storageBuilt() && !(house.shed && !shedMissing().length)) await buildShed(j)
       else if (!j.cancelled && shedNeedsWork()) { await shedFloor(j); await shedSigns(j); bot.chat('My storage room has its floor and signs.') }
@@ -5668,6 +6257,7 @@ const LIVE_WHY = {
   store: ['Putting away what it does not need right now', 'เก็บของที่ยังไม่ใช้เข้าหีบ'],
   storage: ['No storage chests yet: building them', 'ยังไม่มีหีบเก็บของ: กำลังสร้าง'],
   farm: ['No wheat farm yet: making one by water', 'ยังไม่มีฟาร์มข้าวสาลี: กำลังสร้างข้างน้ำ'],
+  wall: ['The wall round its plot is missing, broken, or has a step by it', 'กำแพงรอบพล็อตยังไม่มี พัง หรือมีบล็อกให้มอนกระโดดข้าม'],
   harvest: ['Wheat is ripe (or soil is bare): harvesting and replanting', 'ข้าวสาลีสุกแล้ว: เก็บเกี่ยวและปลูกใหม่'],
   plant: ['Planting trees for later', 'ปลูกต้นไม้ไว้ใช้ทีหลัง']
 }
@@ -5680,12 +6270,13 @@ function nextLiveJob2 () {
   const pickIf = (key, ok, cmd) => { if (ok && liveWants(key)) { liveTries.get(key).push(Date.now()); lastLivePick = { key, t: Date.now() }; return cmd } return null }
   const next = pickIf('food', food < 6, ['get', ['food']]) ||
     pickIf('cook', rawFoodCount() >= 3 && canCook && cookedCount() < 8, ['cook', []]) ||
-    pickIf('tools', !pick || !weapon(), ['make', ['tools']]) ||
+    pickIf('tools', !pick || !weapon() || !bot.inventory.items().some((i) => /_axe$/.test(i.name)), ['make', ['tools']]) ||
     pickIf('wood', countItem(/_log$/) < 8, ['get', ['wood', '16']]) ||
     pickIf('iron', pick && bot.health >= 12 && !bot.entity.isInWater && !hasItem('iron_pickaxe'), ['iron', []]) ||
     pickIf('armour', hasItem('iron_pickaxe') && bot.health >= 12 && !bot.entity.isInWater && armour < 4, ['armour', []]) ||
     pickIf('storage', house && house.built && (!storageBuilt() || !house.shed || shedNeedsWork()) && !!weapon(), ['storage', []]) ||
     pickIf('farm', house && house.shed && !house.farmPlot && !!weapon(), ['farm', []]) ||
+    pickIf('wall', house && house.farmPlot && (!house.wall || house.wall.building || wallMissing().length > 0 || wallStripBumps().length > 0) && bot.health >= 12, ['wall', []]) ||
     pickIf('harvest', house && house.farmPlot && (ripeWheat() >= 6 || (bareFarmland() >= 4 && countItem('wheat_seeds') >= Math.min(4, bareFarmland()))), ['farm', []]) ||
     pickIf('store', bot.inventory.emptySlotCount() < 8 || (storageBuilt() && storableCount() >= 12), ['store', []])
   if (next) return next
@@ -5759,7 +6350,7 @@ bot.once('spawn', () => {
         events,
         memory: memory.summary(),
         live: { on: living, pick: lastLivePick, why: lastLivePick ? (LIVE_WHY[lastLivePick.key] || [lastLivePick.key, lastLivePick.key]) : null },
-        plot: { house: !!(house && house.built), chests: storageBuilt(), chestKnown: (house && house.chestKnown) || null, inventoryRule: storageBuilt(), mine: !!(house && house.mine), farm: !!(house && house.farmPlot), pen: !!(house && house.pen), paths: !!(house && house.paths), lit: !!(house && house.lit) },
+        plot: { house: !!(house && house.built), chests: storageBuilt(), chestKnown: (house && house.chestKnown) || null, inventoryRule: storageBuilt(), mine: !!(house && house.mine), farm: !!(house && house.farmPlot), farmAt: (house && house.farmPlot) || null, shed: !!(house && house.shed), wall: !!(house && house.wall && house.wall.cells && !house.wall.building), wallDoor: (house && house.wall && house.wall.door) || null, trees: !!(house && house.wall && house.wall.treesCleared), layout: (house && house.layout) || null, pen: !!(house && house.pen), paths: !!(house && house.paths), lit: !!(house && house.lit) },
         deathsToday: memory.deathsSince(Date.now() - 24 * 3600 * 1000),
         tuning: { table: tuner.table(), recent: tuner.recent(10) }
       }
@@ -5800,6 +6391,11 @@ bot.once('spawn', () => {
       if (item && ref && face && house && house.built && !(job && job.name === 'house')) {
         const p = ref.position.plus(face)
         if (doorwayCell(p) && !/torch$|_door$/.test(item)) throw new Error(`not blocking my doorway with ${item}`)
+        if (house.wall && house.wall.cells && !(job && job.name === 'wall') && !/torch$/.test(item) && !onRing(null, p.x, p.z)) {
+          let near = false
+          for (let dx = -2; dx <= 2 && !near; dx++) for (let dz = -2; dz <= 2; dz++) if (Math.abs(dx) + Math.abs(dz) <= 2 && onRing(null, p.x + dx, p.z + dz)) { near = true; break }
+          if (near && p.y >= house.y - 1) throw new Error(`not putting ${item} against my wall`)
+        }
         if (inRoom(p)) {
           const kinds = roomCells().map((c) => (bot.blockAt(c) || {}).name)
           const ok = /torch$/.test(item) || (/_bed$|^chest$|^furnace$|^crafting_table$/.test(item) && !kinds.some((k) => k === item || (/_bed$/.test(item) && /_bed$/.test(k || ''))))

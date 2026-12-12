@@ -159,8 +159,15 @@ async function tick () {
   document.getElementById('tune').innerHTML = '<tr><td><b>Setting · ค่า</b></td><td><b>Using · ใช้อยู่</b></td><td><b>Tries · ลองแล้ว</b></td><td><b>Best · ดีที่สุด</b></td></tr>' +
     tun.map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.now)}</td><td>${r.choices.map((c) => `${esc(c.value)}: ${c.tries}× (${c.score})`).join(', ')}</td><td>${esc(r.best)}</td></tr>`).join('')
   // plot parts
-  const parts = [['house', 'House', 'บ้าน'], ['chests', 'Storage chests (4)', 'หีบเก็บของ (4)'], ['mine', 'Mine with stairs', 'เหมืองมีบันได'], ['farm', 'Wheat farm', 'ฟาร์มข้าวสาลี'], ['pen', 'Animal pen', 'คอกสัตว์'], ['paths', 'Torch-lit paths', 'ทางเดินมีคบเพลิง'], ['lit', 'Torches around the plot', 'คบเพลิงรอบที่ดิน'], ['inventoryRule', 'Carries only what it needs', 'พกเฉพาะของที่ต้องใช้']]
+  const parts = [['house', 'House', 'บ้าน'], ['shed', 'Storage room', 'ห้องเก็บของ'], ['chests', 'Storage chests (4)', 'หีบเก็บของ (4)'], ['wall', 'Wall round the plot', 'กำแพงรอบพล็อต'], ['trees', 'No trees inside the plot', 'ไม่มีต้นไม้ในพล็อต'], ['mine', 'Mine with stairs', 'เหมืองมีบันได'], ['farm', 'Wheat farm', 'ฟาร์มข้าวสาลี'], ['pen', 'Animal pen', 'คอกสัตว์'], ['paths', 'Torch-lit paths', 'ทางเดินมีคบเพลิง'], ['lit', 'Torches around the plot', 'คบเพลิงรอบที่ดิน'], ['inventoryRule', 'Carries only what it needs', 'พกเฉพาะของที่ต้องใช้']]
   document.getElementById('plot').innerHTML = parts.map(([k, en, th]) => stepLi({ en, th }, plot[k] ? 'done' : 'todo', '·')).join('')
+  // the planned layout (where each part goes)
+  const L = plot.layout
+  if (L) {
+    const at = (o) => o ? (o.x !== undefined ? `${o.x} ${o.z}` : `${o.x1}..${o.x2} ${o.z1}..${o.z2}`) : '-'
+    const rows = [['Main path', 'ทางเดินหลัก', `z ${L.mainPath.z}, x ${L.mainPath.x1}..${L.mainPath.x2}`], ['Farm', 'ฟาร์ม', at(plot.farmAt)], ['Animal pen', 'คอกสัตว์', at(L.pen)], ['Mine entrance', 'ทางเข้าเหมือง', at(L.mine)], ['Wall door', 'ประตูกำแพง', at(plot.wallDoor)]]
+    document.getElementById('plot').innerHTML += '<li style="margin-top:8px;opacity:.8">Layout / ผังพล็อต:</li>' + rows.map(([en, th, v]) => `<li>· ${en} / ${th}: <b>${v}</b></li>`).join('')
+  }
 }
 tick(); setInterval(tick, 2000)
 </script>
