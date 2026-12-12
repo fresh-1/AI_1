@@ -4091,7 +4091,7 @@ async function surviveTick () {
 }
 
 const commands = {
-  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, cook, torches, bow, bucket, spare, memory, tuning, make tools, iron, armour, build house, bed, home, plant trees, store'),
+  help: () => bot.chat('Commands: come, follow, stop, goto x y z, where, get wood [how many], get food, cook, torches, bow, bucket, spare, memory, tuning, live, make tools, iron, armour, build house, bed, home, plant trees, store'),
   make: async (who, args) => {
     if (/^iron$/i.test(args[0] || '') && /^armou?r$/i.test(args[1] || '')) return commands.armour(who)
     if (/^armou?r$/i.test(args[0] || '')) return commands.armour(who)
@@ -4280,7 +4280,8 @@ const commands = {
   // test: forget its house (a new round somewhere else)
   _nohouse: () => { if (!process.env.BOT_DEBUG) return; house = null; try { require('fs').unlinkSync(HOME_FILE) } catch (e) {} },
   _freeze: () => { if (!process.env.BOT_DEBUG) return; const t = Date.now(); while (Date.now() - t < 60000) {} },
-  stop: () => { stopAll(); bot.chat('Stopped.') },
+  stop: (who) => { stopAll(); if (living && who !== 'live') { setLiving(false); bot.chat('Stopped (and stopped living on my own).') } else bot.chat('Stopped.') },
+  live: () => { setLiving(true); bot.chat('Living on my own: I pick my own jobs (house, bed, food, tools, wood, iron, armour). Say stop to end it.') },
   come: async (who) => {
     const e = playerEntity(who)
     if (!e) return bot.chat("I can't see you. Come closer, or use: goto x y z")
@@ -4344,6 +4345,41 @@ function startFreezeGuard () {
   }, 5000)
 }
 
+// ---------- living on its own ('live'): picks its next job by what it needs ----------
+// (kept on in live.flag, so it carries on after a restart; 'stop' turns it off)
+const LIVE_FILE = require('path').join(__dirname, '..', 'live.flag')
+let living = (() => { try { return require('fs').existsSync(LIVE_FILE) } catch (e) { return false } })()
+let liveStep = 0
+function setLiving (on) {
+  living = on
+  try { if (on) require('fs').writeFileSync(LIVE_FILE, String(Date.now())); else require('fs').unlinkSync(LIVE_FILE) } catch (e) {}
+}
+function nextLiveJob () {
+  const armour = [5, 6, 7, 8].filter((k) => bot.inventory.slots[k]).length
+  const pick = countItem(/^(stone|iron|diamond)_pickaxe$/)
+  if (!house || !house.built) return ['build', ['house']]
+  if (!houseBed()) return ['bed', []]
+  if (cookedCount() + countItem(/^(bread|baked_potato|golden_carrot)$/) < 6) return ['get', ['food']]
+  if (!pick || !weapon()) return ['make', ['tools']]
+  if (countItem(/_log$/) < 8) return ['get', ['wood', '16']]
+  if (!hasItem('iron_pickaxe')) return ['iron', []]
+  if (armour < 4) return ['armour', []]
+  if (bot.inventory.emptySlotCount() < 8) return ['store', []]
+  // nothing it needs: wood for later, or trees planted (taking turns)
+  liveStep++
+  return liveStep % 3 === 0 ? ['plant', ['trees']] : ['get', ['wood', '16']]
+}
+function startLiving () {
+  setInterval(() => {
+    if (!living || !bot.entity || job || surviving || pausedCmd || evening() || bot.isSleeping) return
+    if (Date.now() - (startLiving.last || 0) < 15000) return
+    startLiving.last = Date.now()
+    const [word, args] = nextLiveJob()
+    log(`[live] next: ${word} ${args.join(' ')}`)
+    runCommand('live', word, args)
+  }, 5000)
+}
+
 // ---------- memory and tuning (Phase 2) ----------
 const memory = require('./memory').createMemory(bot, (t) => log(t))
 const tuner = require('./tune').createTuner((t) => log(t))
@@ -4403,6 +4439,7 @@ bot.once('spawn', () => {
     return chat(t)
   }
   startSurvival()
+  startLiving()
   startFreezeGuard()
   watchCrits()
   watchShield()

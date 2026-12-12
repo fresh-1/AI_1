@@ -88,6 +88,10 @@ Good to know:
   (16/24/32), how far it looks for trees (32/48/64), when it heads home (time 10500/11500/12000). Every
   round is logged in `learned.json` (not in git) and on the dashboard ("Try and compare").
   `tuning reset` starts again.
+- `live` - lives on its own: when it has no job it picks the next one by what it needs (house, bed,
+  food, stone tools, wood, iron tools, iron armour, store; with all of that, more wood or planting
+  trees). At night it goes home and sleeps as usual. It stays on after a restart (`live.flag`);
+  `stop` ends it.
 - `build house` - a small wooden house (5x5, walls 3 high, flat roof) all of one kind of wood, with a
   door, 3 fence windows, a chest and a crafting table inside. It gets the wood itself (about 25 logs,
   a few planks spare) if it has too little. While it builds it never uses its planks to bridge water or
