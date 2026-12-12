@@ -111,6 +111,43 @@ const TESTS = {
     notes.push(ran ? 'it ran (killed me 2 times)' : `no run line; log: ${text.split('\n').filter((l) => /zombie|Running|Killed/i.test(l)).slice(0, 4).join(' / ')}`)
     return /Deaths: 2 \(2 mob \(zombie\)\)/.test(all || '') && ran
   },
+  // the house door at night: left open at dusk, it closes it going in; opened while it sleeps, it gets up
+  // and closes it again
+  door_night: async (notes) => {
+    await setup(126, 36, ['give AIBotV2 minecraft:oak_log 40', 'give AIBotV2 minecraft:stone_axe', 'give AIBotV2 minecraft:white_bed'])
+    tester.chat('_nohouse'); await sleep(800)
+    if (!await ask('build house', /Done! My house|couldn't/, 400000)) { notes.push('no house'); return false }
+    if (!await ask('bed', /Done! My bed|couldn't/, 200000)) { notes.push('no bed'); return false }
+    let door = null
+    for (let x = 113; x <= 147 && !door; x++) for (let z = 18; z <= 52 && !door; z++) { const b = tester.blockAt(new Vec3(x, 71, z)); if (b && /_door$/.test(b.name)) door = b }
+    if (!door) { notes.push('no door found'); return false }
+    const isOpen = () => { const b = tester.blockAt(door.position); const o = b && b.getProperties().open; return o === true || o === 'true' }
+    const openIt = () => {
+      const pr = tester.blockAt(door.position).getProperties()
+      const st = (half) => Object.entries({ ...pr, open: true, half }).map(([k, v]) => `${k}=${v}`).join(',')
+      send([`setblock ${door.position.x} 72 ${door.position.z} minecraft:${door.name}[${st('upper')}]`, `setblock ${door.position.x} 71 ${door.position.z} minecraft:${door.name}[${st('lower')}]`])
+    }
+    // the bot outside, the door left open, then dusk
+    send(['tp AIBotV2 126.5 71 40.5']); await sleep(1500)
+    openIt(); await sleep(1500)
+    notes.push(`door open before dusk: ${isOpen()}`)
+    send(['time set 12000'])
+    const asleep = () => { const e = botEnt(); return e && e.metadata && e.metadata[6] === 2 }
+    let t = Date.now()
+    while (Date.now() - t < 90000 && !(asleep() && !isOpen())) await sleep(500)
+    const first = asleep() && !isOpen()
+    notes.push(`dusk: asleep ${asleep()}, door closed ${!isOpen()} (${Math.round((Date.now() - t) / 1000)}s)`)
+    // opened while it sleeps
+    openIt(); await sleep(800)
+    t = Date.now()
+    while (Date.now() - t < 20000 && isOpen()) await sleep(300)
+    const second = !isOpen()
+    notes.push(`opened at night: closed again ${second} (${Math.round((Date.now() - t) / 1000)}s)`)
+    await sleep(6000)
+    notes.push(`back in bed ${asleep()}`)
+    send(['time set 1000'])
+    return first && second
+  },
   // try and compare: a fight and a wood job each end in a scored round, logged, kept in learned.json
   tune_rounds: async (notes) => {
     await setup(120, 22, ['give AIBotV2 minecraft:stone_sword', 'give AIBotV2 minecraft:stone_axe'])

@@ -2352,6 +2352,31 @@ async function placeBed (j) {
 }
 // Night: go home (when the house is close enough) and sleep in the bed; stay inside until morning.
 let sleepingTried = 0
+let lastDoorCheck = 0
+// its house door: open? (either half says so)
+function doorOpen () {
+  if (!house) return false
+  const plan = housePlan(house)
+  for (const q of [plan.door, plan.door.offset(0, 1, 0)]) {
+    const d = bot.blockAt(q)
+    if (d && /_door$/.test(d.name) && d.getProperties) { const o = d.getProperties().open; if (o === true || o === 'true') return true }
+  }
+  return false
+}
+// close it (from inside, within reach), and check that it really is shut
+async function shutDoor () {
+  if (!house || !doorOpen()) return true
+  const plan = housePlan(house)
+  for (let k = 0; k < 3 && doorOpen(); k++) {
+    const d = bot.blockAt(plan.door)
+    if (!d || bot.entity.position.distanceTo(d.position.offset(0.5, 0.5, 0.5)) > 4.5) return false
+    await bot.lookAt(d.position.offset(0.5, 0.9, 0.5), true).catch(() => {})
+    await bot.activateBlock(d).catch((e) => log(`Closing the door: ${e.message}`))
+    await waitFor(() => !doorOpen(), 1200)
+  }
+  if (!doorOpen()) log('Closed my door')
+  return !doorOpen()
+}
 let homeFailAt = 0 // couldn't get home: dig in that night instead
 async function goHomeToSleep () {
   const plan = housePlan(house)
@@ -2363,12 +2388,12 @@ async function goHomeToSleep () {
   if (!ok && !j.cancelled) { homeFailAt = Date.now(); log("I can't get home: I'll dig in for the night instead") }
   if (!ok || j.cancelled) return false
   // shut the door behind it
-  const door = bot.blockAt(plan.door)
-  if (door && /_door$/.test(door.name) && door.getProperties && String(door.getProperties().open) === 'true') await bot.activateBlock(door).catch(() => {})
+  await shutDoor()
   const bed = houseBed()
   if (!bed) return true
   for (let k = 0; k < 80 && !j.cancelled && evening(); k++) {
     if (bot.isSleeping) { await sleep(1000); continue }
+    if (doorOpen()) await shutDoor() // (never to bed with the door open)
     try { await bot.sleep(bed); log('Sleeping in my bed') } catch (e) { if (Date.now() - sleepingTried > 30000) log(`Can't sleep yet: ${e.message}`); sleepingTried = Date.now(); await sleep(3000) }
   }
   return true
@@ -4014,7 +4039,19 @@ async function surviveTick () {
     giveBack()
     return
   }
-  if (surviving === 'home') { if (!evening() || !inHouse()) { if (bot.isSleeping) await bot.wake().catch(() => {}); giveBack() } return }
+  if (surviving === 'home') {
+    if (!evening() || !inHouse()) { if (bot.isSleeping) await bot.wake().catch(() => {}); giveBack(); return }
+    // home for the night: the door stays shut (someone opened it: up and close it again), then back to bed
+    if (doorOpen() && Date.now() - lastDoorCheck > 2000) {
+      lastDoorCheck = Date.now()
+      log('My door is open: closing it')
+      if (bot.isSleeping) await bot.wake().catch(() => {})
+      await shutDoor()
+    } else if (!bot.isSleeping && isNight() && houseBed() && Date.now() - sleepingTried > 5000) {
+      try { await bot.sleep(houseBed()); log('Sleeping in my bed') } catch (e) { sleepingTried = Date.now() }
+    }
+    return
+  }
   // 3. night: get into a shelter (not while following a player: it stays with them and fights)
   if (isNight() && !shelter && !(homeNear() && inHouse()) && !(job && job.name === 'house' && house && housePlan(house).center.distanceTo(bot.entity.position) < 12) && !(job && (job.name === 'follow' || job.upATree)) && Date.now() - lastShelterTry > 15000 && bot.entity.onGround && !inWater()) {
     lastShelterTry = Date.now()
